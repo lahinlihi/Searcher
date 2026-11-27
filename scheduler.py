@@ -177,8 +177,32 @@ class CrawlScheduler:
             self.crawlers = {}
             self._load_crawlers()
 
+    def _add_ops_jobs(self):
+        """운영 로그: 1분마다 생존 신호, 날마다 03:30 보관 기한 지난 로그 정리.
+
+        생존 신호는 서버 밖의 감시(tools/watchdog.py)가 본다. 스케줄러 스레드가 쓰므로
+        프로세스는 살아 있는데 스케줄러가 멈춘 경우도 신호가 끊겨 드러난다.
+        등록이 실패해도 크롤 일정은 등록돼야 하므로 예외를 삼킨다.
+        """
+        try:
+            import os
+            import opslog
+            from opslog import heartbeat
+            log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'logs')
+            heartbeat.beat(log_dir)
+            self.scheduler.add_job(func=lambda: heartbeat.beat(log_dir), trigger='interval', minutes=1,
+                                   id='ops_heartbeat', name='생존 신호 (매 1분)', replace_existing=True,
+                                   misfire_grace_time=30, coalesce=True)
+            self.scheduler.add_job(func=lambda: opslog.maintenance(log_dir=log_dir),
+                                   trigger=CronTrigger(hour=3, minute=30),
+                                   id='ops_maintenance', name='로그 정리 (매일 03:30)', replace_existing=True,
+                                   misfire_grace_time=3600)
+        except Exception as e:
+            print(f"[운영로그] 생존 신호·정리 작업 등록 실패 (무시): {type(e).__name__}: {e}")
+
     def start(self):
         """스케줄러 시작"""
+        self._add_ops_jobs()
         if self._remote_sync:
             # 팀원 모드: 원격 서버에서 공고 동기화
             sync_cfg = settings_manager.get('sync', {})

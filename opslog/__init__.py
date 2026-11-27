@@ -13,6 +13,37 @@ import logging
 from .setup import ROOT
 
 
+def maintenance(now=None, log_dir='logs'):
+    """날마다 한 번: 보관 기한이 지난 로그 파일과 운영 기록을 지운다.
+
+    일반 로그 30일, 오류·감사·작업 기록 180일. 해결되지 않은 오류 묶음은 기한이 지나도 남긴다.
+    반환: {'files', 'errors', 'audit', 'jobs'} — 지운 수.
+    """
+    from datetime import datetime, timedelta
+    from . import setup, store
+    now = now or datetime.now(setup.KST)
+    out = {'files': 0, 'errors': 0, 'audit': 0, 'jobs': 0}
+    try:
+        out['files'] = setup.purge_old(log_dir, now=now.replace(tzinfo=None))
+        cut = (now - timedelta(days=setup.KEEP_DAYS_ERROR)).isoformat(timespec='seconds')
+        conn = store.connect()
+        try:
+            for key, table, where in (('errors', 'error_events', "status='resolved' AND last_seen < ?"),
+                                      ('audit', 'audit_log', 'ts < ?'),
+                                      ('jobs', 'job_runs_all', 'started_at < ?')):
+                if store.has_table(conn, table):
+                    out[key] = conn.execute(f'DELETE FROM {table} WHERE {where}', (cut,)).rowcount
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as e:
+        try:
+            get_logger('ops').warning(f'정리 작업 실패: {type(e).__name__}: {e}')
+        except Exception:
+            pass
+    return out
+
+
 def get_logger(name):
     return logging.getLogger(f'{ROOT}.{name}')
 
