@@ -14,6 +14,14 @@ def scrub(value):
     return value
 
 
+_SECRET_IN_TEXT = re.compile(r'(?i)\b(password|passwd|secret|token|api[_-]?key|authorization|cookie)\b(\s*[=:]\s*)\S+')
+
+
+def scrub_text(s):
+    """글 안의 'password=값' 같은 조각에서 값을 가린다."""
+    return _SECRET_IN_TEXT.sub(r'\1\2***', s or '')
+
+
 def mask_email(s):
     """someone@example.com → so***@example.com. 주소가 아니면 그대로."""
     m = _EMAIL.match(s or '')
