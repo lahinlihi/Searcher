@@ -327,7 +327,25 @@ def _free_port(port: int) -> None:
             print(f"[서버] PID {pid} 종료 권한 없음 — 다른 포트를 사용하거나 관리자로 실행하세요.")
 
 
+def _init_ops_logging():
+    """운영 로그를 켠다 — 이 뒤의 모든 출력이 시각·수준과 함께 logs/ 에 남는다 (계약서 6부).
+
+    로그를 켜지 못해도 서버는 떠야 하므로 실패는 한 줄 알리고 넘어간다.
+    """
+    try:
+        import os
+        from opslog import setup as ops_setup, capture as ops_capture, lifecycle as ops_lifecycle
+        log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'logs')
+        ops_setup.configure(log_dir)
+        ops_capture.install()
+        return ops_lifecycle.install(log_dir)
+    except Exception as e:
+        print(f"[로그] 운영 로그를 켜지 못했습니다 (서버는 계속 뜹니다): {type(e).__name__}: {e}")
+        return None
+
+
 if __name__ == '__main__':
+    _init_ops_logging()
     print("=" * 50)
     print("입찰공고 통합 검색 시스템 시작")
     print(f"서버 주소: http://localhost:{Config.PORT}")
