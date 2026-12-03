@@ -538,6 +538,30 @@ def _detect_business_type(title):
 
 
 
+def explain_keywords(tender, include_keywords, core_keywords=None):
+    """화면의 '왜 이 점수?' 용 — 제목에서 걸린 관심 키워드와 그 가중치.
+
+    [{'keyword', 'core', 'weight'}], weight = 핵심 2배 × 경계 가중치. `_score_and_type` 의 키워드 점수와
+    같은 규칙으로 고르며(같은 정리·같은 제외), 점수는 바꾸지 않는다. 점수를 못 내는 공고는 빈 목록.
+    """
+    if not include_keywords or not getattr(tender, 'title', None) or getattr(tender, 'status', None) == '결과공고':
+        return []
+    cleaned = _clean_title_for_scoring(tender.title, tender.agency)
+    if any(p in cleaned for p in _EXCLUDE_PATTERNS):
+        return []
+    low = cleaned.lower()
+    core = set(core_keywords) if core_keywords else _CORE_KEYWORDS
+    out = []
+    for kw in include_keywords:
+        if kw.lower() not in low:
+            continue
+        is_core = kw in core
+        out.append({'keyword': kw, 'core': is_core,
+                    'weight': round((2.0 if is_core else 1.0) * _keyword_match_weight(kw, cleaned), 2)})
+    out.sort(key=lambda m: -m['weight'])
+    return out
+
+
 def _score_and_type(tender, include_keywords, type_weights=None, agency_weights=None, core_keywords=None, embed_sim=None):
     """
     적합도 점수(소수점 1자리, 최대 100.0점) + 사업 유형 계산

@@ -96,6 +96,7 @@ def tender_detail(tender_id):
     uid = g.user.id if g.user else None
     interest_keywords = load_interest_keywords(uid)
     nearest_case, type_max, agency_mark = None, 25.0, None
+    matched_keywords, fit_band_info = [], ('low', '약함')
     if interest_keywords:
         from relevance import Scorer
         _scorer = Scorer(uid)
@@ -103,6 +104,12 @@ def tender_detail(tender_id):
         relevance_score, business_type = _r['total'], _r['business_type']
         score_breakdown = Scorer.breakdown(_r)
         nearest_case, type_max, agency_mark = _r['nearest_case'], _scorer.tmax, _r['agency']
+        from relevance import fit_band
+        fit_band_info = fit_band(relevance_score)
+        try:
+            matched_keywords = _scorer.explain(tender)
+        except Exception as e:                       # 근거 표시는 덤 — 실패해도 화면은 나온다
+            print(f'[상세] 점수 근거 생략: {e}', flush=True)
     else:
         relevance_score, business_type = None, '기타'
         score_breakdown = None
@@ -128,4 +135,5 @@ def tender_detail(tender_id):
                            relevance_score=relevance_score, business_type=business_type,
                            score_breakdown=score_breakdown,
                            nearest_case=nearest_case, type_max=type_max, agency_mark=agency_mark,
+                           matched_keywords=matched_keywords, fit_band=fit_band_info,
                            eligibility_flags=eligibility_flags)

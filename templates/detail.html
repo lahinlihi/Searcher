@@ -147,6 +147,24 @@
                     </div>
                     {% endif %}
                 </div>
+                {# 판단 요약 — 적합도 한 줄과 내 검토 상태. 자세한 근거는 아래 '나와 맞는 정도' #}
+                <div class="hs-djudge">
+                    {% if relevance_score is not none and relevance_score > 0 %}
+                    <a href="#fit-panel" class="hs-dj-fit" aria-label="적합도 근거 보기">
+                        <span class="hs-dj-head"><span class="hs-dj-l">나와 맞는 정도</span><span><b class="hs-fit-t-{{ fit_band[0] }}">{{ '%.1f' | format(relevance_score) }}</b> <small>{{ fit_band[1] }}</small></span></span>
+                        <span class="hs-gauge hs-gauge-sm"><span class="hs-fit-f-{{ fit_band[0] }}" style="width: {{ [[100, relevance_score] | min, 2] | max }}%"></span></span>
+                        <span class="hs-dj-more">근거 보기 ↓</span>
+                    </a>
+                    {% else %}
+                    <a href="#fit-panel" class="hs-dj-fit"><span class="hs-dj-head"><span class="hs-dj-l">나와 맞는 정도</span><small>{{ '키워드 설정 필요' if relevance_score is none else '걸린 항목 없음' }}</small></span></a>
+                    {% endif %}
+                    {# 검토 결과(5부 이유 칩) — 작은 창에서 자격 가능/불가를 고른다. 내 화면에만 저장된다 #}
+                    <div class="hs-review hs-dj-review">
+                        <span class="hs-dj-l">내 검토</span>
+                        <button type="button" id="review-btn" class="hs-btn" aria-haspopup="dialog" aria-expanded="false" onclick="toggleReviewPop(event)">검토 결과 남기기 ▾</button>
+                        <div id="reason-chips" class="hs-review-pop" role="dialog" aria-label="검토 결과" hidden></div>
+                    </div>
+                </div>
                 {% if tender.url %}
                 <a href="{{ tender.url | safe_url }}" target="_blank" rel="noopener noreferrer" class="hs-btn-primary" style="min-height: 48px; font-size: 15px">{{ '나라장터에서 원문 보기' if _is_g2b else '원문 보기' }}</a>
                 {% endif %}
@@ -162,28 +180,61 @@
     </section>
 
     {# 나와 맞는 정도 — 히어로 옆이 아니라 아래 전체 폭에 둔다 (옆에 두면 왼쪽 카드 아래가 비었다) #}
-    <section class="hs-panel hs-dfit" aria-label="나와 맞는 정도">
+    <section class="hs-panel hs-dfit" id="fit-panel" aria-label="나와 맞는 정도">
         <div class="hs-dfit-head">
             <div style="font-size: 15px; font-weight: 700">나와 맞는 정도</div>
         </div>
         <div class="hs-dfit-body">
                     {% if relevance_score is not none and relevance_score > 0 %}
-                    <div style="display: flex; align-items: baseline; gap: 8px">
-                        <span style="font-size: 32px; font-weight: 700; line-height: 1">{{ '%.1f' | format(relevance_score) }}</span>
-                        <span style="font-size: 13px; color: var(--hs-muted)">적합도 (100점){% if business_type and business_type != '기타' %} · {{ business_type }}{% endif %}</span>
+                    {% set _band = fit_band[0] %}
+                    <div class="hs-fit-top">
+                        <span class="hs-fit-num hs-fit-t-{{ _band }}">{{ '%.1f' | format(relevance_score) }}</span>
+                        <span class="hs-fit-sub">/ 100 · <b class="hs-fit-t-{{ _band }}">{{ fit_band[1] }}</b>{% if business_type and business_type != '기타' %} · {{ business_type }}{% endif %}</span>
                     </div>
+                    <div class="hs-gauge" role="img" aria-label="적합도 {{ '%.1f' | format(relevance_score) }}점, {{ fit_band[1] }}"><span class="hs-fit-f-{{ _band }}" style="width: {{ [[100, relevance_score] | min, 2] | max }}%"></span></div>
                     {% if score_breakdown %}
-                    {# 적합도 = 키워드·유형(100점 환산) — 담은 공고가 5건 이상이면 닮음 점수와 평균. 발주처는 들어가지 않는다 #}
-                    {% set _w_base = [[100, score_breakdown.base | round(0)] | min, 1] | max %}{% if score_breakdown.case is not none %}{% set _w_case = [[100, score_breakdown.case | round(0)] | min, 1] | max %}{% endif %}
-                    <div class="hs-bars">
-                        <div class="hs-bar" title="키워드 {{ '%.1f' | format(score_breakdown.keyword) }} / 45 + 유형 {{ '%.1f' | format(score_breakdown.type) }} / {{ '%g' | format(type_max) }} 을 100점으로 환산"><span>키워드·유형</span><span class="hs-bar-track"><span style="width: {{ _w_base }}%; background-size: {{ (10000 / _w_base) | round(0) | int }}% 100%"></span></span><b>{{ '%.1f' | format(score_breakdown.base) }}</b></div>
-                        {% if score_breakdown.case is not none %}
-                        <div class="hs-bar"><span>담은 공고와 닮음</span><span class="hs-bar-track"><span style="width: {{ _w_case }}%; background-size: {{ (10000 / _w_case) | round(0) | int }}% 100%"></span></span><b>{{ '%.1f' | format(score_breakdown.case) }}</b></div>
-                        {% endif %}
-                    </div>
-                    <div style="font-size: 13px; color: var(--hs-muted); line-height: 1.6">
-                        {% if score_breakdown.case is not none %}위 두 점수의 평균입니다.{% else %}키워드·유형 점수입니다.{% endif %}
-                        {% if nearest_case %}<br>가장 닮은 담은 공고: <a class="hs-link" href="/tender/{{ nearest_case.id }}" target="_blank" rel="noopener">{{ nearest_case.title }}</a>{% endif %}
+                    {# 왜 이 점수? — 키워드(0~45)와 사업 유형(내 최고점 기준)을 100점으로 환산하고, 담은 공고가 5건 이상이면 닮음 점수와 평균한다. 발주처는 들어가지 않는다 #}
+                    {% set _kw_pct = [[100, score_breakdown.keyword / 45 * 100] | min, 0] | max %}
+                    {% set _ty_pct = [[100, score_breakdown.type / type_max * 100] | min, 0] | max %}
+                    {% set _kw_b = 'top' if _kw_pct >= 85 else 'good' if _kw_pct >= 65 else 'mid' if _kw_pct >= 45 else 'low' %}
+                    {% set _ty_b = 'top' if _ty_pct >= 85 else 'good' if _ty_pct >= 65 else 'mid' if _ty_pct >= 45 else 'low' %}
+                    <div class="hs-why">
+                        <div class="hs-why-title">왜 이 점수?</div>
+                        <div class="hs-why-row">
+                            <span class="hs-why-l">사업 유형</span>
+                            <span class="hs-mini"><span class="hs-fit-f-{{ _ty_b }}" style="width: {{ _ty_pct | round(0) | int }}%"></span></span>
+                            <b>{{ '%g' | format(score_breakdown.type | round(1)) }}<small>/{{ '%g' | format(type_max) }}</small></b>
+                        </div>
+                        <div class="hs-why-note">{% if business_type and business_type != '기타' %}'{{ business_type }}' 유형 — 내가 정해 둔 유형 점수입니다. 내 설정의 최고점({{ '%g' | format(type_max) }}점)이 만점입니다.{% else %}제목에서 사업 유형을 알아내지 못해 유형 점수가 없습니다.{% endif %}</div>
+                        <div class="hs-why-row">
+                            <span class="hs-why-l">키워드</span>
+                            <span class="hs-mini"><span class="hs-fit-f-{{ _kw_b }}" style="width: {{ _kw_pct | round(0) | int }}%"></span></span>
+                            <b>{{ '%g' | format(score_breakdown.keyword | round(1)) }}<small>/45</small></b>
+                        </div>
+                        <div class="hs-why-note">
+                            {% if matched_keywords %}
+                            제목에서 {{ matched_keywords | length }}개가 걸렸습니다. 숫자는 걸린 정도(정확히 맞으면 1, 단어 일부면 0.5~0.75, 핵심 키워드는 2배)입니다.
+                            <span class="hs-why-chips">{% for m in matched_keywords %}<span class="hs-chip{% if m.core %} hs-chip-key{% endif %}">{{ m.keyword }} ×{{ '%g' | format(m.weight) }}{% if m.core %} · 핵심{% endif %}</span>{% endfor %}</span>
+                            {% else %}제목에 걸린 관심 키워드가 없습니다.{% endif %}
+                        </div>
+                        <div class="hs-why-row">
+                            <span class="hs-why-l">담은 공고와 닮음</span>
+                            {% if score_breakdown.case is not none %}
+                            {% set _cs_b = 'top' if score_breakdown.case >= 85 else 'good' if score_breakdown.case >= 65 else 'mid' if score_breakdown.case >= 45 else 'low' %}
+                            <span class="hs-mini"><span class="hs-fit-f-{{ _cs_b }}" style="width: {{ [[100, score_breakdown.case] | min, 0] | max | round(0) | int }}%"></span></span>
+                            <b>{{ '%g' | format(score_breakdown.case | round(1)) }}<small>/100</small></b>
+                            {% else %}
+                            <span class="hs-why-none">아직 반영되지 않음</span>
+                            {% endif %}
+                        </div>
+                        <div class="hs-why-note">
+                            {% if score_breakdown.case is not none %}내가 담은 공고들과 내용이 얼마나 닮았는지입니다.{% if nearest_case %} 가장 닮은 공고: <a class="hs-link" href="/tender/{{ nearest_case.id }}" target="_blank" rel="noopener">{{ nearest_case.title }}</a>{% endif %}
+                            {% else %}관심공고를 5건 이상 담으면 계산됩니다. 그전에는 키워드·유형 점수만 씁니다.{% endif %}
+                        </div>
+                        <div class="hs-why-calc">
+                            (키워드 {{ '%g' | format(score_breakdown.keyword | round(1)) }} + 유형 {{ '%g' | format(score_breakdown.type | round(1)) }}) ÷ 만점 {{ '%g' | format(45 + type_max) }} × 100 = <b>{{ '%.1f' | format(score_breakdown.base) }}</b>
+                            {% if score_breakdown.case is not none %}<br>닮음 {{ '%.1f' | format(score_breakdown.case) }} 과 평균 → <b>{{ '%.1f' | format(relevance_score) }}</b>{% endif %}
+                        </div>
                     </div>
                     {% endif %}
                     {% else %}
@@ -846,11 +897,6 @@
                 <div class="flex justify-between items-center mt-2">
                     <span id="memo-char-count" class="text-xs text-gray-400">0 / 1000</span>
                     <div class="flex items-center gap-2">
-                        {# 검토 결과(5부 이유 칩) — 작은 창에서 자격 가능/불가를 고른다. 내 화면에만 저장된다 #}
-                        <div class="hs-review">
-                            <button type="button" id="review-btn" class="hs-btn text-sm" aria-haspopup="dialog" aria-expanded="false" onclick="toggleReviewPop(event)">검토 결과 남기기</button>
-                            <div id="reason-chips" class="hs-review-pop" role="dialog" aria-label="검토 결과" hidden></div>
-                        </div>
                         <button onclick="submitMemo()" class="btn-primary text-sm">메모 등록</button>
                     </div>
                 </div>

@@ -307,13 +307,41 @@ button, input, select, textarea { font-family: inherit; }
 .hs-dstatus-title { font-weight: 700; }
 .hs-dstatus-sub { color: var(--hs-muted); font-size: 13px; }
 .hs-dstatus-sub strong { color: var(--hs-ink); font-variant-numeric: tabular-nums; }
-.hs-bars { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
-.hs-bar { display: flex; align-items: center; gap: 8px; }
-.hs-bar > span:first-child { width: 104px; flex: none; color: var(--hs-muted); white-space: nowrap; }   /* '담은 공고와 닮음' 이 한 줄에 들어가는 폭 */
-.hs-bar-track { flex: 1; height: 8px; background: var(--hs-surface2); border-radius: 4px; overflow: hidden; }
-/* 낮으면 빨강, 중간 노랑, 높으면 초록 — 색은 0~100 전체 눈금 기준이라 채운 만큼만 보인다 (background-size 는 템플릿이 길이에 맞춰 준다) */
-.hs-bar-track > span { display: block; height: 100%; background-color: #EF4444; background-image: linear-gradient(90deg, #EF4444 0%, #F59E0B 50%, #22C55E 100%); background-repeat: no-repeat; background-position: left center; }
-.hs-bar b { width: 34px; text-align: right; }
+/* 적합도 — 점수 구간(85/65/45)마다 게이지 전체가 한 색으로 차오른다. 그라데이션을 쓰지 않는다 */
+.hs-fit-f-top { background: #0F6E56; } .hs-fit-f-good { background: #1D9E75; } .hs-fit-f-mid { background: #BA7517; } .hs-fit-f-low { background: #E24B4A; }
+.hs-fit-t-top { color: #0F6E56; } .hs-fit-t-good { color: #14805F; } .hs-fit-t-mid { color: #A9550A; } .hs-fit-t-low { color: #B42318; }
+.hs-gauge { height: 16px; border-radius: 8px; background: var(--hs-surface2); overflow: hidden; }
+.hs-gauge > span { display: block; height: 100%; border-radius: 8px; }
+.hs-gauge-sm { height: 10px; border-radius: 5px; } .hs-gauge-sm > span { border-radius: 5px; }
+.hs-fit-top { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.hs-fit-num { font-size: 32px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.hs-fit-sub { font-size: 13px; color: var(--hs-muted); }
+.hs-why { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--hs-line); padding-top: 12px; font-size: 13px; }
+.hs-why-title { font-weight: 700; font-size: 14px; }
+.hs-why-row { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+.hs-why-l { width: 112px; flex: none; color: var(--hs-ink); font-weight: 500; }
+.hs-mini { flex: 1; height: 8px; border-radius: 4px; background: var(--hs-surface2); overflow: hidden; }
+.hs-mini > span { display: block; height: 100%; border-radius: 4px; }
+.hs-why-row b { width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
+.hs-why-row b small { font-weight: 400; color: var(--hs-muted); }
+.hs-why-none { flex: 1; color: var(--hs-muted); }
+.hs-why-note { margin-left: 122px; color: var(--hs-muted); line-height: 1.6; }
+.hs-why-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.hs-why-calc { margin-top: 8px; background: var(--hs-surface); border-radius: var(--hs-r-m); padding: 8px 12px; color: var(--hs-muted); line-height: 1.6; }
+.hs-why-calc b { color: var(--hs-ink); }
+@media (max-width: 640px) { .hs-why-l { width: 84px; } .hs-why-note { margin-left: 0; } .hs-why-row b { width: 56px; } }
+/* 오른쪽 카드의 판단 요약 (적합도 한 줄 + 내 검토) */
+.hs-djudge { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--hs-line); border-bottom: 1px solid var(--hs-line); padding: 12px 0; }
+.hs-dj-fit { display: flex; flex-direction: column; gap: 6px; color: inherit; text-decoration: none; }
+.hs-dj-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; }
+.hs-dj-head b { font-size: 18px; font-variant-numeric: tabular-nums; }
+.hs-dj-head small, .hs-dj-more { color: var(--hs-muted); font-size: 12px; }
+.hs-dj-l { color: var(--hs-muted); font-size: 13px; }
+.hs-dj-more { align-self: flex-end; }
+.hs-dj-fit:hover .hs-dj-more { color: var(--hs-ink); text-decoration: underline; }
+.hs-dj-review { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.hs-dj-review .hs-btn { min-height: 34px; font-size: 13px; }
+#fit-panel { scroll-margin-top: 84px; }
 .hs-dfit { display: flex; flex-direction: column; gap: 12px; }
 .hs-dfit-body { display: flex; flex-direction: column; gap: 12px; }
 #history-card { scroll-margin-top: 84px; }   /* 수행이력 조회로 스크롤될 때 상단 메뉴에 가리지 않게 */

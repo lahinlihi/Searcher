@@ -145,12 +145,13 @@ def test_detail_shows_score_parts_and_agency_mark_separately(full_app, client, l
 
     def side(t):
         _, html = _get(client, login, u, f'/tender/{t.id}')
-        part = html[html.index('나와 맞는 정도'):]
+        part = html[html.index('id="fit-panel"'):]
         return part[:part.index('</section>')]        # 나와 맞는 정도는 히어로 아래 전체 폭 섹션
 
     low = side(make_tender(title='AI 교육 운영 용역', agency='후순위기관'))
-    assert '키워드·유형' in low and '후순위 발주처' in low and '중점 발주처' not in low
-    assert '>기관<' not in low and '담은 공고와 닮음' not in low       # 담은 공고가 5건 미만이라 닮음 줄은 없다
+    assert '왜 이 점수?' in low and '후순위 발주처' in low and '중점 발주처' not in low
+    assert '>기관<' not in low and '아직 반영되지 않음' in low        # 담은 공고가 5건 미만이라 닮음은 계산 전이다
+    assert 'hs-gauge' in low and 'linear-gradient' not in low         # 단색 게이지
     assert '발주처 +' not in low and '발주처 −' not in low            # 점수에 더하거나 빼는 숫자는 없다
 
     key = side(make_tender(title='AI 교육 운영 용역', agency='중점기관'))

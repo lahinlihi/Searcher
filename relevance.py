@@ -32,6 +32,18 @@ def base_score(keyword_raw, type_score, tmax):
     return max(0.0, min(100.0, total))
 
 
+FIT_BANDS = ((85, 'top', '매우 잘 맞음'), (65, 'good', '잘 맞음'), (45, 'mid', '보통'), (0, 'low', '약함'))
+
+
+def fit_band(score):
+    """점수 구간 → (코드, 이름). 상세 화면 게이지의 색을 정한다."""
+    s = float(score or 0)
+    for lo, code, label in FIT_BANDS:
+        if s >= lo:
+            return code, label
+    return 'low', '약함'
+
+
 def case_to_100(sim):
     """담은 공고와의 닮음(코사인)을 0~100 으로 옮긴다."""
     t = (float(sim) - CASE_SIM_LO) / (CASE_SIM_HI - CASE_SIM_LO)
@@ -207,6 +219,11 @@ class Scorer:
             r = scores[t.id]
             return rank_key(r['total'], r['agency'], date_ord, t.estimated_price or 0)
         return sorted(tenders, key=key)
+
+    def explain(self, tender):
+        """상세 화면의 '왜 이 점수?' — 걸린 키워드. 점수 계산에는 관여하지 않는다."""
+        import scoring
+        return scoring.explain_keywords(tender, self.keywords, self.core_keywords)
 
     @staticmethod
     def breakdown(result):
