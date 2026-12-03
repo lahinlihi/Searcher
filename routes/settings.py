@@ -154,6 +154,32 @@ def api_gemini_model_priority():
             return jsonify({'error': str(e)}), 500
 
 
+@bp.route('/api/settings/ai-engine', methods=['GET', 'POST'])
+@admin_required
+def api_ai_engine():
+    """AI 엔진 조회/저장 — gemini(기본) | local(사내 Local LLM). 판독은 llm_local.engine()."""
+    import llm_local
+    if request.method == 'GET':
+        try:
+            llm_local.base_url()
+            configured = True
+        except llm_local.LocalLLMError:
+            configured = False
+        return jsonify({'engine': llm_local.engine(), 'local_configured': configured,
+                        'local_model': llm_local.model_name()})
+    data = request.json or {}
+    engine = data.get('engine', 'gemini')
+    if engine not in llm_local.ENGINES:
+        return jsonify({'error': '유효하지 않은 값 (gemini/local)'}), 400
+    if engine == 'local':
+        try:
+            llm_local.base_url()
+        except llm_local.LocalLLMError as e:
+            return jsonify({'error': str(e)}), 400
+    settings_manager.set('ai_engine', engine)
+    return jsonify({'message': '저장되었습니다.', 'engine': engine})
+
+
 @bp.route('/api/email-settings', methods=['GET', 'POST'])
 @admin_required
 def api_email_settings():

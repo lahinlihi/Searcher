@@ -178,6 +178,20 @@
                     <p class="text-xs text-gray-500 mt-1" id="groq-key-status">로드 중...</p>
                 </div>
 
+                <!-- AI 엔진 선택 -->
+                <div class="form-group">
+                    <label class="form-label">AI 엔진 <span class="text-xs text-gray-400">(제안요청서 분석 · 시사점 · 공고 분류)</span></label>
+                    <div class="flex gap-2 items-center">
+                        <select id="ai-engine" class="form-input">
+                            <option value="gemini">Gemini / Groq (외부 API)</option>
+                            <option value="local">사내 Local LLM (내부망)</option>
+                        </select>
+                        <button type="button" onclick="saveAiEngine()" class="btn-primary whitespace-nowrap">저장</button>
+                    </div>
+                    <p class="text-xs text-gray-500 mt-1" id="ai-engine-status">로드 중...</p>
+                    <p class="text-xs text-gray-400 mt-1">사내 Local LLM 을 고르면 아래 분석 모드와 Gemini·Groq 키는 쓰지 않으며, 실패해도 외부 API 로 넘어가지 않습니다.</p>
+                </div>
+
                 <!-- 모드 선택 -->
                 <div class="form-group">
                     <label class="form-label">분석 모드</label>

@@ -366,6 +366,14 @@ def _api_key():
 
 
 def _call(prompt, api_key=None):
+    # 설정 ai_engine 이 'local' 이면 사내 Local LLM 으로 보낸다 (Gemini 로 넘어가지 않는다)
+    import llm_local
+    if llm_local.is_local():
+        try:
+            return llm_local.chat_json(prompt)
+        except llm_local.LocalLLMError as e:
+            print(f'  [분류] Local LLM 실패 — {str(e)[:80]}')
+            return None, None
     from google import genai
     from google.genai import types
     client = genai.Client(api_key=api_key or _api_key(),

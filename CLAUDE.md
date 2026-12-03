@@ -690,3 +690,18 @@ And, for proper protection, write Firestore rules like this:
 }`
 
 **Exception"** Third-party private keys (e.g., OpenAI, Stripe) must NEVER be hardcoded and MUST USE .env."
+
+---
+
+## Searcher 프로젝트 — 사내 Local LLM (llm_local.py)
+
+AI 를 쓰는 곳(RFP 분석 `document_analyzer`, 시사점 `insight`, 공고 분류 `tender_brief`)은 모두
+"프롬프트 → JSON" 이다. 설정 `ai_engine` 이 `local` 이면 `llm_local.chat_json()` 으로 보낸다 (기본 `gemini`).
+
+- 서버는 **Open WebUI** (`.env` 의 `LOCAL_LLM_URL`). API 는 `/api/chat/completions`, `/api/models`.
+  **`/v1/...` 은 웹 화면 HTML 을 돌려준다** — OpenAI 호환 경로로 짐작해 부르지 않는다.
+- 키·주소·모델은 `.env` 에만 둔다 (`LOCAL_LLM_URL`, `LOCAL_LLM_API_KEY`, 선택 `LOCAL_LLM_MODEL`). 코드·로그·채팅에 값을 쓰지 않는다.
+- 기본 모델 `ht-proposal-AI` (추론 꺼 둠: 간단한 요청 1.5초). 범용 `qwen3.6:35b-a3b` 는 `think:false`·`reasoning_effort:none` 을
+  보내도 무시하고 20초대로 오래 걸린다 (2026-12-03 단일 요청 확인). 실제 RFP(분석 대상 11,833자)는 `ht-proposal-AI` 로 19.1초.
+- Local 엔진은 실패해도 Gemini 로 넘어가지 않는다 (문서가 사외로 나가지 않게). 오류는 `[Local LLM 오류]` 로 표시.
+- 엔진은 `data/settings.json` 을 매번 읽어 판단하므로(`llm_local.engine()`), 서버와 별도 프로세스인 정기 작업도 같은 설정을 따른다.

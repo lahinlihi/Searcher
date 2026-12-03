@@ -940,11 +940,52 @@ async function saveModelPriority() {
     }
 }
 
+async function loadAiEngine() {
+    const statusEl = document.getElementById('ai-engine-status');
+    const sel = document.getElementById('ai-engine');
+    if (!sel) return;
+    try {
+        const resp = await fetch('/api/settings/ai-engine');
+        if (!resp.ok) { statusEl.textContent = ''; return; }
+        const data = await resp.json();
+        sel.value = data.engine || 'gemini';
+        statusEl.textContent = data.local_configured
+            ? '사내 Local LLM 모델: ' + data.local_model
+            : '사내 Local LLM 접속 정보(.env)가 설정되어 있지 않습니다.';
+    } catch (e) {
+        statusEl.textContent = '';
+    }
+}
+
+async function saveAiEngine() {
+    const statusEl = document.getElementById('ai-engine-status');
+    const engine = document.getElementById('ai-engine').value;
+    try {
+        const resp = await fetch('/api/settings/ai-engine', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ engine })
+        });
+        const data = await resp.json();
+        if (resp.ok) {
+            statusEl.textContent = '✅ 저장됨 — 다음 분석부터 적용됩니다';
+            statusEl.className = 'text-xs text-green-600 mt-1';
+        } else {
+            statusEl.textContent = '저장 실패: ' + (data.error || '');
+            statusEl.className = 'text-xs text-red-500 mt-1';
+        }
+    } catch (e) {
+        statusEl.textContent = '오류: ' + e.message;
+        statusEl.className = 'text-xs text-red-500 mt-1';
+    }
+}
+
 // 페이지 로드 시 Gemini 키 상태 및 모델 우선순위 로드
 document.addEventListener('DOMContentLoaded', function() {
     loadGeminiKeyStatus();
     loadGroqKeyStatus();
     loadModelPriority();
+    loadAiEngine();
 });
 
 // ── 이메일 변경 ────────────────────────────────────────────────
