@@ -40,14 +40,51 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 });
 
-// ── 이유 칩 (제품 계약서 5부) — 이 공고에 내가 남기는 검토 결과. 누를 때마다 눌린 전체를 저장한다 ──
-const REASON_GROUP_LABEL = { ineligible: '자격이 안 됨', other: '그 밖의 이유', eligible: '검토 결과', like: '담는 이유' };
-const REASON_GROUP_ORDER = ['eligible', 'ineligible', 'other', 'like'];
+// ── 검토 결과 (제품 계약서 5부의 이유 칩) — 작은 창에서 '자격 가능' / '자격 불가 → 사유 하나' 를 고른다 ──
+// 저장은 이 공고에 내가 남긴 이유 전체를 PUT 한다. 이 창이 다루는 것은 eligible 과 ineligible 묶음뿐이라,
+// 이미 남아 있는 다른 이유(그 밖의 이유·담는 이유)는 그대로 둔다.
 let _reasonPressed = new Set();
+let _reasonOptions = [];
+let _reasonSaving = false;
 
 function _esc(v) {
     return String(v === null || v === undefined ? '' : v)
         .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function _reviewState() {
+    if (_reasonPressed.has('eligible')) return { kind: 'ok', text: '자격 가능' };
+    const bad = _reasonOptions.filter(o => o.group === 'ineligible' && _reasonPressed.has(o.code));
+    if (bad.length) return { kind: 'no', text: '자격 불가 · ' + bad.map(o => o.label).join(', ') };
+    return { kind: 'none', text: '검토 결과 남기기' };
+}
+
+function _renderReviewButton() {
+    const btn = document.getElementById('review-btn');
+    if (!btn) return;
+    const st = _reviewState();
+    btn.textContent = st.text + ' ▾';
+    btn.classList.toggle('hs-review-ok', st.kind === 'ok');
+    btn.classList.toggle('hs-review-no', st.kind === 'no');
+}
+
+function _renderReviewPop(showReasons) {
+    const box = document.getElementById('reason-chips');
+    if (!box) return;
+    const st = _reviewState();
+    const isOk = st.kind === 'ok', isNo = st.kind === 'no';
+    const reasons = _reasonOptions.filter(o => o.group === 'ineligible');
+    const open = showReasons || isNo;
+    box.innerHTML =
+        '<div class="hs-review-row">' +
+        `<button type="button" class="hs-reason-chip" data-pick="eligible" aria-pressed="${isOk}">자격 가능</button>` +
+        `<button type="button" class="hs-reason-chip" data-pick="no" aria-pressed="${isNo || showReasons}">자격 불가</button>` +
+        '</div>' +
+        (open ? '<div class="hs-review-why"><div class="hs-reason-group-label">어떤 자격이 안 되나요?</div><div class="hs-review-row">' +
+            reasons.map(o => `<button type="button" class="hs-reason-chip" data-reason="${_esc(o.code)}" aria-pressed="${_reasonPressed.has(o.code)}">${_esc(o.label)}</button>`).join('') +
+            '</div></div>' : '') +
+        (st.kind !== 'none' ? '<button type="button" class="hs-review-clear" data-pick="clear">검토 결과 지우기</button>' : '') +
+        '<p class="hs-review-note">나에게만 보이고, 내 화면의 \'자격 확인 필요\' 규칙을 만드는 데 쓰입니다. 메모는 전원에게 보입니다.</p>';
 }
 
 async function loadReasonChips() {
@@ -58,37 +95,83 @@ async function loadReasonChips() {
             fetch('/api/reasons/options').then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }),
             fetch(`/api/tenders/${TENDER_ID}/reasons`).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }),
         ]);
+        _reasonOptions = o.options || [];
         _reasonPressed = new Set(mine.reasons || []);
-        box.innerHTML = REASON_GROUP_ORDER.map(g => {
-            const chips = o.options.filter(x => x.group === g).map(x =>
-                `<button type="button" class="hs-reason-chip" data-reason="${_esc(x.code)}" aria-pressed="${_reasonPressed.has(x.code)}">${_esc(x.label)}</button>`).join('');
-            return chips ? `<div class="hs-reason-group"><span class="hs-reason-group-label">${_esc(REASON_GROUP_LABEL[g] || g)}</span>${chips}</div>` : '';
-        }).join('');
-        box.addEventListener('click', onReasonChipClick);
+        _renderReviewButton();
+        box.addEventListener('click', onReviewClick);
+        document.addEventListener('click', e => { if (!e.target.closest('.hs-review')) closeReviewPop(); });
+        document.addEventListener('keydown', e => { if (e.key === 'Escape') closeReviewPop(); });
     } catch (e) {
-        box.innerHTML = '<span style="font-size: 13px; color: var(--hs-muted)">이유 칩을 불러오지 못했습니다.</span>';
+        const btn = document.getElementById('review-btn');
+        if (btn) { btn.disabled = true; btn.textContent = '검토 결과를 불러오지 못했습니다'; }
     }
 }
 
-async function onReasonChipClick(e) {
-    const chip = e.target.closest('[data-reason]');
-    if (!chip) return;
-    const code = chip.dataset.reason;
-    const next = new Set(_reasonPressed);
-    next.has(code) ? next.delete(code) : next.add(code);
-    // 저장이 끝날 때까지 칩 전체를 잠근다 — 응답 전에 다른 칩을 누르면 앞의 선택이 덮여 사라진다
-    const all = [...document.querySelectorAll('#reason-chips [data-reason]')];
-    all.forEach(c => { c.disabled = true; });
+function toggleReviewPop(ev) {
+    if (ev) ev.stopPropagation();
+    const box = document.getElementById('reason-chips');
+    const btn = document.getElementById('review-btn');
+    if (!box || !btn) return;
+    if (box.hidden) {
+        _renderReviewPop(false);
+        // 기본은 버튼 위로 연다. 위쪽 공간이 모자라면(상단 메뉴 아래로 잘린다) 아래로 연다.
+        // 사유 목록까지 펼쳤을 때의 높이(약 300px)와 상단 메뉴(약 70px)를 기준으로 한다.
+        box.classList.toggle('hs-review-down', btn.getBoundingClientRect().top < 370);
+        box.hidden = false;
+        btn.setAttribute('aria-expanded', 'true');
+    } else {
+        closeReviewPop();
+    }
+}
+
+function closeReviewPop() {
+    const box = document.getElementById('reason-chips');
+    const btn = document.getElementById('review-btn');
+    if (box) box.hidden = true;
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+async function _saveReview(codes) {
+    if (_reasonSaving) return;
+    _reasonSaving = true;
+    const box = document.getElementById('reason-chips');
+    box.querySelectorAll('button').forEach(b => { b.disabled = true; });
     try {
         const res = await fetch(`/api/tenders/${TENDER_ID}/reasons`, {
-            method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reasons: [...next] }) });
+            method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reasons: codes }) });
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.status);
-        _reasonPressed = next;
-        chip.setAttribute('aria-pressed', String(next.has(code)));
+        _reasonPressed = new Set(codes);
+        _renderReviewButton();
+        closeReviewPop();
     } catch (err) {
         alert('저장하지 못했습니다: ' + err.message);
+        _renderReviewPop(false);
     } finally {
-        all.forEach(c => { c.disabled = false; });
+        _reasonSaving = false;
+    }
+}
+
+function _keepOthers() {
+    // 이 창이 다루지 않는 이유(그 밖의 이유·담는 이유)는 그대로 둔다
+    const mine = new Set(_reasonOptions.filter(o => o.group === 'eligible' || o.group === 'ineligible').map(o => o.code));
+    return [..._reasonPressed].filter(c => !mine.has(c));
+}
+
+function onReviewClick(e) {
+    // 창 안쪽 클릭은 '바깥 클릭 → 닫기' 로 넘기지 않는다. 아래에서 창을 다시 그리면 누른 버튼이
+    // 문서에서 사라져, 바깥 감지가 그 버튼을 바깥으로 오판해 창을 닫는다.
+    e.stopPropagation();
+    const pick = e.target.closest('[data-pick]');
+    const why = e.target.closest('[data-reason]');
+    if (why) {
+        const code = why.dataset.reason;
+        // 이미 고른 사유를 다시 누르면 해제, 아니면 그 사유 하나만 남긴다
+        _saveReview(_reasonPressed.has(code) ? _keepOthers() : [..._keepOthers(), code]);
+    } else if (pick) {
+        const kind = pick.dataset.pick;
+        if (kind === 'eligible') _saveReview(_reasonPressed.has('eligible') ? _keepOthers() : [..._keepOthers(), 'eligible']);
+        else if (kind === 'clear') _saveReview(_keepOthers());
+        else _renderReviewPop(true);
     }
 }
 
@@ -449,10 +532,10 @@ function toggleHistory() {
         card.classList.remove('hidden');
         card.scrollIntoView({ behavior: 'smooth', block: 'start' });
         if (!_historyLoaded) loadHistory();
-        document.getElementById('history-toggle-btn').textContent = '🔍 수행이력 닫기';
+        document.getElementById('history-toggle-btn').textContent = '수행이력 닫기';
     } else {
         card.classList.add('hidden');
-        document.getElementById('history-toggle-btn').textContent = '🔍 수행이력 조회';
+        document.getElementById('history-toggle-btn').textContent = '수행이력 조회';
     }
 }
 

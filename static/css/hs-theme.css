@@ -285,7 +285,7 @@ button, input, select, textarea { font-family: inherit; }
     .hs-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 /* ── 공고 상세 (B 상세) ─────────────────────────────────────────────────── */
-.hs-dhero { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+.hs-dhero { display: flex; flex-wrap: wrap; gap: 24px; align-items: stretch; }   /* 옆 카드와 높이를 맞춘다 — 한쪽이 짧아 아래가 비지 않게 */
 .hs-dhero-main { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
 .hs-dhero-side { flex: 1 1 300px; max-width: 360px; display: flex; flex-direction: column; gap: 12px; }
 .hs-back { align-self: flex-start; border: 0; background: none; padding: 0; font-size: 13px; color: var(--hs-muted); cursor: pointer; }
@@ -301,6 +301,7 @@ button, input, select, textarea { font-family: inherit; }
 .hs-kpi-sub { font-size: 12px; color: var(--hs-muted); margin-top: 2px; }
 .hs-dim { color: var(--hs-muted) !important; }
 .hs-dside { display: flex; flex-direction: column; gap: 14px; }
+.hs-dhero-side > .hs-dside { flex: 1; justify-content: space-between; }
 .hs-dside-dd { display: flex; align-items: center; gap: 14px; }
 .hs-dstatus { flex: 1; min-width: 0; font-size: 14px; line-height: 1.55; }
 .hs-dstatus-title { font-weight: 700; }
@@ -310,8 +311,12 @@ button, input, select, textarea { font-family: inherit; }
 .hs-bar { display: flex; align-items: center; gap: 8px; }
 .hs-bar > span:first-child { width: 104px; flex: none; color: var(--hs-muted); white-space: nowrap; }   /* '담은 공고와 닮음' 이 한 줄에 들어가는 폭 */
 .hs-bar-track { flex: 1; height: 8px; background: var(--hs-surface2); border-radius: 4px; overflow: hidden; }
-.hs-bar-track > span { display: block; height: 100%; background: var(--hs-brand); }
+/* 낮으면 빨강, 중간 노랑, 높으면 초록 — 색은 0~100 전체 눈금 기준이라 채운 만큼만 보인다 (background-size 는 템플릿이 길이에 맞춰 준다) */
+.hs-bar-track > span { display: block; height: 100%; background-color: #EF4444; background-image: linear-gradient(90deg, #EF4444 0%, #F59E0B 50%, #22C55E 100%); background-repeat: no-repeat; background-position: left center; }
 .hs-bar b { width: 34px; text-align: right; }
+.hs-dfit { display: flex; flex-direction: column; gap: 12px; }
+.hs-dfit-body { display: flex; flex-direction: column; gap: 12px; }
+#history-card { scroll-margin-top: 84px; }   /* 수행이력 조회로 스크롤될 때 상단 메뉴에 가리지 않게 */
 @media (max-width: 860px) {
     .hs-dhero-side { max-width: none; flex-basis: 100%; }
     .hs-dfacts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -456,6 +461,24 @@ button, input, select, textarea { font-family: inherit; }
 .hs-reason-chip[aria-pressed="true"] { background: var(--hs-brand); border-color: var(--hs-brand); color: #fff; }
 .hs-reason-chip:disabled { opacity: .5; cursor: default; }
 .hs-reason-inline { display: flex; flex-direction: column; gap: 8px; }
+/* 검토 결과 작은 창 — 메모 입력줄 옆 버튼에서 위로 열린다 */
+.hs-review { position: relative; }
+.hs-review-pop {
+    position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 50; width: 320px; max-width: calc(100vw - 32px);
+    background: var(--hs-bg, #fff); border: 1px solid var(--hs-line); border-radius: var(--hs-r-m, 10px);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .14); padding: 12px; display: flex; flex-direction: column; gap: 10px;
+}
+.hs-review-pop[hidden] { display: none; }
+.hs-review-pop.hs-review-down { bottom: auto; top: calc(100% + 8px); }
+@media (max-width: 640px) {   /* 좁은 화면: 버튼 옆이 아니라 화면 아래에 붙는 작은 시트 */
+    .hs-review-pop, .hs-review-pop.hs-review-down { position: fixed; left: 12px; right: 12px; top: auto; bottom: 12px; width: auto; max-width: none; }
+}
+.hs-review-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.hs-review-why { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--hs-line); }
+.hs-review-clear { align-self: flex-start; border: 0; background: none; padding: 0; font-size: 12px; color: var(--hs-muted); text-decoration: underline; cursor: pointer; }
+.hs-review-note { margin: 0; font-size: 11px; line-height: 1.5; color: var(--hs-muted); }
+.hs-review-ok { border-color: #22C55E !important; color: #15803D; }
+.hs-review-no { border-color: #EF4444 !important; color: #B91C1C; }
 
 /* ── 묶음 안의 방 (편집실·운영) — 관리 메뉴에는 묶음 하나만 두고 방은 이 탭으로 오간다 ── */
 .hs-rooms { margin: 0 0 20px; }

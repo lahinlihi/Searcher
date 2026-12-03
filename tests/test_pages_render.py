@@ -146,7 +146,7 @@ def test_detail_shows_score_parts_and_agency_mark_separately(full_app, client, l
     def side(t):
         _, html = _get(client, login, u, f'/tender/{t.id}')
         part = html[html.index('나와 맞는 정도'):]
-        return part[:part.index('</aside>')]
+        return part[:part.index('</section>')]        # 나와 맞는 정도는 히어로 아래 전체 폭 섹션
 
     low = side(make_tender(title='AI 교육 운영 용역', agency='후순위기관'))
     assert '키워드·유형' in low and '후순위 발주처' in low and '중점 발주처' not in low
@@ -168,7 +168,7 @@ def test_detail_has_reason_chips_and_flag_line(full_app, client, login, make_use
     u = make_user(); make_prefs(u, interest=['교육'])
     RS.add_rule(u.id, 'license', ['국외연수'])
     _, html = _get(client, login, u, f"/tender/{make_tender(title='교육 국외연수 운영').id}")
-    assert 'id="reason-chips"' in html and '나에게만 보이고' in html
+    assert 'id="reason-chips"' in html and 'id="review-btn"' in html      # 메모 옆 '검토 결과' 버튼과 작은 창
     assert '자격 확인 필요: 업종·등록 요건' in html
     _, html = _get(client, login, u, f"/tender/{make_tender(title='교육 운영 용역').id}")
     assert 'id="reason-chips"' in html and '자격 확인 필요:' not in html      # 안내 문구에는 이 말이 있고, 표시 줄은 없다
