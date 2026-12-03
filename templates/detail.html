@@ -147,17 +147,8 @@
                     </div>
                     {% endif %}
                 </div>
-                {# 판단 요약 — 적합도 한 줄과 내 검토 상태. 자세한 근거는 아래 '나와 맞는 정도' #}
+                {# 내 검토 상태 — 적합도 근거는 아래 '나와 맞는 정도' 패널에만 둔다 #}
                 <div class="hs-djudge">
-                    {% if relevance_score is not none and relevance_score > 0 %}
-                    <a href="#fit-panel" class="hs-dj-fit" aria-label="적합도 근거 보기">
-                        <span class="hs-dj-head"><span class="hs-dj-l">나와 맞는 정도</span><span><b class="hs-fit-t-{{ fit_band[0] }}">{{ '%.1f' | format(relevance_score) }}</b> <small>{{ fit_band[1] }}</small></span></span>
-                        <span class="hs-gauge hs-gauge-sm"><span class="hs-fit-f-{{ fit_band[0] }}" style="width: {{ [[100, relevance_score] | min, 2] | max }}%"></span></span>
-                        <span class="hs-dj-more">근거 보기 ↓</span>
-                    </a>
-                    {% else %}
-                    <a href="#fit-panel" class="hs-dj-fit"><span class="hs-dj-head"><span class="hs-dj-l">나와 맞는 정도</span><small>{{ '키워드 설정 필요' if relevance_score is none else '걸린 항목 없음' }}</small></span></a>
-                    {% endif %}
                     {# 검토 결과(5부 이유 칩) — 작은 창에서 자격 가능/불가를 고른다. 내 화면에만 저장된다 #}
                     <div class="hs-review hs-dj-review">
                         <span class="hs-dj-l">내 검토</span>
