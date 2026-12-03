@@ -7,30 +7,36 @@
 
 조회 흐름 (lookup):
     1. build_queries      공고명에서 검색어를 최대 3개 만든다
-    2. fetch_bid_results  검색어 × (개찰결과, 낙찰결과) × 최근 36개월을 월 단위로 조회
+    2. fetch_bid_results  검색어 × (개찰결과, 낙찰결과) × 최근 24개월을 7일 창으로 조회
     3. decide_status      공고번호별로 낙찰 / 유찰 / 상세없음 을 정한다
     4. keep_same_project  수요기관이 같고 공고명 유사도 70% 이상인 것만 남긴다
     5. find_contract      유찰·상세없음 건은 계약현황에서 후속 계약을 찾는다
 
-API 호출량: 2단계가 최대 검색어 3 × API 2 × 36개월 = 216회다. 같은 키를 정기 크롤러도
-쓰므로 호출자는 결과를 캐시하고 동시에 한 건만 조회해야 한다 (routes/history.py 가 한다).
-개찰·낙찰 API 는 조회 기간이 한 달을 넘으면 07 오류(입력범위값 초과)를 돌려준다.
+기간 한도: 개찰결과·낙찰결과·계약현황 API 모두 조회 기간이 달력 7일을 넘으면 HTTP 200 에
+`07:입력범위값 초과 에러` 를 돌려준다 (2026-12-03 단일 요청으로 확인: 7일 정상, 8일·31일 오류).
+예전에는 월 단위로 조회했고 그래서 전 요청이 실패해 항상 0건이었다.
+
+API 호출량: 2단계가 검색어 1 × API 2 × 105창(24개월) = 210회다 (MAX_CALLS_PER_LOOKUP 이 상한).
+같은 키를 정기 크롤러도 쓰므로 호출자는 결과를 캐시하고 동시에 한 건만 조회해야 한다
+(routes/history.py 가 한다). 기간을 늘리거나 검색어를 늘리면 호출이 그만큼 는다.
 """
 
-import calendar
 import difflib
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import requests
 
 RESULT_BASE = 'https://apis.data.go.kr/1230000/as/ScsbidInfoService'
 CNTRCT_BASE = 'https://apis.data.go.kr/1230000/ao/CntrctInfoService'
 
-HISTORY_MONTHS = 36            # 조회 기간: 최근 3년
-MAX_QUERIES = 3                # 검색어 수 상한 (API 호출량 관리)
+API_MAX_DAYS = 7               # API 한 번에 조회할 수 있는 기간(달력 일수, 시작·종료일 포함)
+HISTORY_MONTHS = 24            # 조회 기간: 최근 2년
+MAX_QUERIES = 1                # 검색어 수 상한 — 호출량이 검색어 수에 비례한다
+CONTRACT_WINDOWS = 5           # 계약현황: 개찰일부터 7일 창 최대 5개(약 5주)까지만 찾는다
+MAX_CALLS_PER_LOOKUP = 220     # 개찰·낙찰 조회 호출 상한 (이전 설계 216회 수준을 넘기지 않는다)
 SIMILARITY_THRESHOLD = 0.70    # 같은 사업으로 보는 공고명 유사도
 
 # 검색어로 쓰기에 너무 흔한 단어
@@ -56,6 +62,9 @@ class G2BApiError(Exception):
 
 def normalize_title(s):
     """공고명에서 해마다 바뀌는 부분(연도·차수·'(재공고)' 같은 접두어)을 떼어낸다."""
+    # 나라장터 표시 제목 앞의 "용역 입찰공고(재공고, 협상에의한계약) - " 같은 접두어
+    # (앞 단어 ≤10자 + 공고 키워드 + 선택적 괄호 + 하이픈 까지만. 그 뒤 본문은 건드리지 않는다)
+    s = re.sub(r'^[^-–()]{0,10}?(?:입찰공고|입찰재공고|재공고|사전규격)\s*(?:\([^)]*\))?\s*[-–]\s+', '', s)
     s = re.sub(r'\[[^\]]+\]', '', s)
     s = re.sub(r'「[^」]*」', '', s)  # 홑낫표(「」) 부제 제거 (예: 「메타버스...」)
     s = re.sub(
@@ -172,16 +181,20 @@ def agency_match(tender_agency, tender_demand_agency, item):
 
 # ════════════════════════════════════════════════════════════ API 호출
 
-def month_periods(now, months=HISTORY_MONTHS):
-    """이번 달부터 거슬러 올라가는 월별 (시작, 끝) 목록. 형식은 API 의 YYYYMMDDHHMM."""
+def window_periods(now, months=HISTORY_MONTHS):
+    """
+    오늘부터 거슬러 올라가는 (시작, 끝) 목록. 한 창은 API 한도(API_MAX_DAYS)일이다.
+    창끼리 빈틈도 겹침도 없다. 형식은 API 의 YYYYMMDDHHMM.
+    """
+    total_days = round(months * 365 / 12)
     periods = []
-    for offset in range(months):
-        y, m = now.year, now.month - offset
-        while m <= 0:
-            m += 12
-            y -= 1
-        last_day = calendar.monthrange(y, m)[1]
-        periods.append((f'{y}{m:02d}010000', f'{y}{m:02d}{last_day:02d}2359'))
+    end_day = now.date()
+    covered = 0
+    while covered < total_days:
+        begin_day = end_day - timedelta(days=API_MAX_DAYS - 1)
+        periods.append((begin_day.strftime('%Y%m%d') + '0000', end_day.strftime('%Y%m%d') + '2359'))
+        end_day = begin_day - timedelta(days=1)
+        covered += API_MAX_DAYS
     return periods
 
 
@@ -437,31 +450,36 @@ def find_contract(service_key, item, now):
     if len(keyword) < 4:
         return None
 
-    today = now.strftime('%Y%m%d')
-    raw_date = (item.get('bidNtceDt') or item.get('opengDt') or item.get('rlOpengDt') or '')
-    search_from = re.sub(r'[^0-9]', '', raw_date)[:8] if raw_date else ''
-    if not search_from or search_from > today:
-        search_from = str(now.year - 3) + '0101'      # 날짜가 없으면 최근 3년
+    # 계약은 개찰(공고) 뒤에 체결되므로 그 날짜부터 앞으로 7일 창을 이어 붙여 찾는다.
+    # 날짜를 모르면 어디를 찾아야 할지 알 수 없어 조회하지 않는다 (넓게 잡으면 07 오류다).
+    raw_date = (item.get('opengDt') or item.get('rlOpengDt') or item.get('bidNtceDt') or '')
+    digits = re.sub(r'[^0-9]', '', raw_date)[:8]
     try:
-        # 낙찰 후 계약까지 최대 2년이 걸릴 수 있어 2년 범위로 찾는다
-        search_to = min(str(int(search_from[:4]) + 2) + search_from[4:], today)
-    except Exception:
-        search_to = today
+        window_start = datetime.strptime(digits, '%Y%m%d').date()
+    except ValueError:
+        return None
+    today = now.date()
 
-    contracts, _ = safe_get(
-        f'{CNTRCT_BASE}/getCntrctInfoListServcPPSSrch',
-        {'ServiceKey': service_key, 'type': 'json',
-         'inqryDiv': '1', 'inqryBgnDate': search_from, 'inqryEndDate': search_to,
-         'cntrctNm': keyword, 'pageNo': '1', 'numOfRows': '10'},
-        timeout=20,
-    )
-    for c in contracts:
-        if not _contract_name_match(notice_name, c.get('cntrctNm', '')):
-            continue
-        winner = _contract_winner(c.get('corpList', ''))
-        amount = c.get('thtmCntrctAmt', '') or c.get('totCntrctAmt', '')
-        if winner or amount:
-            return {'winner': winner, 'amount': amount, 'date': c.get('cntrctDate', '')}
+    for _ in range(CONTRACT_WINDOWS):
+        if window_start > today:
+            break
+        window_end = min(window_start + timedelta(days=API_MAX_DAYS - 1), today)
+        contracts, _err = safe_get(
+            f'{CNTRCT_BASE}/getCntrctInfoListServcPPSSrch',
+            {'ServiceKey': service_key, 'type': 'json', 'inqryDiv': '1',
+             'inqryBgnDate': window_start.strftime('%Y%m%d'),
+             'inqryEndDate': window_end.strftime('%Y%m%d'),
+             'cntrctNm': keyword, 'pageNo': '1', 'numOfRows': '10'},
+            timeout=20,
+        )
+        for c in contracts:
+            if not _contract_name_match(notice_name, c.get('cntrctNm', '')):
+                continue
+            winner = _contract_winner(c.get('corpList', ''))
+            amount = c.get('thtmCntrctAmt', '') or c.get('totCntrctAmt', '')
+            if winner or amount:
+                return {'winner': winner, 'amount': amount, 'date': c.get('cntrctDate', '')}
+        window_start = window_end + timedelta(days=1)
     return None
 
 
@@ -483,7 +501,7 @@ def lookup(title, agency, demand_agency, service_key):
     now = datetime.now()
 
     queries = build_queries(title)
-    openg_by_no, award_by_no, errors = fetch_bid_results(service_key, queries, month_periods(now))
+    openg_by_no, award_by_no, errors = fetch_bid_results(service_key, queries, window_periods(now))
     items, needs_contract_check = decide_status(openg_by_no, award_by_no)
 
     # 같은 사업만 남긴다: 수요기관이 같고 정규화 공고명 유사도가 기준 이상.

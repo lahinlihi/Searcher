@@ -459,7 +459,7 @@ function toggleHistory() {
 async function loadHistory(allTypes = false, force = false) {
     const body = document.getElementById('history-body');
     const label = allTypes ? '물품·공사 포함 조회 중...' : '나라장터 공고·개찰·계약 조회 중 (용역)...';
-    body.innerHTML = `<div class="text-center py-8"><div class="inline-block animate-spin rounded-full h-7 w-7 border-b-2 border-blue-500 mb-3"></div><p class="text-sm text-gray-500">${label}</p><p class="text-xs text-gray-400 mt-1">최근 5년 × 공고/개찰/계약 병렬 조회 중 (초회 ~1분 소요, 이후 즉시)</p></div>`;
+    body.innerHTML = `<div class="text-center py-8"><div class="inline-block animate-spin rounded-full h-7 w-7 border-b-2 border-blue-500 mb-3"></div><p class="text-sm text-gray-500">${label}</p><p class="text-xs text-gray-400 mt-1">최근 2년 × 개찰/낙찰/계약 병렬 조회 중 (초회 ~1분 소요, 이후 즉시)</p></div>`;
 
     try {
         const params = new URLSearchParams();

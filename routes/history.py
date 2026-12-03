@@ -21,7 +21,7 @@ bp = Blueprint('history', __name__)
 _cache: dict = {}                   # {tender_id: (epoch, result_dict)}
 CACHE_TTL = 3600                    # 1시간
 # '다시 조회'(force)도 이 시간 안에는 캐시를 돌려준다. 조회 한 번이 나라장터 API 를
-# 최대 216회 부르므로, 버튼을 연달아 누르면 키가 차단된다.
+# 약 210회(g2b_history.MAX_CALLS_PER_LOOKUP 이하) 부르므로, 버튼을 연달아 누르면 키가 차단된다.
 FORCE_MIN_INTERVAL = 300
 CACHE_MAX = 500                     # 이보다 많아지면 만료된 항목을 비운다
 # 이력 조회는 한 번에 하나만. 두 사람이 동시에 누르면 호출이 그대로 두 배가 된다.

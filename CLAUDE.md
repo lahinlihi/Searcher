@@ -145,7 +145,12 @@ Step 1~5가 모두 통과한 이후에만 "적용 완료"를 보고한다.
 | API | 확인된 한도 | 근거 |
 |---|---|---|
 | 입찰공고 목록 `getBidPblancListInfoServc` (정기 크롤러) | **달력 7일** (시작일 00:00 ~ 종료일 23:59 를 포함해 7일) | 2026-11-17 단일 요청으로 확인: 8일 → 오류, 7일·1일 → 정상 |
-| 개찰결과·낙찰결과 `...PPSSrch` (과거 이력 조회) | 미확인. 코드(`routes/tenders.py`)는 월 단위로 조회한다 | 코드 주석: "한 달을 넘으면 07 오류" |
+| 개찰결과 `getOpengResultListInfoServcPPSSrch` | **달력 7일** | 2026-12-03 단일 요청: 31일·8일 → 07 오류, 7일 → 정상 |
+| 낙찰결과 `getScsbidListSttusServcPPSSrch` | **달력 7일** (8일 → 07 오류 확인, 7일은 개찰결과와 같다고 보고 미확인) | 2026-12-03 단일 요청 |
+| 계약현황 `getCntrctInfoListServcPPSSrch` | **7일 이하** (2년·31일 → 07 오류, 7일 정상. 8~30일은 미확인) | 2026-12-03 단일 요청 |
+
+수행이력(`g2b_history.py`)은 위 한도 때문에 7일 창을 이어 붙여 조회한다. 호출 수는 검색어 × 2 × 창 수
+(기본 1 × 2 × 105 = 210회)이므로 `HISTORY_MONTHS`·`MAX_QUERIES` 를 늘리면 호출이 그대로 는다.
 
 - 한도 초과 응답은 HTTP 200 에 `resultCode: 07`, `resultMsg: 입력범위값 초과 에러` 로 온다.
   **429 가 아니다.** 본문 최상위 키가 `response` 가 아니라 `nkoneps.com.response.ResponseError` 라서

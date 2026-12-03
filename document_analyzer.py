@@ -1026,10 +1026,13 @@ def gemini_analyze(text, api_key, tender_title='', model_priority='quality', on_
         if is_429 and is_resource_exhausted and not _is_rpm_error(err_str):
             return True  # 진짜 RPD → 다음 모델로
 
+        # 500/504·DEADLINE_EXCEEDED 도 서버 쪽 일시 오류다. 2026-12-03 운영에서 504 가
+        # '예상치 못한 오류'로 분류돼 폴백 없이 분석이 실패했다.
         return (
             '404' in err_str or
-            '503' in err_str or '502' in err_str or
-            'unavailable' in el or
+            '500' in err_str or '502' in err_str or '503' in err_str or '504' in err_str or
+            'unavailable' in el or 'internal' in el or
+            'deadline_exceeded' in el or 'deadline expired' in el or
             'timeout' in el or 'timed out' in el or 'readtimeout' in el
         )
 
@@ -1192,6 +1195,8 @@ def gemini_analyze(text, api_key, tender_title='', model_priority='quality', on_
     has_quota   = '429' in all_errors or 'resource_exhausted' in all_errors_lower
     has_unavail = '503' in all_errors or 'unavailable' in all_errors_lower
     has_404     = '404' in all_errors
+    has_timeout = ('504' in all_errors or 'deadline' in all_errors_lower
+                   or 'timeout' in all_errors_lower or 'timed out' in all_errors_lower)
 
     # RPM(분당 한도) - 진짜 일별 초과가 아닌 경우
     # resource_exhausted인데 perday가 없으면 RPM으로 판단
@@ -1199,7 +1204,12 @@ def gemini_analyze(text, api_key, tender_title='', model_priority='quality', on_
 
     tried_models = ', '.join(m.split('(')[0] for m in failed_models)
 
-    if has_unavail and not has_quota:
+    if has_timeout and not has_quota:
+        msg = (
+            '[Gemini 오류] Gemini 응답 시간이 초과되었습니다 (모든 모델).\n'
+            '잠시 후 다시 시도해 주세요.'
+        )
+    elif has_unavail and not has_quota:
         msg = (
             '[Gemini 오류] Gemini 서버가 현재 과부하 상태입니다.\n'
             '잠시 후 다시 시도해 주세요.'
