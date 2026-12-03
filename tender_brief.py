@@ -517,7 +517,10 @@ def preview(conn, preset=None, days=3, classify_missing=False, api_key=None, ful
         if not _within(r['created_at'], sec_days.get(sec, span)):
             dropped['기간초과'] += 1
             continue
-        if wanted and cls not in wanted:
+        # 분류 필터는 분류를 거치는 공고(등록공고·일반·재공고·변경공고·접수중)에만 적용한다.
+        # 사전규격과 중소벤처24 지원사업은 status 만으로 구분이 끝나 분류가 없는데(위 classify_missing),
+        # 여기에 적용하면 '분류 없음' 이 전부 제외돼 사전규격이 한 건도 안 나온다 (2026-12-03 운영).
+        if wanted and cls not in wanted and (r['status'] or '').strip() in STATUS_NORMAL:
             dropped['분류제외'] += 1
             continue
 
