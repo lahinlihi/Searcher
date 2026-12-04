@@ -538,6 +538,14 @@ def _detect_business_type(title):
 
 
 
+def is_excluded(tender):
+    """채용·참여모집 등 제외 패턴이 제목에 있는가. 점수 계산 규칙(`_score_and_type`)과 같은 정리를 쓴다."""
+    if not getattr(tender, 'title', None):
+        return False
+    cleaned = _clean_title_for_scoring(tender.title, tender.agency)
+    return any(p in cleaned for p in _EXCLUDE_PATTERNS)
+
+
 def explain_keywords(tender, include_keywords, core_keywords=None):
     """화면의 '왜 이 점수?' 용 — 제목에서 걸린 관심 키워드와 그 가중치.
 

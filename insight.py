@@ -578,15 +578,25 @@ def generate(material, api_key=None, max_attempts=2):
     return result
 
 
-def generate_daily(conn, days=3, top_n=3, api_key=None, quiet=False):
-    """오늘의 토픽 상위 N개에 대해 시사점 생성."""
+def generate_daily(conn, days=3, top_n=3, api_key=None, quiet=False, focus=None, skip_topics=()):
+    """오늘의 토픽 상위 N개에 대해 시사점 생성.
+
+    focus(topic_focus.get_focus() 결과)가 켜져 있으면 운영자가 정한 주제로 모은 기사에서
+    '점수 × 주제와의 가까움' 순으로 고른다. skip_topics 는 이미 만든 토픽(제외분 포함)이다.
+    focus 가 없으면 예전 그대로 자동 선정이다.
+    """
     import hr_news as _h
-    topics, total = _h.rank_topics(conn, days=days, top_n=max(top_n * 3, 10))
-    # off_domain: 질의는 HR 이지만 클러스터가 우리 주제를 벗어난 것.
-    # 홍보(excluded)와 달리 점수는 높을 수 있어 따로 거른다.
-    targets = [t for t in topics
-               if not t['metrics']['excluded']
-               and not t['metrics'].get('off_domain')][:top_n]
+    if focus and focus.get('enabled') and focus.get('queries'):
+        import topic_focus
+        topics, total = topic_focus.focus_rank(conn, focus, days=days)
+        targets = [t for t in topics if t['query'] not in skip_topics][:top_n]
+    else:
+        topics, total = _h.rank_topics(conn, days=days, top_n=max(top_n * 3, 10))
+        # off_domain: 질의는 HR 이지만 클러스터가 우리 주제를 벗어난 것.
+        # 홍보(excluded)와 달리 점수는 높을 수 있어 따로 거른다.
+        targets = [t for t in topics
+                   if not t['metrics']['excluded']
+                   and not t['metrics'].get('off_domain')][:top_n]
     out = []
     for t in targets:
         material = build_material(conn, t['query'], t['cluster']['rows'])
@@ -603,6 +613,7 @@ def generate_daily(conn, days=3, top_n=3, api_key=None, quiet=False):
         res['category'] = t['metrics']['category']
         res['headline_src'] = t['rep']['title']
         res['material'] = material
+        res['closeness'] = t.get('closeness')
         out.append(res)
         if not quiet:
             o, v = res['obj'], res['lint']

@@ -33,6 +33,54 @@
         </div>
     </div>
 
+    <!-- 내가 정하는 주제 (계약서 48부) -->
+    <details id="focus-box" class="card">
+        <summary class="card-body cursor-pointer flex flex-wrap items-center gap-2 text-sm">
+            <span class="font-semibold text-gray-800">주제 설정</span>
+            <span id="focus-summary" class="text-xs text-gray-500">불러오는 중...</span>
+        </summary>
+        <div class="card-body space-y-3 border-t border-gray-100">
+            <p class="text-xs text-gray-500">
+                켜 두면 편집실이 아래 주제의 검색어로 기사를 <b>새로 모아</b> 주제와 가까운 토픽부터 올립니다.
+                바꾸기 전까지 유지됩니다. 꺼 두면 기존처럼 그날 기사가 많은 토픽을 자동으로 고릅니다.
+            </p>
+            <label class="flex items-center gap-2 text-sm">
+                <input type="checkbox" id="focus-enabled"> 내가 정한 주제로 토픽을 고른다
+            </label>
+            <div>
+                <label class="block text-xs font-semibold text-gray-600 mb-1" for="focus-text">주제 (자연어)</label>
+                <textarea id="focus-text" class="form-input text-sm w-full" rows="2"
+                          placeholder="예: 신입사원 직무교육과 AI 활용 역량 강화"></textarea>
+                <div class="flex items-center gap-2 mt-1.5">
+                    <button type="button" class="btn-secondary text-xs" id="btn-propose" onclick="proposeQueries()">검색어 제안받기</button>
+                    <span class="text-xs text-gray-400">제안은 저장되지 않습니다. 아래에서 확인·수정한 뒤 저장하세요.</span>
+                </div>
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-gray-600 mb-1" for="focus-queries">검색어 (한 줄에 하나, 최대 10개)</label>
+                <textarea id="focus-queries" class="form-input text-sm w-full" rows="5"></textarea>
+            </div>
+            <div class="flex flex-wrap items-end gap-4">
+                <div>
+                    <label class="block text-xs font-semibold text-gray-600 mb-1" for="focus-count">노출 수</label>
+                    <input type="number" id="focus-count" class="form-input text-sm w-24" min="1" max="20" step="1">
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-gray-600 mb-1" for="focus-hide">제외 시 숨길 기간(일)</label>
+                    <input type="number" id="focus-hide" class="form-input text-sm w-24" min="1" max="90" step="1">
+                </div>
+                <div class="flex items-center gap-2 ml-auto">
+                    <button type="button" class="btn-secondary text-xs" onclick="saveFocus(false)">저장</button>
+                    <button type="button" class="btn-primary text-xs" id="btn-focus-run" onclick="saveFocus(true)">저장하고 수집·생성</button>
+                </div>
+            </div>
+            <div id="focus-hidden" class="hidden">
+                <div class="text-xs font-semibold text-gray-600 mb-1">숨긴 토픽 <span class="font-normal text-gray-400">— 숨김 기간이 지나면 다시 후보가 됩니다</span></div>
+                <div id="focus-hidden-list" class="space-y-1"></div>
+            </div>
+        </div>
+    </details>
+
     <!-- 안내 -->
     <div class="text-xs text-gray-500 bg-gray-50 border border-gray-200 rounded px-3 py-2">
         승인한 항목만 발송 대상이 됩니다. 검사에 걸린 항목은 수정 후에만 승인할 수 있습니다.

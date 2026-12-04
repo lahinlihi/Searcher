@@ -15,6 +15,7 @@
 
 let RUN_DATE = null;
 let ITEMS = [];
+let FOCUS = null;      // 내가 정하는 주제 설정 (계약서 48부) — null 이면 아직 못 불러옴
 const VERIFY = {};     // insight_id → 검증 결과
 
 const STATUS_LABEL = {
@@ -112,12 +113,15 @@ function card(it) {
           <span class="text-xs text-gray-500">${esc(it.category || '')}</span>
           <span class="text-xs text-gray-400">${esc(it.mode === 'interpretation' ? '해석 포함' : '사실 중심')}</span>
           <span class="text-xs text-gray-400">${esc(it.model || '')}</span>
+          ${it.closeness !== null && it.closeness !== undefined
+            ? `<span class="text-xs font-semibold px-2 py-0.5 rounded border bg-blue-50 text-blue-800 border-blue-200" title="내가 정한 주제와 이 토픽 제목들의 가까움">주제 가까움 ${Math.round(it.closeness)}%</span>` : ''}
         </div>
         <p class="text-xs text-gray-400 mt-1">토픽: ${esc(it.topic)}</p>
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
         <button type="button" class="btn-secondary text-xs" onclick="save(${it.id})">저장·재검사</button>
-        <button type="button" class="btn-secondary text-xs" onclick="setStatus(${it.id},'skipped')">제외</button>
+        <button type="button" class="btn-secondary text-xs" onclick="setStatus(${it.id},'skipped')"
+                ${focusActive() ? `title="제외하면 비슷한 토픽을 ${FOCUS.focus.hide_days}일 동안 숨기고 다음 순위로 채웁니다"` : ''}>제외</button>
         <button type="button" class="text-xs px-3 py-1.5 rounded font-semibold
                 ${blocked ? 'bg-gray-200 text-gray-400 cursor-not-allowed' : 'bg-green-600 text-white hover:bg-green-700'}"
                 ${blocked ? 'disabled title="검사 차단 상태에서는 승인할 수 없습니다"' : ''}
@@ -202,7 +206,18 @@ function render() {
         el.innerHTML = '<p class="text-gray-400 text-sm text-center py-8">이 날짜에 생성된 시사점이 없습니다.</p>';
         return;
     }
-    el.innerHTML = ITEMS.map(card).join('');
+    // 주제 모드에서 노출 수보다 많으면 앞 N개만 발송 대상 — 나머지는 지우지 않고 접어 둔다
+    let shown = ITEMS, extra = [];
+    if (focusActive()) {
+        const alive = ITEMS.filter(i => i.status !== 'skipped');
+        const keep = new Set(alive.slice(0, FOCUS.focus.count).map(i => i.id));
+        shown = ITEMS.filter(i => i.status === 'skipped' || keep.has(i.id));
+        extra = alive.filter(i => !keep.has(i.id));
+    }
+    el.innerHTML = shown.map(card).join('') + (extra.length
+        ? `<details class="card"><summary class="card-body cursor-pointer text-sm text-gray-600">
+             노출 수 밖 ${extra.length}건 — 노출 수를 ${FOCUS.focus.count}개로 두어 발송 대상이 아닙니다 (지워지지 않았습니다)</summary>
+           <div class="space-y-4 p-3">${extra.map(card).join('')}</div></details>` : '');
     document.getElementById('go-send').href =
         '/newsletter/send' + (RUN_DATE ? `?date=${encodeURIComponent(RUN_DATE)}` : '');
     Object.keys(VERIFY).forEach(id => paintVerify(Number(id)));
@@ -513,8 +528,13 @@ async function setStatus(id, status) {
         const it = ITEMS.find(x => x.id === id);
         if (it) it.status = status;
         render();
-        toast(status === 'approved' ? '승인했습니다.' : '제외했습니다.');
         refreshSummary();
+        if (status === 'skipped' && focusActive()) {
+            toast('제외했습니다. 비슷한 토픽을 숨기고 다음 순위로 채우는 중...');
+            await topUp();
+        } else {
+            toast(status === 'approved' ? '승인했습니다.' : '제외했습니다.');
+        }
     } catch (e) {
         toast(e.message, true);
     }
@@ -572,6 +592,97 @@ async function generateNow() {
     }
 }
 
+/* ── 내가 정하는 주제 ───────────────────────────────────── */
+
+function focusActive() {
+    return !!(FOCUS && FOCUS.focus.enabled && FOCUS.focus.queries.length);
+}
+
+async function loadFocus() {
+    FOCUS = await api('/api/newsletter/focus');
+    const f = FOCUS.focus;
+    document.getElementById('focus-enabled').checked = f.enabled;
+    document.getElementById('focus-text').value = f.text;
+    document.getElementById('focus-queries').value = f.queries.join('\n');
+    const cnt = document.getElementById('focus-count');
+    cnt.min = FOCUS.limits.count_min; cnt.max = FOCUS.limits.count_max; cnt.value = f.count;
+    document.getElementById('focus-hide').value = f.hide_days;
+    document.getElementById('focus-summary').textContent = focusActive()
+        ? `켜짐 · "${f.text.slice(0, 40)}" · 노출 ${f.count}개 · 숨긴 토픽 ${FOCUS.hidden.length}`
+        : '꺼짐 — 자동으로 토픽을 고릅니다';
+    paintHidden();
+}
+
+function paintHidden() {
+    const box = document.getElementById('focus-hidden');
+    const list = document.getElementById('focus-hidden-list');
+    box.classList.toggle('hidden', !FOCUS.hidden.length);
+    list.innerHTML = FOCUS.hidden.map(h => `
+        <div class="flex items-center gap-2 text-xs border border-gray-100 rounded px-2 py-1">
+            <span class="min-w-0 flex-1 truncate">${esc(h.headline || h.topic)}
+                <span class="text-gray-400">· ${esc(h.hidden_until.slice(0, 10))} 까지</span></span>
+            <button type="button" class="btn-secondary text-xs" onclick="restoreHidden(${h.id})">되살리기</button>
+        </div>`).join('');
+}
+
+async function restoreHidden(id) {
+    try {
+        await api(`/api/newsletter/focus/hidden/${id}`, { method: 'DELETE' });
+        await loadFocus();
+        toast('되살렸습니다. 다음 생성부터 다시 후보가 됩니다.');
+    } catch (e) { toast(e.message, true); }
+}
+
+async function proposeQueries() {
+    const text = document.getElementById('focus-text').value.trim();
+    const btn = document.getElementById('btn-propose');
+    btn.disabled = true; btn.textContent = '제안받는 중...';
+    try {
+        const res = await api('/api/newsletter/focus/propose', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+        document.getElementById('focus-queries').value = res.queries.join('\n');
+        toast(`검색어 ${res.queries.length}개를 제안했습니다. 확인·수정한 뒤 저장하세요.`);
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = '검색어 제안받기'; }
+}
+
+async function saveFocus(thenRun) {
+    const body = {
+        enabled: document.getElementById('focus-enabled').checked,
+        text: document.getElementById('focus-text').value,
+        queries: document.getElementById('focus-queries').value.split('\n').map(s => s.trim()).filter(Boolean),
+        count: document.getElementById('focus-count').value,
+        hide_days: document.getElementById('focus-hide').value,
+    };
+    try {
+        await api('/api/newsletter/focus', {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        await loadFocus();
+        render();
+        if (!thenRun) { toast('저장했습니다.'); return; }
+        if (!focusActive()) { toast('주제가 꺼져 있어 수집·생성은 하지 않았습니다.'); return; }
+        const btn = document.getElementById('btn-focus-run');
+        btn.disabled = true; btn.textContent = '수집·생성 중... (1~3분)';
+        try {
+            const r = await api('/api/newsletter/focus/run', { method: 'POST' });
+            toast(`기사 ${r.collected}건 수집(신규 ${r.new}) · ${r.saved}건 생성`);
+            await loadRuns();
+        } finally { btn.disabled = false; btn.textContent = '저장하고 수집·생성'; }
+    } catch (e) { toast(e.message, true); }
+}
+
+async function topUp() {
+    try {
+        const res = await api('/api/newsletter/generate', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ days: 3, top_n: 3 }) });
+        await loadFocus();
+        await loadRuns();
+        toast(res.saved ? `다음 순위 ${res.saved}건을 채웠습니다.` : '채울 다음 순위 토픽이 없습니다.');
+    } catch (e) { toast(e.message, true); }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
-    loadRuns().catch(e => toast(e.message, true));
+    loadFocus().catch(e => toast(e.message, true)).finally(() => {
+        loadRuns().catch(e => toast(e.message, true));
+    });
 });

@@ -397,9 +397,25 @@ class CrawlScheduler:
                     import insight
                     n_top = int(settings_manager.get('hr_news.insight_topics',
                                                      deep_n) or deep_n)
+                    # 운영자가 주제를 정해 두었으면 그 검색어로 새로 모으고 노출 수만큼 만든다 (계약서 48부)
+                    import topic_focus
+                    focus = topic_focus.get_focus()
+                    if topic_focus.is_active(focus):
+                        try:
+                            fc, fnew, fcalls = topic_focus.collect(conn, focus, days=days + 1)
+                            print(f"[HR뉴스] 주제 수집 {fc}건 (신규 {fnew}), API {fcalls}회")
+                            self._hr_notes.append(f'주제 수집 {fc}건(신규 {fnew})')
+                        except Exception as e:
+                            print(f"[HR뉴스] 주제 수집 실패: {type(e).__name__}: {e}")
+                            self._hr_notes.append(f'주제 수집 실패: {type(e).__name__}: {e}')
+                        n_top = focus['count']
+                    else:
+                        focus = None
                     results, _ = insight.generate_daily(
-                        conn, days=days, top_n=n_top, quiet=True)
+                        conn, days=days, top_n=n_top, quiet=True, focus=focus)
                     saved, run_date = insight.save_daily(conn, results)
+                    if focus:
+                        topic_focus.attach_closeness(conn, run_date, results)
                     ok = sum(1 for r in results if r['ok'])
                     print(f"[HR뉴스] 시사점 {saved}건 저장 "
                           f"(검사 통과 {ok}, run_date={run_date}, 검수 대기)")

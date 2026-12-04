@@ -255,6 +255,15 @@ def build(conn, run_date=None, statuses=('approved',)):
     if not rows:
         return None
 
+    # 주제 설정을 켠 경우 노출 수만큼만 싣는다 (줄여도 지우지 않는다 — 늘리면 되돌아온다)
+    try:
+        import topic_focus
+        _f = topic_focus.get_focus()
+        if topic_focus.is_active(_f):
+            rows = rows[:_f['count']]
+    except Exception as e:
+        print(f'[뉴스레터] 노출 수 제한 생략: {e}', flush=True)
+
     sections = []
     for r in rows:
         d = dict(r)
