@@ -112,11 +112,14 @@ function hsEsc(v) {
 }
 // 내가 켜 둔 규칙에 걸린 공고의 표시. 표시만 붙는다 — 적합도와 순서는 그대로다.
 function hsFlagChip(t) {
+    // '자격 가능 · 참여 안 함' 으로 남긴 공고는 회색 배지를 하나 더 붙인다 (표시만 — 적합도·순서는 그대로)
+    const pass = t && t.pass_label
+        ? `<span class="hs-chip hs-chip-pass" title="자격은 되지만 들어가지 않기로 한 공고입니다 — 적합도와 순서는 그대로입니다">참여 안 함: ${hsEsc(t.pass_label)}</span>` : '';
     const flags = t && t.eligibility_flags;
-    if (!flags || !flags.length) return '';
-    return `<span class="hs-chip hs-chip-flag" title="내가 켜 둔 규칙에 걸린 공고입니다 — 적합도와 순서는 그대로입니다">자격 확인 필요: ${flags.map(f => hsEsc(f.label)).join(', ')}</span>`;
+    if (!flags || !flags.length) return pass;
+    return `<span class="hs-chip hs-chip-flag" title="내가 켜 둔 규칙에 걸린 공고입니다 — 적합도와 순서는 그대로입니다">자격 확인 필요: ${flags.map(f => hsEsc(f.label)).join(', ')}</span>` + pass;
 }
-const HS_REASON_GROUP_LABEL = { ineligible: '자격이 안 됨', other: '그 밖의 이유', like: '담는 이유', eligible: '검토 결과' };
+const HS_REASON_GROUP_LABEL = { ineligible: '자격이 안 됨', other: '그 밖의 이유', like: '담는 이유', eligible: '검토 결과', pass: '참여 안 함' };
 // 이유 칩 버튼들 (groups 에 든 묶음만, 묶음 순서대로)
 function hsReasonPickerHtml(options, groups) {
     return groups.map(g => {

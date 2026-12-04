@@ -152,6 +152,9 @@ def test_detail_shows_score_parts_and_agency_mark_separately(full_app, client, l
     assert '왜 이 점수?' in low and '후순위 발주처' in low and '중점 발주처' not in low
     assert '>기관<' not in low and '아직 반영되지 않음' in low        # 담은 공고가 5건 미만이라 닮음은 계산 전이다
     assert 'hs-gauge' in low and 'linear-gradient' not in low         # 단색 게이지
+    # '왜 이 점수?' 는 접혀 있다가 눌러야 펴진다 (details 에 open 속성이 없다)
+    assert '<details class="hs-why-fold">' in low and '<summary class="hs-why-sum">' in low
+    assert low.index('hs-gauge') < low.index('hs-why-fold') < low.index('아직 반영되지 않음')
     assert '발주처 +' not in low and '발주처 −' not in low            # 점수에 더하거나 빼는 숫자는 없다
 
     key = side(make_tender(title='AI 교육 운영 용역', agency='중점기관'))

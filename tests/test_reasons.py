@@ -11,8 +11,8 @@ from database import db, Bookmark
 
 def test_options_cover_every_code_once():
     codes = [o['code'] for o in RS.options()]
-    assert codes == list(RS.REASONS) and len(set(codes)) == 13
-    assert {o['group'] for o in RS.options()} == {'ineligible', 'other', 'like', 'eligible'}
+    assert codes == list(RS.REASONS) and len(set(codes)) == 18      # 13 + 참여 안 함 사유 5
+    assert {o['group'] for o in RS.options()} == {'ineligible', 'other', 'like', 'eligible', 'pass'}
     assert RS.REASONS['license']['label'] == '업종·등록 요건' and RS.REASONS['eligible']['label'] == '자격 가능'
 
 

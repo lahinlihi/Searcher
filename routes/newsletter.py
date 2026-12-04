@@ -98,15 +98,16 @@ def api_status(insight_id):
     conn = _conn()
     try:
         res = insight.set_status(conn, insight_id, status)
-        # 주제 설정을 켰다면 제외한 토픽과 비슷한 토픽을 숨김 기간 동안 후보에서 뺀다 (계약서 48.3)
-        if status == 'skipped' and res and 'error' not in res:
+        # 제외한 토픽과 비슷한 토픽은 숨김 기간 동안 후보에서 뺀다 (계약서 48.3). 주제 설정을 쓰지 않아도 같다 —
+        # 제외했는데 다음 날 표현만 바뀌어 다시 올라오던 문제(2026-12-04). 제외를 되돌리면 숨김도 푼다.
+        if res and 'error' not in res and status in ('skipped', 'pending', 'approved'):
             import topic_focus
-            if topic_focus.is_active():
-                row = conn.execute('SELECT topic, headline FROM daily_insights WHERE id=?',
-                                   (insight_id,)).fetchone()
-                if row:
-                    topic_focus.hide_topic(conn, row['topic'], row['headline'])
-                    res['hidden'] = True
+            row = conn.execute('SELECT topic, headline FROM daily_insights WHERE id=?', (insight_id,)).fetchone()
+            if row and status == 'skipped':
+                topic_focus.hide_topic(conn, row['topic'], row['headline'])
+                res['hidden'] = True
+            elif row:
+                topic_focus.unhide_topic(conn, row['topic'])
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
     finally:
@@ -134,20 +135,12 @@ def api_generate():
     top_n = int(data.get('top_n') or 3)
     conn = _conn()
     try:
-        if topic_focus.is_active():
-            # 주제 모드: 노출 수에 모자란 만큼만 다음 순위로 채운다
-            out = topic_focus.fill(conn, days=days)
-            return jsonify({'saved': out['saved'], 'run_date': out['run_date'],
-                            'ok': out['ok'], 'blocked': out['blocked'], 'need': out['need']})
-        results, _ = insight.generate_daily(conn, days=days, top_n=top_n,
-                                            quiet=True)
-        saved, run_date = insight.save_daily(conn, results)
-        return jsonify({
-            'saved': saved,
-            'run_date': run_date,
-            'ok': sum(1 for r in results if r['ok']),
-            'blocked': sum(1 for r in results if not r['ok']),
-        })
+        # 노출 수에 모자란 만큼만 다음 순위로 채운다 — 제외하면 다음 것이 올라오고, 연달아 눌러도 겹쳐 만들지 않는다.
+        # 주제 모드는 그 검색어로, 아니면 예전 자동 선정으로 고른다.
+        active = topic_focus.is_active()
+        out = topic_focus.fill(conn, days=days, count=None if active else top_n, require_focus=False)
+        return jsonify({'saved': out['saved'], 'run_date': out['run_date'],
+                        'ok': out['ok'], 'blocked': out['blocked'], 'need': out['need']})
     except Exception as e:
         return jsonify({'error': f'{type(e).__name__}: {e}'}), 500
     finally:

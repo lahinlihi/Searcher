@@ -133,3 +133,37 @@ def test_prefix_rule_keeps_real_title_with_subtitle():
     # '(재공고)' 뒤에 본문이 있고 하이픈은 부제 앞에 있는 제목 — 본문을 지우면 안 된다
     assert '청년일자리' in h.normalize_title('(재공고) 청년일자리 통합지원 사업 - 부제')
     assert h.normalize_title('(입찰공고) 청년일자리 통합지원 사업').startswith('청년일자리')
+
+
+# ── 계약현황 링크 (낙찰/계약 업체 → 계약현황 상세) ─────────────────────────
+
+CONTRACT_URL = 'https://www.g2b.go.kr/link/FIUA027_01/single/?ctrtNo=R26TA02449255&ctrtChgOrd=00&prcmBsneSeCd=조070002&srchName=ctrtCrst&openUrl=Y'
+
+
+def test_find_contract_returns_detail_url(monkeypatch):
+    monkeypatch.setattr(h, 'safe_get', lambda url, params, timeout=25: ([{
+        'cntrctNm': '스마트도시 통합운영센터 정보시스템 유지관리', 'corpList': '[1^주계약업체^단독^가나다기업^홍길동]',
+        'thtmCntrctAmt': '1000', 'cntrctDate': '2026-10-12', 'cntrctDtlInfoUrl': CONTRACT_URL}], None))
+    item = {'bidNtceNm': '스마트도시 통합운영센터 정보시스템 유지관리 용역', 'opengDt': '2026-10-01 10:00:00'}
+    got = h.find_contract('KEY', item, NOW)
+    assert got['url'] == CONTRACT_URL and got['winner'] == '가나다기업'
+
+
+def test_find_contract_matches_by_notice_number_even_if_names_differ(monkeypatch):
+    """계약명이 공고명과 많이 달라도 공고번호(ntceNo)가 같으면 같은 사업이다."""
+    monkeypatch.setattr(h, 'safe_get', lambda url, params, timeout=25: ([
+        {'cntrctNm': '전혀 다른 이름의 계약', 'ntceNo': 'R26BK00000001', 'corpList': '[1^주계약업체^단독^다른기업^x]',
+         'cntrctDtlInfoUrl': 'https://x/other'},
+        {'cntrctNm': '완전히 달라진 사업명 표기', 'ntceNo': 'R26BK01787656', 'corpList': '[1^주계약업체^단독^가나다기업^x]',
+         'cntrctDtlInfoUrl': CONTRACT_URL}], None))
+    item = {'bidNtceNm': '스마트도시 통합운영센터 정보시스템 유지관리 용역', 'bidNtceNo': 'R26BK01787656',
+            'opengDt': '2026-10-01 10:00:00'}
+    got = h.find_contract('KEY', item, NOW)
+    assert got and got['url'] == CONTRACT_URL and got['winner'] == '가나다기업'
+
+
+def test_find_contract_url_missing_is_none_not_error(monkeypatch):
+    monkeypatch.setattr(h, 'safe_get', lambda url, params, timeout=25: ([{
+        'cntrctNm': '스마트도시 통합운영센터 정보시스템 유지관리', 'corpList': '[1^2^3^가나다기업^5]'}], None))
+    item = {'bidNtceNm': '스마트도시 통합운영센터 정보시스템 유지관리 용역', 'opengDt': '2026-10-01 10:00:00'}
+    assert h.find_contract('KEY', item, NOW)['url'] is None

@@ -37,16 +37,19 @@
     <details id="focus-box" class="card">
         <summary class="card-body cursor-pointer flex flex-wrap items-center gap-2 text-sm">
             <span class="font-semibold text-gray-800">주제 설정</span>
+            {# 켜고 끄는 스위치 — 접어 둔 채로도 보이고, 누르는 즉시 저장된다 (설정 값은 지워지지 않는다) #}
+            <label class="hs-switch" title="누르는 즉시 켜고 꺼집니다. 꺼도 주제와 검색어는 남습니다.">
+                <input type="checkbox" id="focus-enabled" role="switch" aria-label="주제 설정 사용" onchange="toggleFocus(this)">
+                <span class="hs-switch-track" aria-hidden="true"></span>
+                <span id="focus-switch-text" class="hs-switch-text">꺼짐</span>
+            </label>
             <span id="focus-summary" class="text-xs text-gray-500">불러오는 중...</span>
         </summary>
         <div class="card-body space-y-3 border-t border-gray-100">
             <p class="text-xs text-gray-500">
-                켜 두면 편집실이 아래 주제의 검색어로 기사를 <b>새로 모아</b> 주제와 가까운 토픽부터 올립니다.
-                바꾸기 전까지 유지됩니다. 꺼 두면 기존처럼 그날 기사가 많은 토픽을 자동으로 고릅니다.
+                위 스위치를 켜 두면 편집실이 아래 주제의 검색어로 기사를 <b>새로 모아</b> 주제와 가까운 토픽부터 올립니다.
+                바꾸기 전까지 유지됩니다. 끄면 기존처럼 그날 기사가 많은 토픽을 자동으로 고릅니다(주제·검색어는 남아 있어 다시 켜면 그대로 쓰입니다).
             </p>
-            <label class="flex items-center gap-2 text-sm">
-                <input type="checkbox" id="focus-enabled"> 내가 정한 주제로 토픽을 고른다
-            </label>
             <div>
                 <label class="block text-xs font-semibold text-gray-600 mb-1" for="focus-text">주제 (자연어)</label>
                 <textarea id="focus-text" class="form-input text-sm w-full" rows="2"

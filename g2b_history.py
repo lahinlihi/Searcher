@@ -439,11 +439,13 @@ def find_contract(service_key, item, now):
     """
     유찰·상세없음 공고의 후속 계약을 계약현황에서 찾는다. (API 1회)
 
-    반환: {'winner', 'amount', 'date'} 또는 None
+    반환: {'winner', 'amount', 'date', 'url'} 또는 None. url 은 나라장터 계약현황 상세 화면(cntrctDtlInfoUrl),
+    없으면 None. 계약의 공고번호(ntceNo)가 이 공고의 번호와 같으면 계약명이 달라도 같은 사업으로 본다.
     """
     notice_name = item.get('bidNtceNm', '')
     if not notice_name:
         return None
+    bid_no = str(item.get('bidNtceNo') or '').strip()
     clean_name = _NOTICE_PREFIX.sub('', notice_name).strip()
     words = clean_name.split()
     keyword = ' '.join(words[:4]) if len(words) >= 4 else clean_name
@@ -473,12 +475,14 @@ def find_contract(service_key, item, now):
             timeout=20,
         )
         for c in contracts:
-            if not _contract_name_match(notice_name, c.get('cntrctNm', '')):
+            same_notice = bool(bid_no) and str(c.get('ntceNo') or '').strip() == bid_no
+            if not same_notice and not _contract_name_match(notice_name, c.get('cntrctNm', '')):
                 continue
             winner = _contract_winner(c.get('corpList', ''))
             amount = c.get('thtmCntrctAmt', '') or c.get('totCntrctAmt', '')
             if winner or amount:
-                return {'winner': winner, 'amount': amount, 'date': c.get('cntrctDate', '')}
+                return {'winner': winner, 'amount': amount, 'date': c.get('cntrctDate', ''),
+                        'url': (c.get('cntrctDtlInfoUrl') or '').strip() or None}
         window_start = window_end + timedelta(days=1)
     return None
 

@@ -592,11 +592,16 @@ def generate_daily(conn, days=3, top_n=3, api_key=None, quiet=False, focus=None,
         targets = [t for t in topics if t['query'] not in skip_topics][:top_n]
     else:
         topics, total = _h.rank_topics(conn, days=days, top_n=max(top_n * 3, 10))
+        # 운영자가 제외한 토픽과 같은 이슈는 숨김 기간 동안 다시 만들지 않는다 (주제 설정을 쓰지 않아도 — 2026-12-04)
+        import topic_focus
+        hidden = topic_focus.list_hidden(conn)
         # off_domain: 질의는 HR 이지만 클러스터가 우리 주제를 벗어난 것.
         # 홍보(excluded)와 달리 점수는 높을 수 있어 따로 거른다.
         targets = [t for t in topics
                    if not t['metrics']['excluded']
-                   and not t['metrics'].get('off_domain')][:top_n]
+                   and not t['metrics'].get('off_domain')
+                   and t['query'] not in skip_topics
+                   and not topic_focus.is_hidden(t['query'], hidden)][:top_n]
     out = []
     for t in targets:
         material = build_material(conn, t['query'], t['cluster']['rows'])

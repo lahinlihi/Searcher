@@ -7,6 +7,7 @@
 
 import threading
 import time
+from datetime import datetime
 from urllib.parse import unquote
 
 from flask import Blueprint, request, jsonify
@@ -26,6 +27,13 @@ FORCE_MIN_INTERVAL = 300
 CACHE_MAX = 500                     # 이보다 많아지면 만료된 항목을 비운다
 # 이력 조회는 한 번에 하나만. 두 사람이 동시에 누르면 호출이 그대로 두 배가 된다.
 _lock = threading.Lock()
+
+# 계약현황 링크 조회(클릭 한 번에 API 최대 5회) — 같은 공고를 다시 누르면 API 를 부르지 않는다.
+_contract_cache: dict = {}          # {bid_no: (epoch, result_dict)}
+_contract_lock = threading.Lock()
+CONTRACT_TTL_FOUND = 86400          # 찾았으면 하루 (계약 상세 주소는 바뀌지 않는다)
+CONTRACT_TTL_MISS = 600             # 못 찾았으면 10분 (아직 체결 전일 수 있다)
+G2B_LINK_PREFIX = 'https://www.g2b.go.kr/'     # 이 주소로 시작하는 링크만 내보낸다
 
 
 def _service_key():
@@ -95,3 +103,50 @@ def api_history_bidders():
         return jsonify({'error': str(e)}), 502
     except Exception as e:
         return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/history/contract')
+@login_required
+def api_history_contract():
+    """수행이력 행의 '낙찰/계약 업체'를 누르면 그 사업의 나라장터 계약현황 상세 주소를 찾아 준다.
+
+    개찰일부터 7일 창을 이어 가며(최대 g2b_history.CONTRACT_WINDOWS 회) 계약을 찾는다. 결과는 캐시한다.
+    """
+    bid_no = request.args.get('bid_no', '').strip()
+    title = request.args.get('title', '').strip()
+    open_date = request.args.get('open_date', '').strip()
+    if not (bid_no and title and open_date):
+        return jsonify({'error': '공고번호·공고명·개찰일이 필요합니다.'}), 400
+
+    def _cached():
+        hit = _contract_cache.get(bid_no)
+        if not hit:
+            return None
+        saved_at, result = hit
+        ttl = CONTRACT_TTL_FOUND if result.get('found') else CONTRACT_TTL_MISS
+        return jsonify({**result, 'cached': True}) if time.time() - saved_at < ttl else None
+
+    hit = _cached()
+    if hit is not None:
+        return hit
+    service_key = _service_key()
+    if not service_key:
+        return jsonify({'error': 'API 키가 설정되지 않았습니다.'}), 500
+    with _contract_lock:
+        hit = _cached()
+        if hit is not None:
+            return hit
+        try:
+            got = g2b_history.find_contract(
+                service_key, {'bidNtceNm': title, 'bidNtceNo': bid_no, 'opengDt': open_date}, datetime.now())
+        except Exception as e:
+            return jsonify({'error': str(e)}), 502
+        url = (got or {}).get('url') or ''
+        if url.startswith(G2B_LINK_PREFIX):
+            result = {'found': True, 'url': url, 'winner': got.get('winner', ''), 'date': got.get('date', '')}
+        else:
+            result = {'found': False}
+        if len(_contract_cache) >= CACHE_MAX:
+            _contract_cache.clear()
+        _contract_cache[bid_no] = (time.time(), result)
+        return jsonify(result)

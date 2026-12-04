@@ -60,6 +60,15 @@ def test_flag_chip():
         assert _run(f"m.hsFlagChip({none})") == ''
 
 
+def test_pass_chip_shows_alone_or_after_flag_and_escapes():
+    only = _run("m.hsFlagChip({pass_label: '금액·기간이 안 맞음', eligibility_flags: []})")
+    assert 'class="hs-chip hs-chip-pass"' in only and '참여 안 함: 금액·기간이 안 맞음' in only and 'hs-chip-flag' not in only
+    both = _run("m.hsFlagChip({pass_label: '기타', eligibility_flags: [{label: '규모 제한'}]})")
+    assert both.index('hs-chip-flag') < both.index('hs-chip-pass')
+    assert '<img' not in _run("m.hsFlagChip({pass_label: '<img src=x>'})")
+    assert _run("m.hsFlagChip({pass_label: null})") == ''
+
+
 def test_flag_chip_escapes_labels():
     chip = _run("m.hsFlagChip({eligibility_flags: [{label: '<img src=x onerror=1>'}]})")
     assert '<img' not in chip and '&lt;img' in chip

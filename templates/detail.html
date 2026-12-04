@@ -189,8 +189,10 @@
                     {% set _ty_pct = [[100, score_breakdown.type / type_max * 100] | min, 0] | max %}
                     {% set _kw_b = 'top' if _kw_pct >= 85 else 'good' if _kw_pct >= 65 else 'mid' if _kw_pct >= 45 else 'low' %}
                     {% set _ty_b = 'top' if _ty_pct >= 85 else 'good' if _ty_pct >= 65 else 'mid' if _ty_pct >= 45 else 'low' %}
+                    {# 접어 둔다 — 점수와 게이지만 먼저 보이고, '왜 이 점수?' 를 누르면 근거가 펴진다 #}
+                    <details class="hs-why-fold">
+                    <summary class="hs-why-sum"><span class="hs-why-title">왜 이 점수?</span><span class="hs-why-hint"></span></summary>
                     <div class="hs-why">
-                        <div class="hs-why-title">왜 이 점수?</div>
                         <div class="hs-why-row">
                             <span class="hs-why-l">사업 유형</span>
                             <span class="hs-mini"><span class="hs-fit-f-{{ _ty_b }}" style="width: {{ _ty_pct | round(0) | int }}%"></span></span>
@@ -227,6 +229,7 @@
                             {% if score_breakdown.case is not none %}<br>닮음 {{ '%.1f' | format(score_breakdown.case) }} 과 평균 → <b>{{ '%.1f' | format(relevance_score) }}</b>{% endif %}
                         </div>
                     </div>
+                    </details>
                     {% endif %}
                     {% else %}
                     {% if relevance_score is none %}

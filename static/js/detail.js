@@ -41,7 +41,7 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 // ── 검토 결과 (제품 계약서 5부의 이유 칩) — 작은 창에서 '자격 가능' / '자격 불가 → 사유 하나' 를 고른다 ──
-// 저장은 이 공고에 내가 남긴 이유 전체를 PUT 한다. 이 창이 다루는 것은 eligible 과 ineligible 묶음뿐이라,
+// 저장은 이 공고에 내가 남긴 이유 전체를 PUT 한다. 이 창이 다루는 것은 eligible·ineligible·pass(참여 안 함) 묶음뿐이라,
 // 이미 남아 있는 다른 이유(그 밖의 이유·담는 이유)는 그대로 둔다.
 let _reasonPressed = new Set();
 let _reasonOptions = [];
@@ -53,6 +53,8 @@ function _esc(v) {
 }
 
 function _reviewState() {
+    const skip = _reasonOptions.find(o => o.group === 'pass' && _reasonPressed.has(o.code));
+    if (skip) return { kind: 'pass', text: '참여 안 함 · ' + skip.label };
     if (_reasonPressed.has('eligible')) return { kind: 'ok', text: '자격 가능' };
     const bad = _reasonOptions.filter(o => o.group === 'ineligible' && _reasonPressed.has(o.code));
     if (bad.length) return { kind: 'no', text: '자격 불가 · ' + bad.map(o => o.label).join(', ') };
@@ -65,24 +67,29 @@ function _renderReviewButton() {
     const st = _reviewState();
     btn.textContent = st.text + ' ▾';
     btn.classList.toggle('hs-review-ok', st.kind === 'ok');
+    btn.classList.toggle('hs-review-pass', st.kind === 'pass');
     btn.classList.toggle('hs-review-no', st.kind === 'no');
 }
 
-function _renderReviewPop(showReasons) {
+// mode: false(접힘) | 'no'(자격 불가 사유 펼침, true 도 같음) | 'pass'(참여 안 함 사유 펼침)
+function _renderReviewPop(mode) {
     const box = document.getElementById('reason-chips');
     if (!box) return;
     const st = _reviewState();
-    const isOk = st.kind === 'ok', isNo = st.kind === 'no';
-    const reasons = _reasonOptions.filter(o => o.group === 'ineligible');
-    const open = showReasons || isNo;
+    const isOk = st.kind === 'ok', isNo = st.kind === 'no', isPass = st.kind === 'pass';
+    const want = mode === 'pass' ? 'pass' : (mode ? 'no' : null);
+    const openNo = want === 'no' || (!want && isNo);
+    const openPass = want === 'pass' || (!want && isPass);
+    const chips = group => _reasonOptions.filter(o => o.group === group).map(o =>
+        `<button type="button" class="hs-reason-chip" data-reason="${_esc(o.code)}" aria-pressed="${_reasonPressed.has(o.code)}">${_esc(o.label)}</button>`).join('');
     box.innerHTML =
         '<div class="hs-review-row">' +
         `<button type="button" class="hs-reason-chip" data-pick="eligible" aria-pressed="${isOk}">자격 가능</button>` +
-        `<button type="button" class="hs-reason-chip" data-pick="no" aria-pressed="${isNo || showReasons}">자격 불가</button>` +
+        `<button type="button" class="hs-reason-chip" data-pick="pass" aria-pressed="${isPass || openPass}">참여 안 함</button>` +
+        `<button type="button" class="hs-reason-chip" data-pick="no" aria-pressed="${isNo || openNo}">자격 불가</button>` +
         '</div>' +
-        (open ? '<div class="hs-review-why"><div class="hs-reason-group-label">어떤 자격이 안 되나요?</div><div class="hs-review-row">' +
-            reasons.map(o => `<button type="button" class="hs-reason-chip" data-reason="${_esc(o.code)}" aria-pressed="${_reasonPressed.has(o.code)}">${_esc(o.label)}</button>`).join('') +
-            '</div></div>' : '') +
+        (openPass ? '<div class="hs-review-why"><div class="hs-reason-group-label">자격은 되지만 왜 안 들어가나요?</div><div class="hs-review-row">' + chips('pass') + '</div></div>' : '') +
+        (openNo ? '<div class="hs-review-why"><div class="hs-reason-group-label">어떤 자격이 안 되나요?</div><div class="hs-review-row">' + chips('ineligible') + '</div></div>' : '') +
         (st.kind !== 'none' ? '<button type="button" class="hs-review-clear" data-pick="clear">검토 결과 지우기</button>' : '') +
         '<p class="hs-review-note">나에게만 보이고, 내 화면의 \'자격 확인 필요\' 규칙을 만드는 데 쓰입니다. 메모는 전원에게 보입니다.</p>';
 }
@@ -140,7 +147,8 @@ async function _saveReview(codes) {
         const res = await fetch(`/api/tenders/${TENDER_ID}/reasons`, {
             method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reasons: codes }) });
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.status);
-        _reasonPressed = new Set(codes);
+        const saved = await res.json().catch(() => ({}));
+        _reasonPressed = new Set(Array.isArray(saved.reasons) ? saved.reasons : codes);   // 서버가 'eligible' 을 함께 넣는다
         _renderReviewButton();
         closeReviewPop();
     } catch (err) {
@@ -153,7 +161,7 @@ async function _saveReview(codes) {
 
 function _keepOthers() {
     // 이 창이 다루지 않는 이유(그 밖의 이유·담는 이유)는 그대로 둔다
-    const mine = new Set(_reasonOptions.filter(o => o.group === 'eligible' || o.group === 'ineligible').map(o => o.code));
+    const mine = new Set(_reasonOptions.filter(o => ['eligible', 'ineligible', 'pass'].includes(o.group)).map(o => o.code));
     return [..._reasonPressed].filter(c => !mine.has(c));
 }
 
@@ -165,13 +173,16 @@ function onReviewClick(e) {
     const why = e.target.closest('[data-reason]');
     if (why) {
         const code = why.dataset.reason;
-        // 이미 고른 사유를 다시 누르면 해제, 아니면 그 사유 하나만 남긴다
-        _saveReview(_reasonPressed.has(code) ? _keepOthers() : [..._keepOthers(), code]);
+        const isPassCode = _reasonOptions.some(o => o.group === 'pass' && o.code === code);
+        // 이미 고른 사유를 다시 누르면 해제(참여 안 함은 '자격 가능'으로 돌아간다), 아니면 그 사유 하나만 남긴다
+        if (_reasonPressed.has(code)) _saveReview(isPassCode ? [..._keepOthers(), 'eligible'] : _keepOthers());
+        else _saveReview([..._keepOthers(), code]);
     } else if (pick) {
         const kind = pick.dataset.pick;
         if (kind === 'eligible') _saveReview(_reasonPressed.has('eligible') ? _keepOthers() : [..._keepOthers(), 'eligible']);
         else if (kind === 'clear') _saveReview(_keepOthers());
-        else _renderReviewPop(true);
+        else if (kind === 'pass') _renderReviewPop('pass');
+        else _renderReviewPop('no');
     }
 }
 
@@ -671,7 +682,8 @@ async function loadHistory(allTypes = false, force = false) {
                 const prevLabel =
                     failType === 'sole_bidder' ? '단독응찰' :
                     failType === 'no_bidder'   ? '무응찰' : '유찰';
-                winnerCell = `<span class="font-medium text-green-700">${contractWinner}</span>${cntBadge}`;
+                const cUrl = fc && fc.url ? fc.url : '';
+                winnerCell = `${contractLinkHtml(contractWinner, 'font-medium text-green-700', item, cUrl)}${cntBadge}`;
                 amtCell    = `<span class="text-green-700 font-semibold">${contractAmt}</span>`;
                 statusCell = `<span class="text-xs font-semibold border px-1.5 py-0.5 rounded bg-green-50 text-green-700 border-green-300">계약</span>
                     ${failType ? `<div class="text-xs text-gray-400 mt-0.5">(${prevLabel}후)</div>` : ''}`;
@@ -695,7 +707,7 @@ async function loadHistory(allTypes = false, force = false) {
                 const candidateNote = (item._openg_candidate && item._openg_candidate !== winner)
                     ? `<div class="text-xs text-orange-500 mt-0.5" title="개찰 시 1순위 투찰자가 적격심사에서 탈락하여 차순위로 낙찰된 경우">⚠ 개찰 1순위: ${safeHtml(item._openg_candidate)}</div>`
                     : '';
-                winnerCell = `<span class="font-medium text-gray-800">${safeHtml(winner)}</span>${cntBadge}${candidateNote}`;
+                winnerCell = `${winner === '-' ? '<span class="font-medium text-gray-800">-</span>' : contractLinkHtml(safeHtml(winner), 'font-medium text-gray-800', item, '')}${cntBadge}${candidateNote}`;
                 amtCell    = `<span class="text-blue-700 font-semibold">${amt}</span>`;
                 statusCell = `<span class="text-xs font-semibold border px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border-blue-200">낙찰</span>`;
                 rowBg = i % 2 === 0 ? 'bg-white' : 'bg-gray-50';
@@ -720,6 +732,54 @@ async function loadHistory(allTypes = false, force = false) {
         body.innerHTML = `<p class="text-red-500 text-sm">이력 조회 실패: ${safeHtml(e.message)}</p>`;
     }
 }
+
+// ── 낙찰/계약 업체 → 나라장터 계약현황 ─────────────────────────────────────────
+// 계약 상세 주소를 이미 알면(계약 행) 바로 링크, 모르면(낙찰 행) 누를 때 찾아서 연다. 업체 이름은 safeHtml 처리된 값을 받는다.
+const G2B_LINK_PREFIX = 'https://www.g2b.go.kr/';
+
+function contractLinkHtml(nameHtml, cls, item, directUrl) {
+    if (directUrl && directUrl.startsWith(G2B_LINK_PREFIX)) {
+        return `<a href="${safeUrl(directUrl)}" target="_blank" rel="noopener" class="${cls} underline decoration-dotted hover:text-blue-600" title="나라장터 계약현황 보기">${nameHtml}</a>`;
+    }
+    const bidNo = item.bidNtceNo || '';
+    const rawDt = item.rlOpengDt || item.opengDt || item.fnlSucsfDate || item.bidNtceDt || '';
+    if (!bidNo || !rawDt || !item.bidNtceNm) return `<span class="${cls}">${nameHtml}</span>`;
+    return `<button type="button" class="${cls} underline decoration-dotted hover:text-blue-600 text-left" data-contract
+        data-bid-no="${safeHtml(bidNo)}" data-title="${safeHtml(item.bidNtceNm)}" data-open-date="${safeHtml(rawDt)}"
+        title="누르면 나라장터 계약현황을 찾아 엽니다">${nameHtml}</button><span class="contract-msg text-xs text-orange-500 ml-1"></span>`;
+}
+
+async function openContractFor(btn) {
+    const msg = btn.parentElement.querySelector('.contract-msg');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    if (msg) msg.textContent = '계약현황 찾는 중…';
+    // 팝업 차단을 피하려고 클릭 직후에 창부터 연다
+    const win = window.open('', '_blank');
+    try {
+        const q = new URLSearchParams({ bid_no: btn.dataset.bidNo, title: btn.dataset.title, open_date: btn.dataset.openDate });
+        const res = await fetch('/api/history/contract?' + q.toString());
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || res.status);
+        if (data.found && typeof data.url === 'string' && data.url.startsWith(G2B_LINK_PREFIX)) {
+            if (win) { win.opener = null; win.location.href = data.url; } else { window.location.href = data.url; }
+            if (msg) msg.textContent = '';
+        } else {
+            if (win) win.close();
+            if (msg) msg.textContent = '계약현황을 찾지 못했습니다 (개찰 후 약 5주 안에 체결된 계약만 찾습니다)';
+        }
+    } catch (e) {
+        if (win) win.close();
+        if (msg) msg.textContent = '조회 실패: ' + e.message;
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+document.addEventListener('click', e => {
+    const btn = e.target.closest('[data-contract]');
+    if (btn) openContractFor(btn);
+});
 
 function formatAmtKr(n) {
     if (!n || isNaN(n)) return '-';

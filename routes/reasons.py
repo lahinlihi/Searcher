@@ -34,7 +34,7 @@ def api_tender_reasons(tender_id):
         if request.method == 'PUT':
             body = _body()
             try:
-                codes = reasons.clean(body.get('reasons') if body else None)
+                codes = reasons.normalize(body.get('reasons') if body else None)
             except ValueError as e:
                 return jsonify({'error': str(e)}), 400
             reasons.set_reasons(g.user.id, tender_id, codes)

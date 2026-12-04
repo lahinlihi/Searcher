@@ -120,8 +120,11 @@ function card(it) {
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
         <button type="button" class="btn-secondary text-xs" onclick="save(${it.id})">저장·재검사</button>
-        <button type="button" class="btn-secondary text-xs" onclick="setStatus(${it.id},'skipped')"
-                ${focusActive() ? `title="제외하면 비슷한 토픽을 ${FOCUS.focus.hide_days}일 동안 숨기고 다음 순위로 채웁니다"` : ''}>제외</button>
+        ${it.status === 'skipped'
+          ? `<button type="button" class="btn-secondary text-xs" onclick="setStatus(${it.id},'pending')"
+                title="제외를 되돌립니다. 숨겨 둔 비슷한 토픽도 다시 나올 수 있습니다">되돌리기</button>`
+          : `<button type="button" class="btn-secondary text-xs" onclick="setStatus(${it.id},'skipped')"
+                title="제외하면 비슷한 토픽을 ${(FOCUS && FOCUS.focus && FOCUS.focus.hide_days) || 7}일 동안 만들지 않습니다">제외</button>`}
         <button type="button" class="text-xs px-3 py-1.5 rounded font-semibold
                 ${blocked ? 'bg-gray-200 text-gray-400 cursor-not-allowed' : 'bg-green-600 text-white hover:bg-green-700'}"
                 ${blocked ? 'disabled title="검사 차단 상태에서는 승인할 수 없습니다"' : ''}
@@ -207,17 +210,29 @@ function render() {
         return;
     }
     // 주제 모드에서 노출 수보다 많으면 앞 N개만 발송 대상 — 나머지는 지우지 않고 접어 둔다
-    let shown = ITEMS, extra = [];
+    // 제외한 카드는 목록에서 치우고 맨 아래에 접어 둔다 (되돌릴 수 있게 지우지는 않는다)
+    const skipped = ITEMS.filter(i => i.status === 'skipped');
+    const alive = ITEMS.filter(i => i.status !== 'skipped');
+    let shown = alive, extra = [];
     if (focusActive()) {
-        const alive = ITEMS.filter(i => i.status !== 'skipped');
         const keep = new Set(alive.slice(0, FOCUS.focus.count).map(i => i.id));
-        shown = ITEMS.filter(i => i.status === 'skipped' || keep.has(i.id));
+        shown = alive.filter(i => keep.has(i.id));
         extra = alive.filter(i => !keep.has(i.id));
+    }
+    const skippedHtml = skipped.length
+        ? `<details class="card" id="skipped-box"><summary class="card-body cursor-pointer text-sm text-gray-600">
+             제외한 ${skipped.length}건 — 발송되지 않고, 비슷한 토픽은 며칠 동안 다시 만들어지지 않습니다 (눌러서 보기 · 되돌리기)</summary>
+           <div class="space-y-4 p-3">${skipped.map(card).join('')}</div></details>` : '';
+    if (!shown.length && !extra.length && skipped.length) {
+        el.innerHTML = '<p class="text-gray-400 text-sm text-center py-6">남은 시사점이 없습니다. 제외한 것만 있습니다.</p>' + skippedHtml;
+        document.getElementById('go-send').href = '/newsletter/send' + (RUN_DATE ? `?date=${encodeURIComponent(RUN_DATE)}` : '');
+        Object.keys(VERIFY).forEach(id => paintVerify(Number(id)));
+        return;
     }
     el.innerHTML = shown.map(card).join('') + (extra.length
         ? `<details class="card"><summary class="card-body cursor-pointer text-sm text-gray-600">
              노출 수 밖 ${extra.length}건 — 노출 수를 ${FOCUS.focus.count}개로 두어 발송 대상이 아닙니다 (지워지지 않았습니다)</summary>
-           <div class="space-y-4 p-3">${extra.map(card).join('')}</div></details>` : '');
+           <div class="space-y-4 p-3">${extra.map(card).join('')}</div></details>` : '') + skippedHtml;
     document.getElementById('go-send').href =
         '/newsletter/send' + (RUN_DATE ? `?date=${encodeURIComponent(RUN_DATE)}` : '');
     Object.keys(VERIFY).forEach(id => paintVerify(Number(id)));
@@ -529,11 +544,13 @@ async function setStatus(id, status) {
         if (it) it.status = status;
         render();
         refreshSummary();
-        if (status === 'skipped' && focusActive()) {
+        if (status === 'skipped') {
             toast('제외했습니다. 비슷한 토픽을 숨기고 다음 순위로 채우는 중...');
             await topUp();
         } else {
-            toast(status === 'approved' ? '승인했습니다.' : '제외했습니다.');
+            toast(status === 'approved' ? '승인했습니다.'
+                : status === 'pending' ? '제외를 되돌렸습니다.'
+                : '제외했습니다. 비슷한 토픽은 며칠 동안 다시 만들지 않습니다.');
         }
     } catch (e) {
         toast(e.message, true);
@@ -602,6 +619,7 @@ async function loadFocus() {
     FOCUS = await api('/api/newsletter/focus');
     const f = FOCUS.focus;
     document.getElementById('focus-enabled').checked = f.enabled;
+    document.getElementById('focus-switch-text').textContent = f.enabled ? '켜짐' : '꺼짐';
     document.getElementById('focus-text').value = f.text;
     document.getElementById('focus-queries').value = f.queries.join('\n');
     const cnt = document.getElementById('focus-count');
@@ -631,6 +649,28 @@ async function restoreHidden(id) {
         await loadFocus();
         toast('되살렸습니다. 다음 생성부터 다시 후보가 됩니다.');
     } catch (e) { toast(e.message, true); }
+}
+
+// 스위치: 저장돼 있는 주제·검색어는 그대로 두고 켜짐/꺼짐만 바꿔 저장한다 (입력창에서 고치던 값은 저장하지 않는다)
+async function toggleFocus(el) {
+    const want = el.checked;
+    el.disabled = true;
+    const f = FOCUS ? FOCUS.focus : null;
+    try {
+        if (!f) throw new Error('설정을 아직 불러오지 못했습니다.');
+        await api('/api/newsletter/focus', {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: want, text: f.text, queries: f.queries, count: f.count, hide_days: f.hide_days }) });
+        await loadFocus();
+        render();
+        toast(want ? '주제 설정을 켰습니다. 다음 생성부터 이 주제로 고릅니다. 지금 바로 모으려면 [저장하고 수집·생성]을 누르세요.'
+                   : '주제 설정을 껐습니다. 다시 그날 기사가 많은 토픽을 자동으로 고릅니다.');
+    } catch (e) {
+        el.checked = !want;      // 저장되지 않았으므로 스위치를 되돌린다 (검색어가 없으면 켤 수 없다)
+        toast(e.message, true);
+    } finally {
+        el.disabled = false;
+    }
 }
 
 async function proposeQueries() {

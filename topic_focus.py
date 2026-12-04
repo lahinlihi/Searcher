@@ -158,6 +158,14 @@ def hide_topic(conn, topic, headline=None, days=None, now=None):
     conn.commit()
 
 
+def unhide_topic(conn, topic):
+    """제외를 되돌릴 때, 그 토픽 이름으로 숨긴 기록을 지운다 (이름이 같은 것만). 지운 개수."""
+    ensure_schema(conn)
+    cur = conn.execute('DELETE FROM hr_topic_hidden WHERE topic=?', (topic,))
+    conn.commit()
+    return cur.rowcount
+
+
 def list_hidden(conn, now=None):
     """숨김 기간이 남은 토픽 (최근 숨긴 순)."""
     ensure_schema(conn)
@@ -282,25 +290,43 @@ def attach_closeness(conn, run_date, results):
     conn.commit()
 
 
-def fill(conn, days=3, run_date=None, encoder=None):
+def default_count(raw=None):
+    """주제 설정을 쓰지 않을 때 하루에 만드는 토픽 수 — 정기 작업과 같은 값(hr_news.insight_topics, 없으면 deep_topics, 없으면 3)."""
+    if raw is None:
+        try:
+            with open(SETTINGS_FILE, encoding='utf-8') as f:
+                raw = json.load(f).get('hr_news') or {}
+        except (OSError, ValueError):
+            raw = {}
+    return _int_in(raw.get('insight_topics') or raw.get('deep_topics'), COUNT_MIN, COUNT_MAX, 3)
+
+
+def fill(conn, days=3, run_date=None, encoder=None, count=None, require_focus=True):
     """오늘 발행분이 노출 수보다 모자라면 다음 순위로 채운다. 제외된 토픽은 세지 않고, 이미 만든 토픽은 건너뛴다.
-    노출 수를 늘렸을 때도 같은 길을 탄다. 돌려주는 값: {'need', 'saved', 'ok', 'blocked', 'run_date'}."""
+    노출 수를 늘렸을 때도 같은 길을 탄다. 돌려주는 값: {'need', 'saved', 'ok', 'blocked', 'run_date'}.
+
+    주제 설정이 켜져 있으면 그 검색어로 모은 기사에서, 아니면 예전 자동 선정에서 다음 순위를 고른다.
+    require_focus=True(기본)이면 주제 설정이 꺼진 상태에서 부르는 것을 막는다 (주제 수집 화면용).
+    count 로 노출 수를 직접 줄 수 있다."""
     import insight
     focus = get_focus()
-    if not is_active(focus):
+    active = is_active(focus)
+    if require_focus and not active:
         raise TopicError('주제 설정이 꺼져 있거나 검색어가 없습니다.')
     insight.ensure_schema(conn)
     ensure_schema(conn)
     run_date = run_date or _today()
     have = conn.execute("SELECT topic, status FROM daily_insights WHERE run_date=?", (run_date,)).fetchall()
     alive = sum(1 for r in have if r['status'] != 'skipped')
-    need = focus['count'] - alive
+    target = count if count else (focus['count'] if active else default_count())
+    need = target - alive
     out = {'need': max(need, 0), 'saved': 0, 'ok': 0, 'blocked': 0, 'run_date': run_date}
     if need <= 0:
         return out
-    results, _ = insight.generate_daily(conn, days=days, top_n=need, focus=focus,
+    results, _ = insight.generate_daily(conn, days=days, top_n=need, focus=focus if active else None,
                                         skip_topics={r['topic'] for r in have})
     saved, run_date = insight.save_daily(conn, results, run_date=run_date)
-    attach_closeness(conn, run_date, results)
+    if active:
+        attach_closeness(conn, run_date, results)
     out.update(saved=saved, ok=sum(1 for r in results if r['ok']), blocked=sum(1 for r in results if not r['ok']))
     return out
