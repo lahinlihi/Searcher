@@ -25,7 +25,10 @@ def api_settings():
     """설정 조회/저장"""
     if request.method == 'GET':
         try:
-            return jsonify(settings_manager.settings)
+            from scheduler import collection_sites
+            config = settings_manager.settings
+            crawl = config.get('crawl', {})
+            return jsonify({**config, 'crawl': {**crawl, 'sites_config': collection_sites(crawl)}})
         except Exception as e:
             return jsonify({'error': str(e)}), 500
 

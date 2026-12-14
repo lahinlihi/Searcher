@@ -1,0 +1,325 @@
+"""공고일 기준 동향. 차수·교차 게시를 먼저 정리하고 두 기간에 같은 개인 설정을 적용한다."""
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from functools import lru_cache
+import json
+import re
+from time import monotonic
+
+from flask import current_app
+
+from database import Bookmark, CrawlLog, Tender, db
+from deduplication import alio_cancellations, procurement_version, unique_cross_posts
+from trend_fields import classify
+from trend_terms import rank_topics
+from trend_visibility import visibility_rule, visibility_settings
+
+
+_STAGES = ('사전규격', '재공고', '변경공고', '취소공고', '결과공고')
+_BASIS = ('official', 'agency', 'inferred', 'unknown')
+_DATE = re.compile(r'\d{4}-\d{2}-\d{2}')
+
+
+class TrendInputError(ValueError):
+    """조회자가 바꿀 수 있는 조건 오류만 사용자에게 전달한다."""
+
+
+def _window(days, start, end, today):
+    if start is None and end is None:
+        if days not in (7, 30):
+            raise TrendInputError('7일, 30일 또는 직접 지정을 선택하세요.')
+        end = today - timedelta(days=1)
+        start = today - timedelta(days=days)
+    else:
+        if not all(isinstance(s, str) and _DATE.fullmatch(s) for s in (start, end)):
+            raise TrendInputError('시작일과 종료일을 모두 입력하세요.')
+        try:
+            start, end = date.fromisoformat(start), date.fromisoformat(end)
+        except ValueError:
+            raise TrendInputError('달력에 있는 날짜를 입력하세요.') from None
+        if not 0 <= (end - start).days < 90 or end > today:
+            raise TrendInputError('오늘까지, 시작일과 종료일을 포함해 1~90일을 선택하세요.')
+    span = end - start + timedelta(days=1)
+    try:
+        return start - span, start, end + timedelta(days=1)
+    except OverflowError:
+        raise TrendInputError('비교 기간을 계산할 수 없는 날짜입니다.') from None
+
+
+def _stage(row):
+    status = row.status
+    if status in ('사전규격', '결과공고'):
+        return status
+    title = ''.join(row.title.split()).removeprefix('[취소공고후신규공고]')
+    if status in ('취소공고', '취소') or '취소공고' in title:
+        return '취소공고'
+    if status == '재공고' or '재공고' in title:
+        return '재공고'
+    if '결과공고' in title:
+        return '결과공고'
+    if (status in ('변경공고', '수정공고', '정정공고', '변경')
+            or any(token in title for token in ('정정공고', '변경공고', '수정공고'))):
+        return '변경공고'
+
+
+def _sort_version(row):
+    # 같은 차수의 재게시라면 원본 정보가 풍부한 조달청 자료를 선호한다.
+    return (procurement_version(row)[1], _stage(row) == '취소공고',
+            row.source_site.startswith('나라장터'), row.announced_date or datetime.min, row.id)
+
+
+def _editions(q, originals, versions, previous_start, stop):
+    """원번호와 차수로 확인된 글만 연결한다. 외부 게시 링크의 수정·취소도 적용한다."""
+    missing = [root for root, series in versions.items() if root not in originals and
+               any(r.announced_date and previous_start <= r.announced_date.date() < stop for r in series)]
+    for i in range(0, len(missing), 1000):
+        for r in q.filter(Tender.tender_number.in_(missing[i:i + 1000])):
+            if procurement_version(r):
+                originals[r.tender_number] = r
+    updates, related, official = {}, {}, {}
+    for root, series in versions.items():
+        if root in originals:
+            series.append(originals[root])
+        dated = [r for r in series if r.announced_date]
+        if not dated:
+            continue
+        first = min(dated, key=lambda r: (r.announced_date, procurement_version(r)[1]))
+        if not previous_start <= first.announced_date.date() < stop:
+            originals.pop(root, None)
+            continue
+        latest = max(series, key=_sort_version)
+        originals[root] = first
+        updates[first.id] = latest
+        related[first.id] = tuple(r.id for r in series)
+        api = [r for r in series if r.source_site.startswith('나라장터') and r.extra_data]
+        if api:
+            official[first.id] = max(api, key=_sort_version)
+    return updates, related, official
+
+
+def _read_window(previous_start, start, stop, scope):
+    """기간 밖의 변경도 확인한다. 원본이 앞 기간보다 오래된 수정 건은 새 발주가 아니다."""
+    q = db.session.query(
+        Tender.id, Tender.title, Tender.agency, Tender.demand_agency, Tender.announced_date,
+        Tender.source_site, Tender.tender_number, Tender.deadline_date, Tender.status, Tender.url,
+        Tender.extra_data,
+    ).filter(Tender.is_duplicate.isnot(True))
+    if scope == 'direct':
+        q = q.filter(~Tender.source_site.startswith('나라장터'))
+    elif scope == 'g2b':
+        q = q.filter(Tender.source_site.startswith('나라장터'))
+    within = db.and_(Tender.announced_date >= previous_start, Tender.announced_date < stop)
+    # 구형 자료는 원번호에 최신 상태만 있다. 신형 자료의 별도 차수는 조회 종료일 뒤라도
+    # 취소나 변경을 반영해야 하므로 별도 차수 행도 가져온다.
+    if scope != 'direct':
+        suffix = Tender.tender_number.op('GLOB')('*-[0-9][0-9][0-9]')
+        within = db.or_(within, db.and_(Tender.source_site.startswith('나라장터 API'), suffix))
+    if scope != 'g2b':
+        within = db.or_(within, *(Tender.tender_number.op('GLOB')(f'FEED:{key}:*')
+                                   for key in ('lh_service', 'ex_service', 'korail_bid')))
+        within = db.or_(within, db.and_(Tender.source_site == '서울특별시 입찰공고',
+                                        Tender.url.startswith('https://www.g2b.go.kr/link/')))
+    events = [Counter(), Counter()]
+    originals, versions = {}, defaultdict(list)
+    for row in q.filter(within).yield_per(1000):
+        day = row.announced_date.date() if row.announced_date else None
+        if day and previous_start <= day < stop:
+            stage = _stage(row)
+            if stage:
+                events[int(day < start)][stage] += 1
+        version = procurement_version(row)
+        if version and version[0] != row.tender_number:
+            versions[version[0]].append(row)
+        elif day and previous_start <= day < stop:
+            originals[row.tender_number] = row
+    updates, related, official = _editions(q, originals, versions, previous_start, stop)
+    cancelled = alio_cancellations(originals.values())
+    eligible, removed = [], set()
+    for row in originals.values():
+        latest = updates.get(row.id, row)
+        if _stage(latest) not in (None, '변경공고') or row.tender_number in cancelled:
+            # 취소된 원본과 함께 게시된 같은 글도 전체 목록에서 되살아나지 않게 한다.
+            if latest is not row or row.tender_number in cancelled:
+                removed.add(row.id)
+                eligible.append(row)
+            continue
+        eligible.append(row)
+    if removed:
+        pairs = {}
+        # 교차 게시의 필수 조건인 마감일이 일치하는 후보만 재확인한다.
+        deadlines = {r.deadline_date.date() for r in eligible if r.id in removed and r.deadline_date}
+        possible = [r for r in eligible if r.deadline_date and r.deadline_date.date() in deadlines]
+        unique_cross_posts(possible, aliases=pairs)
+        for a, b in pairs.items():
+            if a in removed or b in removed:
+                removed.update((a, b))
+        eligible = [r for r in eligible if r.id not in removed]
+    return eligible, updates, related, official, events
+
+
+def _classification(row):
+    try:
+        data = json.loads(row.extra_data) if row.extra_data else {}
+    except (TypeError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    # 기존 중소벤처 24 수집기가 bizType을 두 가지 지원 유형으로 정리해 보관한다.
+    if row.source_site == '중소벤처 24' and row.status in ('기술지원', '창업지원'):
+        data.setdefault('bizType', row.status)
+    return classify(row.source_site, row.title, data)
+
+
+def _sample(row, classification, changed):
+    return dict(id=row.id, title=row.title, agency=row.demand_agency or row.agency,
+                source_site=row.source_site, url=f'/tender/{row.id}', changed=changed,
+                **classification)
+
+
+def _basis(samples):
+    counts = Counter(r['basis'] for r in samples)
+    return {basis: counts[basis] for basis in _BASIS}
+
+
+def _share(n, total):
+    return round(100 * n / total, 2) if total else None
+
+
+def _categories(fields, marks, totals, bookmarked):
+    categories = []
+    for name in fields[0].keys() | fields[1].keys():
+        n, old = (len(f[name]) for f in fields)
+        saved_n, saved_old = (len(f[name]) for f in marks)
+        categories.append(dict(
+            name=name, count=n, previous=old, share=_share(n, totals[0]),
+            previous_share=_share(old, totals[1]), bookmarked=saved_n, previous_bookmarked=saved_old,
+            bookmark_share=_share(saved_n, bookmarked[0]), previous_bookmark_share=_share(saved_old, bookmarked[1]),
+            samples=fields[0][name][:4], bookmark_samples=marks[0][name][:4], basis=_basis(fields[0][name])))
+    return sorted(categories, key=lambda f: (-f['count'], f['name']))
+
+
+@dataclass(frozen=True, slots=True)
+class _Entry:
+    day: date
+    item: dict
+    unknown_deadline: bool
+    linked_ids: tuple
+    alternate: dict | None
+
+
+def _catalog(previous_start, start, stop, scope, common_only, _version):
+    """공개 자료만 준비한다. 계정별 정보와 개인 조건을 적용한 결과는 재사용하지 않는다."""
+    rows, updates, related, official, stages = _read_window(previous_start, start, stop, scope)
+    sources = [Counter(), Counter()]
+    for r in rows:
+        sources[int(r.announced_date.date() < start)][r.source_site] += 1
+    common = sources[0].keys() & sources[1].keys()
+    all_sources = sources[0].keys() | sources[1].keys()
+    included = common if common_only else all_sources
+    ordered = sorted((r for r in rows if r.source_site in included),
+                     key=lambda r: (r.announced_date, r.id))
+    aliases = {}
+    records = unique_cross_posts(ordered, aliases=aliases, keep_earliest=True)
+    counterparts = {aliases[r.id]: r for r in ordered if r.id in aliases}
+    entries = []
+    for base in reversed(records):
+        counterpart = counterparts.get(base.id)
+        row = updates.get(base.id, base)
+        classification = _classification(row)
+        if base.id in official and classification['basis'] != 'official':
+            supplement = _classification(official[base.id])
+            if supplement['basis'] == 'official':
+                classification = supplement
+        ids = related.get(base.id, (base.id,))
+        alternate = None
+        if counterpart is not None:
+            other = updates.get(counterpart.id, counterpart)
+            ids += related.get(counterpart.id, (counterpart.id,))
+            other_info = _classification(other)
+            if other.source_site.startswith('나라장터') and (
+                    other_info['basis'] == 'official' or other.id != counterpart.id):
+                alternate = _sample(row, classification, _stage(row) == '변경공고')
+                row, classification = other, other_info
+            else:
+                alternate = _sample(other, other_info, _stage(other) == '변경공고')
+        version = procurement_version(row)
+        changed = _stage(row) == '변경공고' or bool(version and version[1])
+        entries.append(_Entry(base.announced_date.date(), _sample(row, classification, changed),
+                              row.deadline_date is None, ids, alternate))
+    return entries, sources, stages, all_sources, common, included
+
+
+def _public_window(previous_start, start, stop, scope, common_only):
+    # 같은 기간에서 순위나 개인 조건만 바꿀 때 수만 건의 분류를 다시 수행하지 않는다.
+    # 앱별 두 기간까지만 보관하며 저장 수집 회차 변경 또는 새 공고 발생 즉시 무효화한다.
+    cache = current_app.extensions.get('trend_catalog')
+    if cache is None:
+        cache = current_app.extensions.setdefault('trend_catalog', lru_cache(maxsize=2)(_catalog))
+    last = db.session.query(CrawlLog.id, CrawlLog.status).order_by(CrawlLog.id.desc()).first()
+    key = (int(monotonic() // 120), db.session.query(db.func.max(Tender.id)).scalar(), last)
+    return cache(previous_start, start, stop, scope, common_only, key)
+
+
+def build_trends(user_id, days=7, common_only=True, today=None, *, start=None, end=None,
+                 mode='legacy', field='', scope='all', show_hidden=False):
+    if user_id is None:
+        raise TrendInputError('로그인 계정이 필요합니다.')
+    if scope not in ('all', 'direct', 'g2b') or mode not in ('popular', 'rising', 'new', 'legacy'):
+        raise TrendInputError('수집 범위 또는 분석 방식이 잘못되었습니다.')
+    if len(field) > 80:
+        raise TrendInputError('분야 이름을 확인하세요.')
+    today = today.date() if isinstance(today, datetime) else today or date.today()
+    previous_start, start, stop = _window(days, start, end, today)
+    span = stop - start
+    entries, sources, stages, all_sources, common, included = _public_window(
+        previous_start, start, stop, scope, common_only)
+    saved = {r.tender_id for r in db.session.query(Bookmark.tender_id).filter_by(user_id=user_id)}
+    visibility = visibility_settings(user_id, show_hidden)
+    hidden = visibility_rule(visibility)
+    fields = [defaultdict(list), defaultdict(list)]
+    marks = [defaultdict(list), defaultdict(list)]
+    samples = [[], []]
+    daily = Counter()
+    bookmarked = [0, 0]
+    unknown = changed_count = 0
+    for entry in entries:
+        day, item = entry.day, entry.item
+        period = int(day < start)
+        name = item['field']
+        if hidden(name, item['title']):
+            visibility['previous_hidden_count' if period else 'hidden_count'] += 1
+            if not show_hidden:
+                continue
+        samples[period].append(item)
+        daily[day] += 1
+        if not period:
+            unknown += int(entry.unknown_deadline)
+            changed_count += int(item['changed'])
+        fields[period][name].append(item)
+        if saved and not saved.isdisjoint(entry.linked_ids):
+            alternate = entry.alternate
+            example = alternate if alternate and alternate['id'] in saved else item
+            marks[period][name].append(example)
+            bookmarked[period] += 1
+
+    totals = [len(x) for x in samples]
+    categories = _categories(fields, marks, totals, bookmarked)
+    selection = [f.get(field, []) for f in fields] if field else samples
+    dates = [start + timedelta(days=i) for i in range(span.days)]
+    series = [dict(date=d.isoformat(), previous_date=(d - span).isoformat(),
+                   count=daily[d], previous=daily[d - span]) for d in dates]
+    return dict(
+        days=span.days, common_only=common_only, start=start.isoformat(), end=(stop - timedelta(days=1)).isoformat(),
+        previous_start=previous_start.isoformat(), previous_end=(start - timedelta(days=1)).isoformat(),
+        partial_today=stop > today, empty_days=sum(r['count'] == 0 for r in series),
+        previous_empty_days=sum(r['previous'] == 0 for r in series),
+        total=totals[0], previous=totals[1], bookmarked=bookmarked[0], previous_bookmarked=bookmarked[1],
+        unknown_deadline=unknown, unclassified=len(fields[0].get('미분류', [])), changed=changed_count,
+        common_sources=len(common), all_sources=len(all_sources), visibility=visibility, basis=_basis(samples[0]),
+        excluded=sum(sources[0][name] for name in all_sources - included),
+        stages=[dict(name=name, count=stages[0][name], previous=stages[1][name]) for name in _STAGES],
+        fields=categories, topics=rank_topics(*selection, mode), mode=mode, field=field, scope=scope,
+        topic_total=len(selection[0]), topic_previous=len(selection[1]), daily=series,
+        sources=[dict(name=s, count=sources[0][s], previous=sources[1][s], included=s in included)
+                 for s in sorted(all_sources, key=lambda s: (-sources[0][s], s))])

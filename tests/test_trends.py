@@ -1,0 +1,276 @@
+"""현재 기간과 직전 기간을 같은 기준으로 대조. 운영 자료나 외부 서비스는 쓰지 않는다."""
+from datetime import date, datetime, timedelta
+import json
+
+import pytest
+
+from trends import build_trends
+
+
+TODAY = date(2026, 12, 14)
+
+
+def ago(days):
+    return datetime(2026, 12, 14) - timedelta(days=days)
+
+
+def test_direct_editions_do_not_recount_or_revive_cancelled_lots(app, make_tender):
+    def post(n, state, days):
+        return make_tender(tender_number='FEED:ex_service:202611805-' + n,
+                           source_site='도로공사', announced_date=ago(days), status=state)
+    post('1-1', '일반', 5)
+    post('1-2', '취소공고', 0)
+    post('2-1', '일반', 4)
+    latest = post('2-2', '변경공고', 2)
+    data = build_trends(1, today=TODAY, common_only=False, scope='direct')
+    assert data['total'] == 1
+    assert data['fields'][0]['samples'][0]['id'] == latest.id
+
+
+def test_period_boundaries_and_new_sources(app, make_tender):
+    for days in (0, 1, 7, 8, 14, 15):
+        make_tender(announced_date=ago(days), deadline_date=None)
+    make_tender(announced_date=ago(1), source_site='신설 채널')
+    make_tender(announced_date=ago(1), is_duplicate=True)
+    make_tender(announced_date=None)
+    result = build_trends(1, today=TODAY)
+    assert result['start'] == '2026-12-07' and result['end'] == '2026-12-13'
+    assert result['previous_start'] == '2026-11-30' and result['previous_end'] == '2026-12-06'
+    assert result['total'] == result['previous'] == result['unknown_deadline'] == 2
+    assert result['all_sources'] == 2 and result['common_sources'] == result['excluded'] == 1
+    assert [x['count'] for x in result['daily']] == [1, 0, 0, 0, 0, 0, 1]
+    assert all(x['previous'] == x['count'] for x in result['daily'])
+    assert build_trends(1, today=TODAY, common_only=False)['total'] == 3
+    assert build_trends(1, days=30, today=TODAY, common_only=False)['total'] == 6
+    json.dumps(result, allow_nan=False)
+
+
+def test_stages_keep_only_valid_change_and_empty_denominator(app, make_tender):
+    for stage in ('사전규격', '재공고', '변경공고', '취소공고', '결과공고'):
+        make_tender(announced_date=ago(2), status=stage)
+    make_tender(announced_date=ago(2), title='[취소공고] 교육 위탁')
+    make_tender(announced_date=ago(2), title='아직모르는낱말')
+    response = build_trends(1, common_only=False, today=TODAY)
+    assert response['total'] == response['unclassified'] == 2
+    assert response['changed'] == 1
+    assert sum(i['count'] for i in response['stages']) == 6
+    assert response['fields'][0]['previous_share'] is None
+    assert response['fields'][0]['bookmark_share'] is None
+    assert build_trends(1, today=TODAY)['total'] == 0
+    assert response['topics'] == []
+
+
+def test_interest_is_personal_and_attached_to_representative(app, make_user, make_tender, bookmark):
+    user, other = make_user(), make_user()
+    fields = dict(title='주거 공간 설계 용역', agency='한국철도공사', deadline_date=ago(-4))
+    make_tender(**fields, announced_date=ago(2))
+    copy = make_tender(**fields, source_site='알리오 공공기관 입찰공고', announced_date=ago(3))
+    second = make_tender(announced_date=ago(1), title='평생교육 지원 사업')
+    third = make_tender(announced_date=ago(10), title='탄소중립 연구 과제')
+    bookmark(user, copy)
+    bookmark(user, third)
+    bookmark(other, second)
+    result = build_trends(user.id, common_only=False, today=TODAY)
+    assert result['total'] == 2
+    assert result['bookmarked'] == result['previous_bookmarked'] == 1
+    samples = [s for f in result['fields'] for s in f['bookmark_samples']]
+    assert [s['id'] for s in samples] == [copy.id]
+    assert samples[0]['url'] == f'/tender/{copy.id}'
+    assert sum(i['count'] for i in result['fields']) == result['total']
+    assert sum(i['bookmarked'] for i in result['fields']) == result['bookmarked']
+    assert build_trends(other.id, common_only=False, today=TODAY)['previous_bookmarked'] == 0
+
+
+def test_topics_can_be_unanticipated_and_show_repeat_contracts(app, make_tender):
+    make_tender(announced_date=ago(8), title='도시광산 시범 과제')
+    make_tender(announced_date=ago(10), title='교통 안내')
+    for i in range(3):
+        make_tender(announced_date=ago(2), agency=f'기관{i}', title='도시광산 통합관제센터 유지보수')
+        make_tender(announced_date=ago(1), agency='한곳', title='한곳에치우친사업')
+    make_tender(announced_date=ago(11), title='기타 개발')
+    topics = {i['name']: i for i in build_trends(1, today=TODAY)['topics']}
+    assert topics['도시광산']['count'] == topics['도시광산']['maintenance'] == 3
+    assert topics['도시광산']['previous'] == 1
+    assert topics['통합관제']['agencies'] == len(topics['통합관제']['samples']) == 3
+    assert '한곳에치우친사업' not in topics
+
+
+def test_empty_and_supported_periods(app):
+    result = build_trends(1, days=30, today=TODAY)
+    assert result['total'] == result['previous'] == result['all_sources'] == 0
+    assert result['fields'] == result['topics'] == []
+    assert len(result['daily']) == 30
+    with pytest.raises(ValueError):
+        build_trends(1, days=-1)
+    with pytest.raises(ValueError):
+        build_trends(None)
+
+
+def test_later_reposting_does_not_become_growth(app, make_tender):
+    values = dict(title='시스템 점검 용역', agency='한국철도공사', deadline_date=ago(-4))
+    make_tender(announced_date=ago(8), **values)
+    make_tender(announced_date=ago(1), source_site='알리오 공공기관 입찰공고', **values)
+    result = build_trends(1, common_only=False, today=TODAY)
+    assert (result['previous'], result['total']) == (1, 0)
+
+
+def test_custom_dates_include_both_days_and_today(app, make_tender):
+    for day in (0, 1, 2, 3, 4):
+        make_tender(announced_date=ago(day).replace(hour=23, minute=59, second=59))
+    d = build_trends(1, today=TODAY, start='2026-12-13', end='2026-12-14')
+    assert (d['previous_start'], d['previous_end']) == ('2026-12-11', '2026-12-12')
+    assert (d['total'], d['previous'], d['days']) == (2, 2, 2)
+    assert d['partial_today'] and not d['empty_days']
+    day = build_trends(1, today=TODAY, start='2026-12-12', end='2026-12-12')
+    assert day['days'] == day['total'] == day['previous'] == 1 and not day['partial_today']
+
+
+@pytest.mark.parametrize('bad', [
+    'start=2026-01-01', 'end=2026-02-01', 'start=&end=', 'start=2026-02-29&end=2026-03-01',
+    'start=2026-02-01&end=2026-01-31', 'start=2099-01-01&end=2099-01-02',
+    'start=0001-01-01&end=0001-01-01', 'start=2026-01-01&end=2026-04-01',
+    'days=7&start=2026-01-01&end=2026-01-01', 'mode=unsupported', 'scope=other',
+    'field=' + 'a' * 100, 'start=20261105&end=20261125',
+])
+def test_bad_trend_request_is_rejected(bad, tenders_app, login, make_user, client):
+    login(make_user())
+    res = client.get('/api/trends?' + bad)
+    assert res.status_code == 400 and res.get_json()['error']
+
+
+def test_sources_and_disclosed_methods(app, make_tender):
+    make_tender(announced_date=ago(1), title='피부특성 정보제공 플랫폼 고도화',
+                extra_data=json.dumps({'pubPrcrmntLrgClsfcNm':'ICT 서비스', 'pubPrcrmntClsfcNm':'데이터서비스'}))
+    make_tender(source_site='중소벤처 24', announced_date=ago(2), status='창업지원')
+    make_tender(source_site='기관', title='낯선 이름', announced_date=ago(3), extra_data='not json')
+    make_tender(source_site='경남테크노파크', title='마산 디지털 통합관제센터 구축사업 공동참여기관 모집',
+                announced_date=ago(4), extra_data='[]')
+    make_tender(source_site='기관', announced_date=ago(5), title='숲가꾸기', extra_data='{"notice_number":"개발"}')
+    d = build_trends(1, today=TODAY, common_only=False, mode='popular')
+    assert d['basis'] == dict(official=1, agency=1, inferred=2, unknown=1)
+    assert sum(f['count'] for f in d['fields']) == d['total'] == sum(d['basis'].values())
+    assert sum(item['count'] for item in d['daily']) == 5
+    assert d['empty_days'] == 2 and d['previous_empty_days'] == 7
+    field = next(f for f in d['fields'] if f['name'] == '정보화·디지털')
+    assert field['basis']['official'] == field['basis']['inferred'] == 1
+    assert any('데이터서비스' in r['original'] for r in field['samples'])
+    direct = build_trends(1, today=TODAY, common_only=False, scope='direct', mode='popular', field=field['name'])
+    assert direct['total'] == 4 and direct['topic_total'] == 1
+    assert not direct['basis']['official'] and direct['basis']['agency'] == 1
+    assert build_trends(1, today=TODAY, common_only=False, scope='g2b')['total'] == 1
+
+
+def test_revision_crosses_period_and_preserves_first_date_and_interest(app, make_tender, make_user, bookmark):
+    user = make_user()
+    original = make_tender(tender_number='RNEW', announced_date=ago(8))
+    latest = make_tender(tender_number='RNEW-001', announced_date=ago(1), status='변경공고', title='수정된 내용')
+    bookmark(user, original)
+    for root in ('CANCEL', 'OTHER'):
+        make_tender(tender_number=root, announced_date=ago(4))
+        make_tender(tender_number=root+'-001', announced_date=ago(3), status='변경공고')
+    make_tender(tender_number='CANCEL-002', announced_date=ago(0), status='취소공고')
+    d = build_trends(user.id, today=TODAY, common_only=False)
+    assert d['total'] == d['previous'] == d['previous_bookmarked'] == d['changed'] == 1
+    assert d['daily'][3]['count'] == 1 and d['daily'][6]['previous'] == 1
+    old = build_trends(user.id, today=TODAY, start='2026-12-06', end='2026-12-06', common_only=False)
+    assert old['fields'][0]['samples'][0]['id'] == latest.id
+    assert old['fields'][0]['samples'][0]['changed'] and old['bookmarked'] == 1
+    narrow = build_trends(user.id, today=TODAY, start='2026-12-13', end='2026-12-13', common_only=False)
+    assert narrow['total'] == narrow['previous'] == 0
+
+
+def test_cross_post_uses_official_field_on_earliest_day(app, make_tender):
+    common = dict(title='동일 공고', agency='공기업', deadline_date=ago(-5))
+    make_tender(**common, announced_date=ago(8), source_site='알리오 공공기관 입찰공고')
+    make_tender(**common, announced_date=ago(6), extra_data='{"pubPrcrmntLrgClsfcNm":"ICT 서비스"}')
+    d = build_trends(1, today=TODAY, common_only=False)
+    assert not d['total'] and d['previous'] == 1
+    assert d['fields'][0]['name'] == '정보화·디지털'
+
+
+def test_cancelled_alio_and_reposted_go_to_history(app, make_tender):
+    for num,title,status in [(92,'재해예방','일반'),(93,'[취소공고] 재해예방','취소공고'),
+                             (94,'재해예방','일반'),(95,'재해예방(재공고)','변경공고')]:
+        make_tender(title=title,status=status, source_site='알리오 공공기관 입찰공고',
+                    announced_date=ago(3), deadline_date=ago(-1), tender_number=f'ALIO-{num}')
+    d = build_trends(1, today=TODAY, common_only=False)
+    assert d['total'] == 1 and not d['changed']
+    assert next(s for s in d['stages'] if s['name'] == '재공고')['count'] == 1
+
+
+def test_personal_visibility_across_periods_and_search_suggestions(
+        tenders_app, client, make_user, login, make_tender, make_prefs, bookmark):
+    from database import Tender, Filter, db
+    me, other = make_user(), make_user()
+    pref = make_prefs(me, exclude=['청소'])
+    make_prefs(other, exclude=['다른사람전용'])
+    db.session.add(Filter(name='개인', user_id=me.id, exclude_keywords='["시설업무"]'))
+    db.session.commit()
+    for when in (datetime.now() - timedelta(days=1), datetime.now() - timedelta(days=8)):
+        for title, category in [('청 소사업', '시설물관리 및 청소서비스'), ('건물 관리', '시설물관리 및 청소서비스'),
+                              ('자원 선별', '폐기물 처리 및 재활용서비스')]:
+            t = make_tender(title=title, announced_date=when,
+                            extra_data=json.dumps({'pubPrcrmntLrgClsfcNm': category}))
+            bookmark(me, t)
+    route = '/api/trends/preferences'
+    payload = dict(fields=['폐기물·재활용'], keywords=['청소', '청 소'])
+    assert client.put(route, json=payload).status_code in (401,403)
+    login(me)
+    def read(args=''):
+        return client.get('/api/trends?mode=popular'+args).get_json()
+    before = read()
+    assert set(before['visibility']['suggested']) == {'청소','시설업무'}
+    assert before['total'] == 3
+    assert client.put(route, json=payload).get_json()['keywords'] == ['청소']
+    filtered = read()
+    assert filtered['total'] == filtered['previous'] == filtered['bookmarked'] == 1
+    assert filtered['visibility']['hidden_count'] == filtered['visibility']['previous_hidden_count'] == 2
+    assert filtered['fields'][0]['name'] == '시설관리·청소' and filtered['fields'][0]['share'] == 100
+    assert all(t['name'] != '청소' for t in filtered['topics'])
+    assert read('&show_hidden=1')['total'] == 3 and read()['total'] == 1
+    login(other)
+    assert read()['total'] == 3 and read()['visibility']['suggested'] == ['다른사람전용']
+    login(me)
+    assert client.put(route, json=dict(fields=['시설관리·청소','폐기물·재활용'], keywords=[])).status_code == 200
+    assert read()['total'] == 0 and '시설관리·청소' in read()['visibility']['available_fields']
+    assert client.put(route, json=dict(fields=[], keywords=[])).status_code == 200
+    assert read()['total'] == 3 and pref.get_exclude_keywords() == ['청소'] and Tender.query.count()==6
+
+
+def test_invalid_visibility_cannot_clear_an_existing_setting(tenders_app, client, login, make_user):
+    login(make_user())
+    path = '/api/trends/preferences'
+    assert client.put(path, json=dict(fields=[], keywords=['기존'])).status_code == 200
+    for payload in [None, {}, {'fields':[]}, {'user_id':4, 'fields':[], 'keywords':[]},
+                    dict(fields=[], keywords='틀림'),dict(fields=[], keywords=['-']),
+                    dict(fields=[], keywords=['길'*41]), dict(fields=[None], keywords=[])]:
+        assert client.put(path, json=payload).status_code == 400
+    assert client.get('/api/trends').get_json()['visibility']['keywords'] == ['기존']
+
+
+@pytest.mark.parametrize('title, hidden', [
+    ('소방청 소셜미디어 운영', False), ('청소년수련원 위탁운영', False),
+    ('경인지방우정청 소방시설점검', False), ('아동·청소년 지원사업', False),
+    ('청소년수련원 청소용역', True), ('청 소사업', True), ('공공청사 청소 업무', True)
+])
+def test_cleaning_keyword_is_not_youth(title, hidden):
+    from trend_visibility import visibility_rule
+    from trend_fields import classify
+    match = visibility_rule(dict(fields=[], keywords=['청소']))
+    assert match('기타', title) == hidden
+    if '소방시설점검' not in title:
+        assert (classify('기관', title, {})['field'] == '시설관리·청소') == hidden
+
+
+def test_linked_seoul_revision_uses_number_not_title(app, make_tender):
+    for number, sign in [('R26BK01849752','정정공고'), ('R26BK01895299','취소공고')]:
+        make_tender(title='선택적 복지제도', tender_number=number, announced_date=ago(5),
+                    extra_data='{"pubPrcrmntLrgClsfcNm":"ICT 서비스"}')
+        make_tender(title='변경된 제목 ('+sign+')', source_site='서울특별시 입찰공고', announced_date=ago(4),
+                    url=f'https://www.g2b.go.kr/link/PNPE027_01/single/?bidPbancNo={number}&bidPbancOrd=001&pbancType=pbanc')
+    d = build_trends(1, today=TODAY, common_only=False)
+    assert d['total'] == d['changed'] == d['basis']['official'] == 1
+    assert d['fields'][0]['samples'][0]['title'] == '변경된 제목 (정정공고)'
+    assert d['daily'][2]['count'] == 1
+    direct = build_trends(1, today=TODAY, common_only=False, scope='direct')
+    assert direct['total'] == 1 and direct['basis']['official'] == 0

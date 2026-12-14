@@ -4,8 +4,7 @@
 """
 
 from .base_crawler import BaseCrawler
-from datetime import datetime, timedelta
-import json
+from datetime import datetime
 
 
 class Sbiz24Crawler(BaseCrawler):
@@ -67,10 +66,13 @@ class Sbiz24Crawler(BaseCrawler):
     def _fetch_all(self):
         """페이지 반복 수집"""
         page_size = 50
-        start_row = 0
-        cutoff = datetime.now() - timedelta(days=self.days_range)
-
-        while len(self.results) < self.max_items:
+        seen = set()
+        cancel = getattr(self, 'cancel_event', None)
+        for start_row in range(0, self.max_items, page_size):
+            if cancel and cancel.is_set():
+                self.errors.append('사용자 중지')
+                break
+            page = start_row // page_size + 1
             payload = {
                 'sortModel': [{'colId': 'rcptPd.from', 'sort': 'desc'}],
                 'search': {
@@ -101,7 +103,7 @@ class Sbiz24Crawler(BaseCrawler):
             )
 
             if resp.status_code != 200:
-                self.errors.append(f"API 오류: HTTP {resp.status_code}")
+                self.errors.append(f'목록 {page}쪽 HTTP {resp.status_code}')
                 break
 
             data = resp.json()
@@ -109,25 +111,48 @@ class Sbiz24Crawler(BaseCrawler):
                 self.errors.append(f"API result=false: {data.get('message', '')}")
                 break
 
-            items = data.get('data', {}).get('default', {}).get('list', [])
-            total = data.get('data', {}).get('default', {}).get('total', 0)
-
-            if start_row == 0:
-                print(f"  전체 {total}건, 최대 {self.max_items}건 수집 예정")
-
-            if not items:
+            listing = data.get('data', {}).get('default', {})
+            items = listing.get('list')
+            if not isinstance(items, list) or not items:
+                self.errors.append(f'목록 {page}쪽 빈 응답 또는 형식 오류')
                 break
 
+            before = len(seen)
+            skipped = 0
             for item in items:
                 try:
                     tender = self._parse_item(item)
-                    if tender:
-                        self.results.append(tender)
-                except Exception as e:
-                    print(f"  항목 파싱 오류: {e}")
-
-            start_row += page_size
-            if start_row >= total or start_row >= self.max_items:
+                except (AttributeError, ValueError, TypeError):
+                    tender = None
+                if not tender:
+                    skipped += 1
+                    continue
+                number = tender['tender_number']
+                if number not in seen:
+                    seen.add(number)
+                    self.results.append(tender)
+            added = len(seen) - before
+            self.record_page(page, added, len(items) - skipped - added, skipped,
+                             self.results[before]['tender_number'] if added else None)
+            if skipped:
+                self.errors.append(f'목록 {page}쪽 {skipped}행 판독 실패')
+            if len(seen) == before:
+                if not skipped:
+                    self.errors.append(f'목록 {page}쪽 반복')
+                break
+            self.pages_read += 1
+            if len(seen) - before < len(items) - skipped:
+                self.errors.append(f'목록 {page}쪽 공고번호 중복')
+            try:
+                total = int(listing['total'])
+                if total < start_row + len(items):
+                    raise ValueError
+            except (KeyError, ValueError, TypeError):
+                self.errors.append(f'목록 {page}쪽 전체 건수 확인 불가')
+                break
+            if len(items) < min(page_size, total - start_row):
+                self.errors.append(f'목록 {page}쪽 일부 누락')
+            if start_row + page_size >= total:
                 break
 
     def _parse_item(self, item):

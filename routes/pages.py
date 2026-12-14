@@ -33,6 +33,12 @@ def search_page():
     return render_template('search.html')
 
 
+@bp.route('/trends')
+@login_required
+def trends_preview():
+    return render_template('trends.html')
+
+
 @bp.route('/filters')
 @login_required
 def filters_page():
@@ -130,7 +136,9 @@ def tender_detail(tender_id):
     import reasons
     eligibility_flags = reasons.flags(uid, {tender.id: tender.title}).get(tender.id, []) if uid else []
 
+    from deduplication import inactive_notices
     return render_template('detail.html', tender=tender, days_left=days_left,
+                           inactive_reason=inactive_notices([tender]).get(tender.tender_number),
                            is_expired=is_expired, extra=extra,
                            relevance_score=relevance_score, business_type=business_type,
                            score_breakdown=score_breakdown,

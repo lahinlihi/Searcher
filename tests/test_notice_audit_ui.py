@@ -1,0 +1,149 @@
+"""브라우저의 점검 요약과 수집 이력 갱신을 모의 응답으로 확인한다."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node.js 미설치')
+def test_page_comparison_shows_later_failures_but_no_internal_proof():
+    script = """
+    const fs = require('fs');
+    const render = new Function('document', fs.readFileSync('common.js','utf8') +
+        fs.readFileSync('logs.js','utf8') + ';return siteLine;')({addEventListener(){}});
+    const old = {count:4, success:true, pages_read:2};
+    const site = {...old, page_checks:[
+        {rows:3,new:3,repeated:0},
+        {rows:3,new:2,repeated:1,outside_range:1,sample_id:'internal',sample_digest:'secret'},
+        {rows:2,new:0,repeated:1,skipped:1,unread:4}
+    ]};
+    console.log(JSON.stringify([render(['a',site],true), render(['a',old],false)]));
+    """
+    result = subprocess.run([shutil.which('node'), '-e', script], check=True, text=True, encoding='utf-8',
+                            cwd=Path(__file__).parents[1] / 'static' / 'js', capture_output=True)
+    new, old = json.loads(result.stdout)
+    assert '쪽별 공고 비교' in new and '쪽별 공고 비교' not in old
+    assert '3쪽' in new and '판독 실패 1행' in new and '미확인 4행' in new
+    assert '기간 밖 1건' in new and '반복 1건' in new
+    assert 'secret' not in new and 'internal' not in new
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node.js 미설치')
+def test_audit_summary_refresh_and_failure_isolation():
+    script = """
+    const elements = {};
+    const document = {getElementById: id => elements[id] ??= {}, addEventListener() {}};
+    const audit = {
+        checked: 2020, matched: 2018, pending: 12, deadlines: 11, budgets: 13, eligibility: 14,
+        retries: 4, last_checked: '2026-12-14 12:00:00',
+        issues: [{site:'<기관>', reason:'<불일치>', count:2}],
+        official: {
+            lh_service: {status:'compared', count:81, matched:41, deadline_candidates:6, deadline_conflicts:4},
+            kstartup: {status:'missing_key', message:'숨길 정보'},
+        },
+    };
+    let unavailable = false;
+    async function fetch(path) {
+        if (path === '/api/logs') return {ok:true, json:async () => []};
+        if (path === '/api/notice-audit') return {ok:!unavailable, json:async () => audit};
+        throw Error(path);
+    }
+    const fs = require('fs');
+    const run = new Function('document', 'fetch', fs.readFileSync('common.js', 'utf8') +
+                            fs.readFileSync('logs.js', 'utf8') + ';return loadLogs;')(document, fetch);
+    (async () => {
+        await run();
+        console.log(JSON.stringify(elements));
+        unavailable = true;
+        await run();
+        console.log(JSON.stringify(elements));
+    })();
+    """
+    result = subprocess.run([shutil.which('node'), '-e', script], check=True, text=True, encoding='utf-8',
+                            cwd=Path(__file__).resolve().parents[1] / 'static/js', capture_output=True, timeout=15)
+    first, failed = map(json.loads, result.stdout.splitlines())
+    assert '2,020' in first['audit-summary']['textContent']
+    assert '&lt;불일치&gt;' in first['audit-issues']['innerHTML']
+    assert '&lt;기관&gt;' in first['audit-issues']['innerHTML']
+    assert '마감 불일치 4건' in first['audit-lh_service']['textContent']
+    assert '인증키' in first['audit-kstartup']['textContent'] and '숨길 정보' not in result.stdout
+    assert '불러오지 못했습니다' in failed['audit-summary']['textContent']
+    assert '수집 기록' in failed['logs-list']['innerHTML']
+    assert '2,020' not in str(failed) and '마감 불일치' not in str(failed)
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node.js 미설치')
+def test_collection_filters_recovery_and_issue_groups():
+    script = """
+    const elements = {};
+    const document = {getElementById: id => elements[id] ??= {}, addEventListener() {}};
+    const audit = {
+        checked:12,
+        collection:{total:4, normal:2, stopped:1, partial:0, stale:0, untried:1, once:1, rows:[
+            {key:'a',name:'<기관> A',state:'ok',attempts:3,count:11,failures:2,streak:0,last_at:'2026-12-14 10:00:00'},
+            {key:'b',name:'경기 B',state:'ok',attempts:1,count:4,failures:0,streak:0,last_at:'2026-12-14 11:00:00'},
+            {key:'c',name:'세종 C',state:'failed',attempts:2,count:0,failures:2,streak:2,reason:'<오류>'},
+            {key:'d',name:'대구 D',state:'untried',attempts:0,count:0,failures:0,streak:0}
+        ]},
+        history:{rounds:11,latest:'2026-12-14 11:05:00',repeat:[
+            {site:'기관 E',stage:'첨부',streak:3,reason:'<해석>'}
+        ]},
+        issues:[
+            {category:'첨부 확인',site:'기관 E',reason:'기한 확인',count:7},
+            {category:'첨부 확인',site:'기관 F',reason:'손상',count:2},
+            {category:'제한·대기',site:'기관 G',reason:'HTTP 429',count:8}
+        ]
+    };
+    const logs = [
+        {status:'completed',started_at:'2026-12-14T10:00:00',site_results:{a:{success:true,count:11}}},
+        {status:'partial',started_at:'2026-12-13T10:00:00',site_results:{
+            a:{success:false,errors:['시간 초과']},g:{success:false,errors:['HTTP 429']}}}
+    ];
+    let requests = 0, available = true;
+    async function fetch(path) {
+        requests++;
+        if (path === '/api/logs') return {ok:true, json:async () => logs};
+        if (path === '/api/notice-audit') return {ok:available, json:async () => audit};
+        throw Error(path);
+    }
+    const fs = require('fs');
+    const ui = new Function('document', 'fetch', fs.readFileSync('common.js', 'utf8') +
+             fs.readFileSync('logs.js', 'utf8') + ';return {loadLogs,renderCollection};')(document, fetch);
+    (async () => {
+        const loading = Promise.all([ui.loadLogs(),ui.loadLogs()]);
+        console.log(JSON.stringify(elements['refresh-logs'].disabled));
+        await loading;
+        console.log(JSON.stringify({elements,requests}));
+        for (const [name,filter] of [[' 경 기 ',''],['','recovered'],['','once'],['','repeat'],['대구','failed']]){
+            document.getElementById('collection-search').value = name;
+            document.getElementById('collection-filter').value = filter;
+            ui.renderCollection();
+            console.log(JSON.stringify(elements['collection-list'].innerHTML));
+        }
+        available = false;
+        await ui.loadLogs();
+        console.log(JSON.stringify(elements));
+    })();
+    """
+    result = subprocess.run([shutil.which('node'), '-e', script], check=True, text=True, encoding='utf-8',
+                            cwd=Path(__file__).resolve().parents[1] / 'static/js', capture_output=True, timeout=15)
+    busy, initial, searched, recovered, once, repeated, empty, unavailable = map(json.loads, result.stdout.splitlines())
+    assert busy and initial['requests'] == 2
+    first = initial['elements']
+    assert not first['refresh-logs']['disabled']
+    assert '4개' in first['collection-summary']['textContent']
+    assert '경기 B' in searched and '세종 C' not in searched
+    assert '&lt;기관&gt; A' in recovered and '경기 B' not in recovered
+    assert '경기 B' in once and '기관' not in once
+    assert '연속 2회' in repeated and '&lt;오류&gt;' in repeated and '경기 B' not in repeated
+    assert '검색 조건' in empty
+    assert '첨부 확인 9건' in first['audit-issues']['innerHTML']
+    assert '제한·대기 8건' in first['audit-issues']['innerHTML']
+    assert '&lt;해석&gt;' in first['audit-history']['innerHTML']
+    assert '연속 3회' in first['audit-history']['innerHTML']
+    assert '이후 정상 수집' in first['logs-list']['innerHTML']
+    assert 'data-site="a"' in unavailable['logs-list']['innerHTML']
+    assert 'data-site="g"' not in unavailable['logs-list']['innerHTML']
+    assert '세종 C' not in str(unavailable) and '기관 E' not in str(unavailable)

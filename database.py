@@ -49,12 +49,43 @@ class Tender(db.Model):
         lazy=True,
         cascade='all, delete-orphan')
 
+    @property
+    def deadline_date_only(self):
+        from deduplication import date_only_deadline
+        return date_only_deadline(self)
+
+    @property
+    def application_status(self):
+        if not self.extra_data or not ((self.tender_number or '').startswith('FEED:')
+                                       or self.source_site == '판판대로(중소벤처기업부)'):
+            return ''
+        try:
+            data = json.loads(self.extra_data)
+        except (TypeError, ValueError):
+            return ''
+        return str(data.get('application_status') or '') if isinstance(data, dict) else ''
+
+    @property
+    def application_closed(self):
+        return self.application_status in ('접수마감', '종료', '마감', '공모종료', '신청마감')
+
+    @property
+    def source_list_only(self):
+        return self.url in (
+            'https://www.kosmes.or.kr/nsh/SH/NTS/SHNTS005M0.do',
+            'https://www.gb.go.kr/Main/page.do?mnu_uid=6789&BD_CODE=gosi_notice',
+            'https://www.smart-factory.kr/usr/bg/ba/ma/bsnsPblanc',
+            'https://dgtp.or.kr/bbs/BoardControll.do?bbsId=BBSMSTR_000000000003',
+        )
+
     def to_dict(self, interest_keywords=None):
         """딕셔너리로 변환
 
         Args:
             interest_keywords (list): 관심 키워드 리스트
         """
+        from notice_kinds import classify_notice
+
         days_left = None
         if self.deadline_date:
             delta = self.deadline_date - datetime.now()
@@ -75,14 +106,19 @@ class Tender(db.Model):
             'demand_agency': self.demand_agency,
             'tender_number': self.tender_number,
             'announced_date': self.announced_date.isoformat() if self.announced_date else None,
-            'deadline_date': self.deadline_date.isoformat() if self.deadline_date else None,
+            'deadline_date': (self.deadline_date.date().isoformat() if self.deadline_date_only
+                              else self.deadline_date.isoformat() if self.deadline_date else None),
             'opening_date': self.opening_date.isoformat() if self.opening_date else None,
             'estimated_price': self.estimated_price,
             'bid_method': self.bid_method,
             'status': self.status,
+            'notice_kind': classify_notice(self.title, self.status),
+            'application_status': self.application_status,
+            'application_closed': self.application_closed,
             'is_sme_only': self.is_sme_only,
             'source_site': self.source_site,
             'url': self.url,
+            'source_list_only': self.source_list_only,
             'created_at': self.created_at.isoformat(),
             'days_left': days_left,
             'matched_keywords': matched_keywords}
@@ -150,21 +186,26 @@ class CrawlLog(db.Model):
 
     # JSON: {site_name: {success: bool, count: int}}
     site_results = db.Column(db.Text)
-    # running/completed/failed
+    # running/completed/partial/failed/stopped
     status = db.Column(db.String(50), default='running')
     error_message = db.Column(db.Text)
 
     def to_dict(self):
         """딕셔너리로 변환"""
+        sites = json.loads(self.site_results) if self.site_results else {}
+        status = self.status
+        # 기존 기록은 원본을 보존하고 읽을 때만 불완전한 회차를 구분한다.
+        if status == 'completed' and any(not s.get('success') or not s.get('count') or s.get('warning')
+                                         for s in sites.values()):
+            status = 'partial'
         return {
             'id': self.id,
             'started_at': self.started_at.isoformat(),
             'completed_at': self.completed_at.isoformat() if self.completed_at else None,
             'total_found': self.total_found,
             'new_tenders': self.new_tenders,
-            'site_results': json.loads(
-                self.site_results) if self.site_results else {},
-            'status': self.status,
+            'site_results': sites,
+            'status': status,
             'error_message': self.error_message}
 
 
@@ -210,6 +251,16 @@ class DismissedTender(db.Model):
 
     user = db.relationship('User', backref=db.backref('dismissed_tenders', lazy=True, cascade='all, delete-orphan'))
     tender = db.relationship('Tender', backref=db.backref('dismissed_by', lazy=True))
+
+
+class TrendPreference(db.Model):
+    """사용자가 동향에서만 숨기는 조건. 상세검색 필터 및 추천 설정과 독립이다."""
+    __tablename__ = 'trend_preferences'
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), primary_key=True)
+    fields = db.Column(db.JSON, nullable=False, default=list)
+    keywords = db.Column(db.JSON, nullable=False, default=list)
+    user = db.relationship('User', backref=db.backref('trend_preference', uselist=False,
+                                                       cascade='all, delete-orphan'))
 
 
 class UserPreference(db.Model):

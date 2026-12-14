@@ -197,7 +197,11 @@ def _extract_text_from_pdf(filepath):
         texts = []
         with pdfplumber.open(filepath) as pdf:
             for page in pdf.pages[:25]:
-                t = page.extract_text()
+                try:
+                    t = page.extract_text()
+                finally:
+                    # 글자 좌표 등 페이지별 캐시를 즉시 비워 격리 판독기의 메모리 한도를 지킨다.
+                    page.close()
                 if t:
                     texts.append(t)
         return '\n'.join(texts)

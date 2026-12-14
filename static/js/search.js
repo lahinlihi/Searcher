@@ -181,7 +181,21 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     const urlParams = new URLSearchParams(window.location.search);
-    if (urlParams.get('use_interest') === '1') {
+    const unknown = document.getElementById('unknown-deadline');
+    const dated = ['include-expired', 'deadline-date-from', 'deadline-date-to'].map(id => document.getElementById(id));
+    unknown.addEventListener('change', () => {
+        if (!unknown.checked) return;
+        dated[0].checked = false;
+        dated[1].value = dated[2].value = '';
+    });
+    dated.forEach(input => input.addEventListener('change', () => { unknown.checked = false; }));
+    if (urlParams.get('unknown_deadline') === '1') {
+        unknown.checked = true;
+        const start = new Date();
+        start.setDate(start.getDate() - 29);
+        document.getElementById('announced-date-from').value = start.toLocaleDateString('sv-SE');
+        searchTenders(1);
+    } else if (urlParams.get('use_interest') === '1') {
         applyInterestAndSearch();
     } else if (urlParams.get('filter')) {
         applyDashboardFilter(urlParams.get('filter'));
@@ -301,6 +315,7 @@ async function searchTenders(page = 1) {
         ? (interestMode.exclude_keywords || []).join(', ')
         : document.getElementById('exclude-keywords').value;
     const status = document.getElementById('status-filter').value;
+    const noticeKind = document.getElementById('notice-kind').value;
 
     // 검색 키워드 파싱 및 저장 (강조 표시용)
     currentKeywords = [];
@@ -322,6 +337,7 @@ async function searchTenders(page = 1) {
     const deadlineDateFrom = document.getElementById('deadline-date-from').value;
     const deadlineDateTo = document.getElementById('deadline-date-to').value;
     const includeExpired = document.getElementById('include-expired').checked;
+    const unknownDeadline = document.getElementById('unknown-deadline').checked;
     const showResultNotices = document.getElementById('show-result-notices')?.checked || false;
 
     // 신규 필터
@@ -340,11 +356,13 @@ async function searchTenders(page = 1) {
             include_keywords: includeKeywords,
             exclude_keywords: excludeKeywords,
             status: status,
+            notice_kind: noticeKind,
             announced_date_from: announcedDateFrom,
             announced_date_to: announcedDateTo,
             deadline_date_from: deadlineDateFrom,
             deadline_date_to: deadlineDateTo,
             include_expired: includeExpired ? '1' : '0',
+            unknown_deadline: unknownDeadline ? '1' : '0',
             show_result: showResultNotices ? '1' : '0'
         });
         if (minPrice !== '') params.append('min_price', minPrice);
@@ -383,11 +401,14 @@ async function searchTenders(page = 1) {
             includeKeywords,
             excludeKeywords,
             status,
+            noticeKind,
             announcedDateFrom,
             announcedDateTo,
             deadlineDateFrom,
             deadlineDateTo,
             includeExpired,
+            unknownDeadline,
+            showResultNotices,
             minPriceVal,
             maxPriceVal,
             regions: Array.from(selectedRegions),
@@ -435,6 +456,8 @@ function updateFilterCountBadge() {
         if (document.getElementById('exclude-keywords').value) count++;
     }
     if (document.getElementById('status-filter').value) count++;
+    if (document.getElementById('notice-kind').value) count++;
+    if (document.getElementById('show-result-notices').checked) count++;
     if (document.getElementById('announced-date-from').value || document.getElementById('announced-date-to').value) count++;
     if (document.getElementById('deadline-date-from').value || document.getElementById('deadline-date-to').value) count++;
     if (document.getElementById('min-price').value || document.getElementById('max-price').value) count++;
@@ -442,6 +465,7 @@ function updateFilterCountBadge() {
     if (document.getElementById('demand-agency-include').value) count++;
     if (document.getElementById('demand-agency-exclude').value) count++;
     if (document.getElementById('include-expired').checked) count++;
+    if (document.getElementById('unknown-deadline').checked) count++;
 
     // 히어로 옵션 배지
     const optBadge = document.getElementById('mobile-option-badge');
@@ -465,19 +489,26 @@ function renderResults(tenders) {
     }
     container.className = 'px-4 sm:px-5';
 
-    const isExpired = t => t.days_left !== null && t.days_left < 0;
+    const isExpired = t => t.application_closed || (t.days_left !== null && t.days_left < 0);
     const rowOf = t => renderTenderRow(t, { keywords: currentKeywords, bookmarked: bookmarkedIds, announced: true, origin: true });
     const label = (text, n) => `<li class="hs-list-label">${text} ${n}건</li>`;
 
-    const active = tenders.filter(t => !isExpired(t));
-    const expiredPre = tenders.filter(t => isExpired(t) && t.status === '사전규격');
-    const expiredGeneral = tenders.filter(t => isExpired(t) && t.status !== '사전규격');
+    const historical = tenders.filter(hsInactive);
+    const announcements = tenders.filter(t => !hsInactive(t) && t.notice_kind === '결과');
+    const valid = tenders.filter(t => !hsInactive(t) && t.notice_kind !== '결과');
+    const unknown = valid.filter(t => t.days_left === null && !isExpired(t));
+    const active = valid.filter(t => t.days_left !== null && !isExpired(t));
+    const expiredPre = valid.filter(t => isExpired(t) && t.status === '사전규격');
+    const expiredGeneral = valid.filter(t => isExpired(t) && t.status !== '사전규격');
     const hasExpired = expiredPre.length > 0 || expiredGeneral.length > 0;
 
     let html = '';
-    if (active.length) html += (hasExpired ? label('진행중', active.length) : '') + active.map(rowOf).join('');
+    if (active.length) html += (hasExpired || unknown.length || announcements.length ? label('진행중', active.length) : '') + active.map(rowOf).join('');
+    if (unknown.length) html += label('마감일 확인 필요 · 원문에서 접수 기간을 확인하세요', unknown.length) + unknown.map(rowOf).join('');
     if (expiredPre.length) html += label('마감된 사전규격', expiredPre.length) + expiredPre.map(rowOf).join('');
     if (expiredGeneral.length) html += label('마감된 일반공고', expiredGeneral.length) + expiredGeneral.map(rowOf).join('');
+    if (announcements.length) html += label('결과 발표', announcements.length) + announcements.map(rowOf).join('');
+    if (historical.length) html += label('취소·변경 전 공고', historical.length) + historical.map(rowOf).join('');
 
     container.innerHTML = `<ul class="hs-list">${html}</ul>`;     // 점수는 서버가 준 값이 최종이다 (나중에 고치지 않는다)
 }
@@ -608,6 +639,15 @@ function displayActiveFilters(filters) {
         }
     }
 
+    if (filters.noticeKind) {
+        html += `<button class="px-3 py-1 bg-blue-50 text-blue-800 text-sm rounded-full" onclick="removeFilter('notice-kind', '')">공고 유형 · ${safeHtml(filters.noticeKind)} ×</button>`;
+        hasFilters = true;
+    }
+    if (filters.showResultNotices && filters.noticeKind !== '결과') {
+        html += `<button class="px-3 py-1 bg-blue-50 text-blue-800 text-sm rounded-full" onclick="removeFilter('show-result', '')">결과 포함 ×</button>`;
+        hasFilters = true;
+    }
+
     // 상태 필터
     if (filters.status) {
         html += `
@@ -655,11 +695,14 @@ function displayActiveFilters(filters) {
             </span>
         `;
         hasFilters = true;
-    } else if (!filters.announcedDateFrom && !filters.announcedDateTo && !filters.includeExpired) {
+    } else if (filters.unknownDeadline) {
+        html += '<button class="px-3 py-1 bg-orange-50 text-orange-800 text-sm rounded-full" onclick="removeFilter(\'unknown-deadline\', \'\')">마감일 확인 필요 ×</button>';
+        hasFilters = true;
+    } else if (!filters.announcedDateFrom && !filters.announcedDateTo && !filters.includeExpired && filters.noticeKind !== '결과') {
         // 날짜 필터가 전혀 없으면 기본 범위 표시
         html += `
             <span class="inline-flex items-center gap-1 px-3 py-1 bg-gray-100 text-gray-700 text-sm rounded-full">
-                <span>📅 기본: 마감일 오늘~30일 이내</span>
+                <span>마감 전 공고</span>
             </span>
         `;
         hasFilters = true;
@@ -767,6 +810,10 @@ function removeFilter(type, value) {
         const current = document.getElementById('exclude-keywords').value;
         const keywords = current.split(',').map(k => k.trim()).filter(k => k && k !== value);
         document.getElementById('exclude-keywords').value = keywords.join(', ');
+    } else if (type === 'notice-kind') {
+        document.getElementById('notice-kind').value = '';
+    } else if (type === 'show-result') {
+        document.getElementById('show-result-notices').checked = false;
     } else if (type === 'status') {
         document.getElementById('status-filter').value = '';
     } else if (type === 'announced-date') {
@@ -775,6 +822,8 @@ function removeFilter(type, value) {
     } else if (type === 'deadline-date') {
         document.getElementById('deadline-date-from').value = '';
         document.getElementById('deadline-date-to').value = '';
+    } else if (type === 'unknown-deadline') {
+        document.getElementById('unknown-deadline').checked = false;
     } else if (type === 'include-expired') {
         document.getElementById('include-expired').checked = false;
     } else if (type === 'amount') {
@@ -802,6 +851,9 @@ function resetInterestMode() {
 
 // 필터 초기화
 function resetFilters() {
+    document.getElementById('notice-kind').value = '';
+    document.getElementById('show-result-notices').checked = false;
+    document.getElementById('unknown-deadline').checked = false;
     interestMode = null;
     document.getElementById('include-keywords').value = '';
     document.getElementById('exclude-keywords').value = '';
@@ -840,6 +892,8 @@ function exportExcel() {
     if (includeKeywords) params.append('include_keywords', includeKeywords);
     if (excludeKeywords) params.append('exclude_keywords', excludeKeywords);
     if (status) params.append('status', status);
+    const noticeKind = document.getElementById('notice-kind').value;
+    if (noticeKind) params.append('notice_kind', noticeKind);
 
     // CSV 다운로드
     window.location.href = `/api/export/csv?${params.toString()}`;

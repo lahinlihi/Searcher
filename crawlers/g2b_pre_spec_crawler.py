@@ -7,8 +7,7 @@ API 문서: https://www.data.go.kr/data/15129437/openapi.do
 
 from .base_crawler import BaseCrawler
 from datetime import datetime, timedelta
-import requests
-import json
+from .g2b_pages import fetch_pages
 import re as _re_biz
 
 _G2B_BIZ_PATTERN = _re_biz.compile(r'^[A-Z]\d+[A-Z]+(\d+)$')
@@ -102,88 +101,7 @@ class G2BPreSpecCrawler(BaseCrawler):
         return self.get_results()
 
     def _fetch_api_data(self, start_date, end_date):
-        """
-        API 데이터 가져오기 (페이지네이션 처리)
-
-        Args:
-            start_date (datetime): 시작 날짜
-            end_date (datetime): 종료 날짜
-
-        Returns:
-            list: 전체 데이터 리스트
-        """
-        all_items = []
-        page_no = 1
-
-        while True:
-            # API 요청 파라미터
-            params = {
-                'serviceKey': self.service_key,  # 소문자로 수정
-                'numOfRows': self.num_of_rows,
-                'pageNo': page_no,
-                'type': 'json',  # JSON 형식으로 요청
-                'inqryDiv': '1',  # 조회구분: 1=등록일시
-                # YYYYMMDDHHMM (선택)
-                'inqryBgnDt': start_date.strftime('%Y%m%d0000'),
-                'inqryEndDt': end_date.strftime('%Y%m%d2359')  # 필수
-            }
-
-            try:
-                # API 호출
-                url = self.BASE_URL + self.endpoint
-                response = requests.get(url, params=params, timeout=30)
-                response.raise_for_status()
-
-                # JSON 파싱
-                data = response.json()
-
-                # 응답 확인
-                if 'response' not in data:
-                    self.errors.append("잘못된 응답 형식")
-                    break
-
-                header = data['response'].get('header', {})
-                result_code = header.get('resultCode', '')
-                result_msg = header.get('resultMsg', '')
-
-                if result_code != '00':
-                    self.errors.append(
-                        f"API 오류 (코드: {result_code}): {result_msg}")
-                    break
-
-                # 데이터 추출
-                body = data['response'].get('body', {})
-                if not body:
-                    break
-
-                items = body.get('items', [])
-                if not items:
-                    break  # 더 이상 데이터 없음
-
-                all_items.extend(items)
-
-                # 페이지네이션 확인
-                total_count = body.get('totalCount', 0)
-                current_count = page_no * self.num_of_rows
-
-                print(f"  페이지 {page_no}: {len(items)}건 (전체 {total_count}건)")
-
-                if current_count >= total_count or len(items) == 0:
-                    break  # 모든 데이터 수집 완료
-
-                page_no += 1
-
-            except requests.exceptions.RequestException as e:
-                self.errors.append(f"API 요청 실패 (페이지 {page_no}): {str(e)}")
-                break
-            except json.JSONDecodeError as e:
-                self.errors.append(f"JSON 파싱 실패 (페이지 {page_no}): {str(e)}")
-                break
-            except Exception as e:
-                self.errors.append(f"알 수 없는 오류 (페이지 {page_no}): {str(e)}")
-                break
-
-        return all_items
+        return fetch_pages(self, start_date, end_date, key_name='serviceKey', number_field='bfSpecRgstNo')
 
     def _convert_to_tender(self, item):
         """

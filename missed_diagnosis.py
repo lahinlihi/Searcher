@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from database import Tender, DismissedTender
 from relevance import Scorer
 from routes.tenders import (DASHBOARD_TOP_N, _apply_interest_filters, _title_contains,
-                            dashboard_section_conditions, dashboard_section_queries)
+                            dashboard_section_conditions, dashboard_candidates)
 from scoring import load_user_prefs
 
 VERDICTS = ('수집 안 됨', '묶임', '걸러짐', '순위 낮음', '표시 범위 안')
@@ -87,8 +87,14 @@ def diagnose(tender, user_id):
         result.update(verdict='걸러짐', reasons=reasons)
         return result
 
-    pool = [t for t in _apply_interest_filters(dashboard_section_queries(as_of)[section], prefs).all()
-            if t.id not in dismissed]
+    sections, aliases = dashboard_candidates(as_of, prefs, dismissed)
+    if tender.id in aliases:
+        result.update(verdict='묶임', reasons=[f'같은 공고가 여러 곳에 게시되어 {aliases[tender.id]}번으로 표시'])
+        return result
+    pool = sections[section]
+    if tender.id not in {t.id for t in pool}:
+        result.update(verdict='걸러짐', reasons=['취소 또는 후속 차수가 확인된 공고'])
+        return result
     scorer = Scorer(user_id)
     scores = scorer.score(pool)
     ranked = scorer.sort(pool, scores)

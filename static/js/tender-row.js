@@ -15,7 +15,15 @@ function hsPrice(won) {
 }
 
 // 마감: days_left(서버 계산) 기준. 오늘~2일 빨강, 3~7일 주황, 그 이상 회색
+function hsInactive(t) {
+    if (t && (t.inactive_reason === '취소' || t.status === '취소공고' || t.status === '취소')) return '취소';
+    return t && t.inactive_reason === '이전 공고' ? '이전 공고' : '';
+}
 function hsDday(t) {
+    const inactive = hsInactive(t);
+    if (inactive) return { cls: '', top: '공고', big: inactive === '취소' ? '취소' : '변경', label: inactive };
+    if (t && (t.status === '결과공고' || t.notice_kind === '결과')) return { cls: '', top: '결과', big: '공고', label: '결과공고' };
+    if (t && t.application_closed) return { cls: '', top: '접수', big: '마감', label: '접수 종료' };
     const d = (t && t.days_left !== undefined) ? t.days_left : null;
     if (d === null || d === undefined) return { cls: '', top: '마감일', big: '없음', label: '마감 미정' };
     if (d < 0)  return { cls: '', top: '마감', big: '지남', label: '마감 지남' };
@@ -194,11 +202,11 @@ function renderTenderRow(t, opts) {
         ? `<button type="button" class="hs-icon-btn" aria-label="관심없음 — 목록에서 숨기기" title="관심없음" onclick="dismissTender(${t.id}, this)">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
            </button>` : '';
-    const expired = t.days_left !== null && t.days_left !== undefined && t.days_left < 0;
+    const expired = hsInactive(t) || t.application_closed || t.notice_kind === '결과' || (t.days_left !== null && t.days_left !== undefined && t.days_left < 0);
     const announced = (opts.announced && t.announced_date) ? `<span>공고 ${safeHtml(String(t.announced_date).substring(5, 10))}</span>` : '';
     const memo = t.memo_count > 0 ? `<span class="hs-chip" title="팀 메모 ${t.memo_count}개">메모 ${t.memo_count}</span>` : '';
     const origin = (opts.origin && t.url && typeof safeUrl === 'function')
-        ? `<a class="hs-link" href="${safeUrl(t.url)}" target="_blank" rel="noopener noreferrer">원문</a>` : '';
+        ? `<a class="hs-link" href="${safeUrl(t.url)}" target="_blank" rel="noopener noreferrer">${t.source_list_only ? '기관 목록' : '원문'}</a>` : '';
     return `<li class="hs-row${expired ? ' hs-row-expired' : ''}" data-id="${t.id}">
         <div class="hs-score" style="${hsScoreStyle(score)}" title="${safeHtml(scoreTip)}" aria-label="${safeHtml(scoreTip)}">
             <small>적합도</small><strong data-score="${t.id}">${score === null ? '-' : score.toFixed(1)}</strong>
@@ -206,8 +214,9 @@ function renderTenderRow(t, opts) {
         <div class="hs-row-body">
             <a class="hs-row-title" href="/tender/${t.id}" target="_blank" rel="noopener" title="${safeHtml(title)}">${badges}${titleHtml}</a>
             <div class="hs-row-line2">
-                ${hsIsNew(t) ? '<span class="hs-chip hs-chip-new">신규</span>' : ''}
-                <span class="hs-chip ${kind.cls}">${kind.label}</span>
+                ${!expired && hsIsNew(t) ? '<span class="hs-chip hs-chip-new">신규</span>' : ''}
+                ${kind.key !== 'other' || !t.notice_kind ? `<span class="hs-chip ${kind.cls}">${kind.label}</span>` : ''}
+                ${t.notice_kind && !(kind.key === 'g2b' && t.notice_kind === '입찰·용역') ? `<span class="hs-chip hs-chip-other" title="공고명과 상태로 추정한 유형">${safeHtml(t.notice_kind)}</span>` : ''}
                 <span class="hs-row-agency">${safeHtml(hsAgency(t))}</span>
                 <b class="hs-row-price${t.estimated_price ? '' : ' none'}">${hsPrice(t.estimated_price)}</b>
                 ${type ? `<span>${safeHtml(type)}</span>` : ''}

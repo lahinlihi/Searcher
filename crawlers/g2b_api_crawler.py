@@ -7,8 +7,7 @@ API 문서: 조달청_OpenAPI참고자료_나라장터_입찰공고정보서비�
 
 from .base_crawler import BaseCrawler
 from datetime import datetime, timedelta
-import requests
-import json
+from .g2b_pages import fetch_pages
 import re as _re_biz
 
 _G2B_BIZ_PATTERN = _re_biz.compile(r'^[A-Z]\d+[A-Z]+(\d+)$')
@@ -102,105 +101,7 @@ class G2BApiCrawler(BaseCrawler):
         return self.get_results()
 
     def _fetch_api_data(self, start_date, end_date):
-        """
-        API 데이터 가져오기 (페이지네이션 처리)
-
-        Args:
-            start_date (datetime): 시작 날짜
-            end_date (datetime): 종료 날짜
-
-        Returns:
-            list: 전체 데이터 리스트
-        """
-        all_items = []
-        page_no = 1
-
-        while True:
-            # API 요청 파라미터
-            params = {
-                'ServiceKey': self.service_key,
-                'numOfRows': self.num_of_rows,
-                'pageNo': page_no,
-                'type': 'json',  # JSON 형식으로 요청
-                'inqryDiv': '1',  # 조회구분: 1=등록일시
-                # YYYYMMDDHHMM
-                'inqryBgnDt': start_date.strftime('%Y%m%d0000'),
-                'inqryEndDt': end_date.strftime('%Y%m%d2359')
-            }
-
-            try:
-                # API 호출
-                url = self.BASE_URL + self.endpoint
-                response = requests.get(url, params=params, timeout=30)
-                if response.status_code == 429:
-                    self.errors.append(
-                        f"API 요청 한도 초과 (429 Too Many Requests): 일일 호출 한도를 초과했습니다. 내일 다시 시도하세요.")
-                    break
-                response.raise_for_status()
-
-                # JSON 파싱
-                data = response.json()
-
-                # 응답 확인
-                if 'response' not in data:
-                    self.errors.append(f"잘못된 응답 형식: {data}")
-                    break
-
-                header = data['response'].get('header', {})
-                result_code = header.get('resultCode', '')
-                result_msg = header.get('resultMsg', '')
-
-                if result_code != '00':
-                    self.errors.append(
-                        f"API 오류 (코드: {result_code}): {result_msg}")
-                    break
-
-                # 데이터 추출
-                body = data['response'].get('body', {})
-                items = body.get('items', [])
-
-                # items가 딕셔너리인 경우 (단일 항목)
-                if isinstance(items, dict):
-                    items = [items]
-                elif not items:
-                    items = []
-
-                # item 필드 확인 (실제 데이터는 items 안의 item에 있을 수 있음)
-                if items and isinstance(items, list) and len(items) > 0:
-                    first_item = items[0]
-                    if 'item' in first_item:
-                        # items가 {'item': [...]} 형태인 경우
-                        items = first_item['item']
-                        if isinstance(items, dict):
-                            items = [items]
-
-                if not items:
-                    break  # 더 이상 데이터 없음
-
-                all_items.extend(items)
-
-                # 페이지네이션 확인
-                total_count = int(body.get('totalCount', 0))
-                current_count = page_no * self.num_of_rows
-
-                print(f"  페이지 {page_no}: {len(items)}건 (전체 {total_count}건)")
-
-                if current_count >= total_count:
-                    break  # 모든 데이터 수집 완료
-
-                page_no += 1
-
-            except requests.exceptions.RequestException as e:
-                self.errors.append(f"API 요청 실패 (페이지 {page_no}): {str(e)}")
-                break
-            except json.JSONDecodeError as e:
-                self.errors.append(f"JSON 파싱 실패 (페이지 {page_no}): {str(e)}")
-                break
-            except Exception as e:
-                self.errors.append(f"알 수 없는 오류 (페이지 {page_no}): {str(e)}")
-                break
-
-        return all_items
+        return fetch_pages(self, start_date, end_date, key_name='ServiceKey', number_field='bidNtceNo')
 
     def _convert_to_tender(self, item):
         """
@@ -215,9 +116,7 @@ class G2BApiCrawler(BaseCrawler):
         try:
             # 입찰공고번호
             tender_number = item.get('bidNtceNo', '')
-
-            # 입찰공고차수
-            item.get('bidNtceOrd', '00')
+            order = str(item.get('bidNtceOrd') or '000').strip().zfill(3)
 
             # 입찰공고명
             title = item.get('bidNtceNm', '')
@@ -238,12 +137,9 @@ class G2BApiCrawler(BaseCrawler):
             opening_date = self.parse_date(
                 opening_date_str) if opening_date_str else None
 
-            # 입찰서제출마감일시
-            deadline_str = item.get(
-                'bidClseDate', '') or item.get(
-                'bidClseDt', '')
-            deadline_date = self.parse_date(
-                deadline_str) if deadline_str else opening_date
+            # 개찰 일시와 제출 마감은 별도 일정이다. 마감이 누락되면 미확인으로 둔다.
+            deadline_str = item.get('bidClseDate') or item.get('bidClseDt', '')
+            deadline_date = self.parse_date(deadline_str) if deadline_str else None
 
             # 추정가격
             estimated_price_str = item.get(
@@ -270,6 +166,7 @@ class G2BApiCrawler(BaseCrawler):
 
             # 추가 API 필드 (상세 페이지 표시용)
             extra = {
+                'bidNtceOrd': order,
                 # 기관 정보
                 'ntceInsttNm':               item.get('ntceInsttNm', ''),              # 공고기관
                 'ntceKindNm':                item.get('ntceKindNm', ''),               # 공고종류 (실공고/재공고 등)
@@ -302,6 +199,7 @@ class G2BApiCrawler(BaseCrawler):
                 'bidGrntymnyPaymntYn':       item.get('bidGrntymnyPaymntYn', ''),     # 입찰보증금 납부여부
                 # 타임라인 일정
                 'bidBeginDt':                item.get('bidBeginDt', ''),              # 입찰서 개시일시
+                'bidClseDt':                 deadline_str,                           # 입찰서 마감일시 원문
                 'bidQlfctRgstDt':            item.get('bidQlfctRgstDt', ''),          # 자격등록 마감일시
                 'dcmtgOprtnDt':              item.get('dcmtgOprtnDt', ''),            # 현장설명회 일시
                 'dcmtgOprtnPlce':            item.get('dcmtgOprtnPlce', ''),          # 현장설명회 장소
@@ -329,7 +227,7 @@ class G2BApiCrawler(BaseCrawler):
                 'title': self.clean_text(title)[:200],
                 'agency': self.clean_text(agency)[:100],
                 'demand_agency': demand_agency,
-                'tender_number': tender_number,
+                'tender_number': tender_number if order == '000' else f'{tender_number}-{order}',
                 'business_number': _biz_m.group(1) if _biz_m else None,
                 'announced_date': announced_date,
                 'deadline_date': deadline_date,

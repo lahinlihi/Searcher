@@ -676,7 +676,7 @@ def _last_crawl_done(conn):
     """가장 최근에 끝난 크롤 시각 'YYYY-MM-DD HH:MM:SS' (없으면 빈 문자열)"""
     try:
         r = conn.execute(
-            "SELECT MAX(completed_at) FROM crawl_logs WHERE status='completed'"
+            "SELECT MAX(completed_at) FROM crawl_logs WHERE status IN ('completed','partial')"
         ).fetchone()
         return (r[0] or '')[:19]
     except sqlite3.Error:

@@ -1,7 +1,7 @@
 """모든 화면이 새 공통 틀(상단 막대·디자인 규칙)로 오류 없이 열리는지, 메뉴가 권한대로 보이는지."""
 import pytest
 
-PAGES = ['/', '/search', '/bookmarks', '/cases', '/review-tenders', '/filters', '/me',
+PAGES = ['/', '/search', '/trends', '/bookmarks', '/cases', '/review-tenders', '/filters', '/me',
          '/newsletter/review', '/newsletter/send', '/newsletter/brief', '/newsletter/settings',
          '/admin/users', '/settings', '/logs']
 
@@ -46,6 +46,86 @@ def test_tender_detail_renders_with_new_shell(full_app, client, login, make_user
     t = make_tender(title='교육 운영 용역')
     code, html = _get(client, login, make_user(role='admin'), f'/tender/{t.id}')
     assert code == 200 and 'class="hs-topbar' in html
+    assert 'id="notice-evidence"' not in html
+
+
+def test_notice_evidence_on_detail(full_app, client, login, make_user, make_tender):
+    import json
+    verification = {
+        'deadline_source': '본문', 'deadline_evidence': '접수 마감 2027. 2. 8.(월) 10시',
+        'budget': 75400000, 'budget_source': '첨부 공고문', 'budget_evidence': '사업비 75,400천원',
+        'eligibility_source': '첨부 공고문', 'eligibility': '참가 자격 <중소기업> & 대학',
+        'filename': '첨부 <1>.hwp', 'checked_at': '2026-12-14 11:30:00',
+    }
+    t = make_tender(tender_number='FEED:ptp:2', source_site='포항테크노파크',
+                    extra_data=json.dumps({'notice_verification': verification}))
+    code, html = _get(client, login, make_user(), f'/tender/{t.id}')
+    assert code == 200
+    evidence = html.split('id="notice-evidence"')[1].split('</section>')[0]
+    for text in ('접수 마감 2027.', '본문', '75,400,000원', '사업비 75,400천원', '첨부 공고문',
+                 '참가 자격 &lt;중소기업&gt; &amp; 대학', '첨부 &lt;1&gt;.hwp', '2026-12-14 11:30:00'):
+        assert text in evidence
+
+
+def test_notice_audit_links_only_for_admin(full_app, client, login, make_user):
+    _, html = _get(client, login, make_user(), '/logs')
+    assert 'id="notice-audit"' not in html
+    code, html = _get(client, login, make_user(role='admin'), '/logs')
+    assert code == 200
+    assert html.index('id="collection-health"') < html.index('id="notice-audit"')
+    assert 'id="collection-search"' in html and 'id="collection-filter"' in html
+    assert '72시간' in html and '자동 점검' in html
+    assert html.index('id="notice-audit"') < html.index('id="logs-list"')
+    assert 'https://www.data.go.kr/data/15159012/openapi.do' in html
+    assert 'https://www.data.go.kr/data/15125364/openapi.do' in html
+
+
+def test_feed_does_not_advertise_closed_or_replaced_as_open(full_app, client, login, make_user, make_tender):
+    from trends import _stage
+    t = make_tender(tender_number='FEED:ptp:1', source_site='포항테크노파크',
+                    title='[취소공고 후 신규공고] 테스트 사업', extra_data='{"application_status":"접수마감"}')
+    code, html = _get(client, login, make_user(), f'/tender/{t.id}')
+    assert code == 200 and '접수마감' in html and '입찰 진행 중' not in html
+    assert '입찰보증서 접수' not in html and '입찰서 제출' not in html and '접수 마감' in html
+    assert '>취소공고<' not in html and _stage(t) is None
+    assert 'deadlineIso: ""' in html and t.to_dict()['application_closed']
+    assert client.get('/api/tenders').json['total'] == 0
+    assert client.get('/api/tenders?include_expired=1').json['total'] == 1
+
+
+def test_seoul_opening_and_kocca_deadline_are_dates(full_app, client, login, make_user, make_tender):
+    from datetime import datetime
+    user = make_user()
+    t = make_tender(source_site='서울특별시 입찰공고', opening_date=datetime(2099, 3, 2), deadline_date=None)
+    code, html = _get(client, login, user, f'/tender/{t.id}')
+    assert code == 200 and '03/02 00:00' not in html and '2099.03.02 00:00' not in html
+    t = make_tender(source_site='한국콘텐츠진흥원', deadline_date=datetime(2099, 3, 2, 23, 59, 59))
+    code, html = _get(client, login, user, f'/tender/{t.id}')
+    assert code == 200 and '23:59' not in html and '알리오 목록' not in html
+
+
+@pytest.mark.parametrize('hour, minute, second, date_only', [(23, 59, 59, True), (10, 0, 0, False)])
+def test_alio_shows_only_known_deadlines(full_app, client, login, make_user, make_tender,
+                                        hour, minute, second, date_only):
+    from datetime import datetime
+    deadline = datetime(2099, 4, 1, hour, minute, second)
+    t = make_tender(source_site='알리오 공공기관 입찰공고', deadline_date=deadline)
+    code, html = _get(client, login, make_user(), f'/tender/{t.id}')
+    assert code == 200
+    if date_only:
+        assert '23:59' not in html and '마감 시각은 원문' in html
+        assert 'deadlineIso: ""' in html and t.to_dict()['deadline_date'] == '2099-04-01'
+    else:
+        assert '04/01 10:00' in html and '2099-04-01T10:00:00' in html
+        assert t.to_dict()['deadline_date'] == deadline.isoformat()
+
+
+def test_cancelled_notice_never_has_live_countdown(full_app, client, login, make_user, make_tender):
+    from datetime import datetime
+    t = make_tender(title='용역', status='취소공고', deadline_date=datetime(2099, 1, 1))
+    code, html = _get(client, login, make_user(), f'/tender/{t.id}')
+    assert code == 200 and '취소된 공고입니다' in html and 'deadlineIso: ""' in html
+    assert '입찰 진행 중' not in html
 
 
 def test_login_page_renders(full_app, client):

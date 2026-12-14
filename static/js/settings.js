@@ -145,15 +145,17 @@ async function pollCrawlStatus() {
             return;
         }
 
-        if (data.status === 'completed') {
+        if (data.status === 'completed' || data.status === 'partial') {
+            const partial = data.status === 'partial';
             clearInterval(crawlPollInterval);
             crawlPollInterval = null;
             spinner.classList.add('hidden');
-            title.textContent = '크롤링 완료!';
-            title.className = 'font-medium text-green-700';
+            title.textContent = partial ? '일부 수집처 확인 필요 · 로그를 확인하세요' : '크롤링 완료';
+            title.className = partial ? 'font-medium text-yellow-700' : 'font-medium text-green-700';
             detail.textContent = `총 ${data.total_found}건 수집 / 신규 ${data.new_tenders}건`;
             document.getElementById('crawl-status-box').querySelector('div').className = 'flex items-center gap-2 mb-2';
-            document.getElementById('crawl-status-box').className = 'p-4 bg-green-50 border border-green-200 rounded-lg';
+            document.getElementById('crawl-status-box').className = partial
+                ? 'p-4 bg-yellow-50 border border-yellow-200 rounded-lg' : 'p-4 bg-green-50 border border-green-200 rounded-lg';
             _setCrawlIdleUI();
             const elapsed = data.completed_at
                 ? Math.round((new Date(data.completed_at) - new Date(data.started_at)) / 1000) + '초'
@@ -210,7 +212,7 @@ function showLastCrawlResult(data) {
     const el = document.getElementById('crawl-last-result');
     if (!data || !data.started_at) return;
     const startTime = new Date(data.started_at).toLocaleString('ko-KR');
-    const statusLabel = data.status === 'completed' ? '완료' : data.status === 'failed' ? '실패' : '진행 중';
+    const statusLabel = {completed:'완료', partial:'일부 확인 필요', failed:'실패', stopped:'중지'}[data.status] || '진행 중';
     el.innerHTML = `<strong>최근 크롤링:</strong> ${startTime} · ${statusLabel} · 수집 ${data.total_found}건 / 신규 ${data.new_tenders}건`;
     el.classList.remove('hidden');
 }

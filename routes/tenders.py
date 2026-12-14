@@ -3,14 +3,56 @@ from database import db, Tender, CrawlLog, TenderMemo, DismissedTender, Filter
 from decorators import login_required, admin_required
 from scoring import load_user_prefs, load_interest_keywords
 from relevance import Scorer
+from notice_kinds import NOTICE_KINDS, classify_notice, filter_by_kind
+from deduplication import current_notices, inactive_notices, unique_cross_posts
 from sqlalchemy import func as sql_func
 from config import Config
 from datetime import datetime, timedelta
 import json
-import re
 import threading
 
 bp = Blueprint('tenders', __name__)
+
+
+@bp.app_context_processor
+def notice_kind_context():
+    return {'notice_kinds': NOTICE_KINDS, 'classify_notice': classify_notice}
+
+
+@bp.route('/api/trends')
+@login_required
+def api_trends():
+    """비교에 쓸 관심공고는 로그인한 본인의 목록으로 제한한다."""
+    from trends import build_trends, TrendInputError
+    args = request.args
+    days, common = args.get('days', '7'), args.get('common', '1')
+    hidden = args.get('show_hidden', '0')
+    if days not in ('7', '30') or common not in ('0', '1') or hidden not in ('0', '1'):
+        return jsonify(error='조회 조건을 확인하세요.'), 400
+    if 'days' in args and ('start' in args or 'end' in args):
+        return jsonify(error='기간 단축 버튼과 직접 지정 중 하나를 선택하세요.'), 400
+    try:
+        response = jsonify(build_trends(
+            g.user.id, days=int(days), common_only=common == '1',
+            start=args.get('start'), end=args.get('end'), scope=args.get('scope', 'all'),
+            field=args.get('field', ''), mode=args.get('mode', 'rising'), show_hidden=hidden == '1',
+        ))
+    except TrendInputError as exc:
+        return jsonify(error=str(exc)), 400
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
+
+
+@bp.put('/api/trends/preferences')
+@login_required
+def api_trend_preferences():
+    from trend_visibility import save_visibility
+    try:
+        response = jsonify(save_visibility(g.user.id, request.get_json(silent=True)))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
 
 # 제목 키워드 매칭 시 무시할 구두점/공백 문자
 # "AI·빅데이터"(가운뎃점) vs "AI 빅데이터"(공백) vs "AI빅데이터"(붙여쓰기)처럼
@@ -190,6 +232,19 @@ def dashboard_section_queries(now):
             for name, conds in dashboard_section_conditions(now).items()}
 
 
+def dashboard_candidates(now, prefs, skip_ids):
+    """대시보드와 놓친 공고 진단에 같은 선별·묶음 규칙을 적용한다."""
+    filtered = {name: [t for t in _apply_interest_filters(query, prefs).all()
+                       if t.id not in skip_ids and not t.is_duplicate]
+                for name, query in dashboard_section_queries(now).items()}
+    aliases = {}
+    candidates = current_notices(filtered['urgent_tenders'] + filtered['recent_tenders'])
+    representatives = {t.id for t in unique_cross_posts(candidates, aliases=aliases)}
+    for name in ('urgent_tenders', 'recent_tenders'):
+        filtered[name] = [t for t in filtered[name] if t.id in representatives]
+    return filtered, aliases
+
+
 @bp.route('/api/dashboard')
 @login_required
 def api_dashboard():
@@ -229,9 +284,7 @@ def api_dashboard():
         matched = 0
         # fresh=1: 15칸을 '아직 처리 안 한 공고'로 채운다 — 열어 본 공고는 바로, 담은 공고는 다음 날 빠지고 다음 순위가 올라온다
         handled = _handled(uid) if fresh_only else set()
-        filtered = {name: [t for t in _apply_interest_filters(query, prefs).all()
-                           if t.id not in dismissed and t.id not in handled]
-                    for name, query in dashboard_section_queries(now).items()}
+        filtered, _ = dashboard_candidates(now, prefs, dismissed | handled)
         # 적합도(제품 계약서 3부): 구역을 합쳐 한 번에 점수를 낸다 — 좋은 사례 벡터를 한 번만 읽는다
         scores = scorer.score([t for ts in filtered.values() for t in ts])
         for name, tenders in filtered.items():
@@ -283,6 +336,7 @@ def api_key_agencies():
         # 더 긴 이름으로 후순위에 둔 발주처면(예: '서울' 중점, '서울시교육청' 후순위) 중점 발주처가 아니다
         rows = [t for t in _key_agency_candidates(keys, datetime.now())
                 if t.id not in skip and relevance.agency_mark(t.agency, t.demand_agency, marks) == relevance.MARK_KEY]
+        rows = unique_cross_posts(current_notices(rows))
         prefs = load_user_prefs(uid)
         scores = Scorer(uid).score(rows)
         # rows 는 수집일이 새로운 순 — 안정 정렬이라 점수가 같으면 그 순서가 남는다
@@ -497,26 +551,6 @@ def _apply_agency_and_region(query, regions, agency_include, agency_exclude):
     return query
 
 
-_REVISION_PREFIX = re.compile(
-    r'^[\s\(（\[「『【]*(?:수정공고|재공고|재입찰|정정공고|취소공고)[\s\)）\]」』】,·\s]*', re.IGNORECASE)
-
-
-def _dedupe_same_project(tenders):
-    """
-    같은 사업의 수정공고·재공고를 하나로 줄인다. 정렬된 목록에서 먼저 나온 것을 대표로 남긴다.
-    상태(사전규격/일반)가 다르면 제목이 같아도 따로 보여준다.
-    """
-    seen = set()
-    result = []
-    for tender in tenders:
-        title = re.sub(r'[「」『』【】\[\]]', '', _REVISION_PREFIX.sub('', tender.title)).strip()
-        key = (title, tender.status)
-        if key not in seen:
-            seen.add(key)
-            result.append(tender)
-    return result
-
-
 @bp.route('/api/tenders')
 @login_required
 def api_tenders():
@@ -526,9 +560,14 @@ def api_tenders():
         page = args.get('page', 1, type=int)
         per_page = args.get('per_page', Config.ITEMS_PER_PAGE, type=int)
 
-        # 수의계약은 항상 제외, 결과공고(선정결과·낙찰결과 등)는 show_result=1 일 때만 포함
-        query = Tender.query.filter(~Tender.bid_method.contains('수의계약'))
-        if args.get('show_result', '0') != '1':
+        kind = args.get('notice_kind', '')
+        if kind and kind not in NOTICE_KINDS:
+            return jsonify(error='공고 유형을 확인하세요.'), 400
+        show_results = args.get('show_result') == '1' or kind == '결과'
+        # 수의계약은 항상 제외한다. 결과만 선택하면 기한이 없는 과거 발표도 확인한다.
+        query = Tender.query.filter(db.or_(Tender.bid_method.is_(None), ~Tender.bid_method.contains('수의계약')),
+                                    Tender.is_duplicate.isnot(True))
+        if not show_results:
             query = query.filter(Tender.status != '결과공고')
 
         # ── 키워드 ──────────────────────────────────────────────────────────
@@ -546,7 +585,11 @@ def api_tenders():
         date_args = {k: args.get(k, '') for k in (
             'announced_date_from', 'announced_date_to', 'deadline_date_from', 'deadline_date_to')}
         # 날짜를 하나도 지정하지 않으면 마감 전 공고만 보여준다 (include_expired=1 이면 마감된 것도)
-        if not any(date_args.values()) and args.get('include_expired', '0') != '1':
+        current_only = kind != '결과' and not any(date_args.values()) and args.get('include_expired', '0') != '1'
+        if args.get('unknown_deadline') == '1':
+            query = query.filter(Tender.deadline_date.is_(None))
+            date_args['deadline_date_from'] = date_args['deadline_date_to'] = ''
+        elif current_only:
             query = query.filter(Tender.deadline_date >= datetime.now())
         query = _apply_date_range(query, Tender.announced_date,
                                   date_args['announced_date_from'], date_args['announced_date_to'])
@@ -562,6 +605,8 @@ def api_tenders():
             query = query.filter(Tender.estimated_price <= max_price)
         query = _apply_agency_and_region(
             query, _csv_arg('regions'), _csv_arg('demand_agency_include'), _csv_arg('demand_agency_exclude'))
+        if kind:
+            query = filter_by_kind(query, kind)
 
         # ── 정렬 · 중복 제거 · 페이징 ────────────────────────────────────────
         # 점수/정렬은 항상 필터관리에 저장된 관심 키워드 기준 — 검색창 키워드와 무관.
@@ -571,12 +616,19 @@ def api_tenders():
         interest_keywords = prefs['interest_keywords']
         scorer = Scorer(uid)
         found = query.all()
+        if not kind and not show_results:
+            # 예전 게시판은 발표도 일반으로 저장했으므로 DB를 덮어쓰지 않고 표시만 구분한다.
+            found = [t for t in found if classify_notice(t.title, t.status) != '결과']
+        only_active = current_only and not args.get('status') and args.get('unknown_deadline') != '1'
+        if only_active:
+            found = current_notices(found)
         scores = scorer.score(found)
 
-        tenders = _dedupe_same_project(scorer.sort(found, scores))
+        tenders = unique_cross_posts(scorer.sort(found, scores))
 
         total = len(tenders)
         page_items = tenders[(page - 1) * per_page:page * per_page]
+        inactive = {} if only_active else inactive_notices(page_items)
 
         memo_counts = {}
         if page_items:
@@ -589,6 +641,7 @@ def api_tenders():
         for t in page_items:
             d = _scored_dict(t, prefs, scores[t.id])     # 관심 키워드가 없으면 Scorer 가 0점을 낸다
             d['memo_count'] = memo_counts.get(t.id, 0)
+            d['inactive_reason'] = inactive.get(t.tender_number)
             result.append(d)
 
         import reasons
@@ -787,10 +840,23 @@ _REGION_ALIASES: dict = {
 @admin_required
 def api_search():
     """즉시 검색 시작 (크롤링)"""
+    return _start_crawl()
+
+
+def _start_crawl():
+    """전체 수집과 선별 재검사를 공유한다. 잘못된 선택을 전체 실행으로 바꾸지 않는다."""
     scheduler = getattr(current_app, 'crawler_scheduler', None)
     if not scheduler:
         return jsonify({'error': '스케줄러가 초기화되지 않았습니다.'}), 500
-
+    # request.data는 폼을 처리한 뒤 빈 값이 될 수 있다. 실제 빈 본문과 JSON {}만 전체 수집이다.
+    has_body = bool(request.content_length or request.get_data())
+    payload = request.get_json(silent=True) if has_body else {}
+    if request.args or not isinstance(payload, dict) or payload.keys() - {'sites'}:
+        return jsonify(error='수집처 목록을 확인하세요.'), 400
+    sites = payload.get('sites')
+    if 'sites' in payload and (not isinstance(sites, list) or not sites or
+                             any(not isinstance(s, str) or s not in scheduler.crawlers for s in sites)):
+        return jsonify(error='유효한 수집처를 선택하세요.'), 400
     try:
         if scheduler.is_crawling:
             return jsonify({
@@ -800,8 +866,7 @@ def api_search():
 
         # 백그라운드에서 크롤링 실행
         def run_crawl():
-            result = scheduler.run_manual_crawl()
-            print(f"[수동 크롤링] 결과: {result}")
+            scheduler.run_manual_crawl(sites)
 
         thread = threading.Thread(target=run_crawl)
         thread.daemon = True
@@ -829,19 +894,7 @@ def _localhost_only():
 def api_internal_crawl_start():
     """로컬 전용 — 인증 없이 크롤링 시작 (CLI/스크립트용)"""
     _localhost_only()
-    scheduler = getattr(current_app, 'crawler_scheduler', None)
-    if not scheduler:
-        return jsonify({'error': '스케줄러가 초기화되지 않았습니다.'}), 500
-    if scheduler.is_crawling:
-        return jsonify({'message': '이미 크롤링이 진행 중입니다.', 'status': 'already_running'}), 409
-
-    def run_crawl():
-        result = scheduler.run_manual_crawl()
-        print(f"[수동 크롤링] 결과: {result}")
-
-    t = threading.Thread(target=run_crawl, daemon=True)
-    t.start()
-    return jsonify({'message': '크롤링이 시작되었습니다.', 'status': 'started'}), 200
+    return _start_crawl()
 
 
 @bp.route('/api/internal/crawl/stop', methods=['POST'])
@@ -882,6 +935,19 @@ def api_crawl_stop():
         return jsonify({'message': '크롤링 중지 요청이 전송되었습니다.', 'status': 'stopping'}), 200
     else:
         return jsonify({'message': '진행 중인 크롤링이 없습니다.', 'status': 'not_running'}), 200
+
+
+@bp.route('/api/notice-audit')
+@admin_required
+def api_notice_audit():
+    """현황 조회로 외부 요청을 발생시키지 않는다."""
+    from notice_audit import summary
+    from notice_health import collection_health
+    from scheduler import collection_sites, settings_manager
+    conn = db.session.connection().connection.driver_connection
+    data = summary(conn)
+    data['collection'] = collection_health(conn, collection_sites(settings_manager.get('crawl', {})))
+    return jsonify(data)
 
 
 @bp.route('/api/crawl/status')

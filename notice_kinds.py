@@ -1,0 +1,65 @@
+"""공고 목적을 제목과 공고 상태로 추정한다. 분야 분류·점수·저장 상태와 독립이다."""
+import re
+import unicodedata
+
+
+NOTICE_KINDS = ('입찰·용역', '위탁', '지원사업', '모집·공모', '채용', '행정처분·통지', '결과', '기타')
+
+_ADMIN = re.compile(
+    r'공시송달|송달불능|반송분|체납처분|행정처분|행정대집행|과태료|행정예고|입법예고|'
+    r'직권조치|거주불명|전입신고|무단전출|주민등록(?:사실|신고|직권|장기|최고)|청문실시|'
+    r'행정상관리주소|압류통지|처분사전통지|불법주정차|공람공고|열람공고|보상계획공고')
+_RESULT = re.compile(
+    r'(?:선정|선발|심사|지정|개찰|낙찰|평가|심의|전형|추첨|공모|모집|시험|입찰)결과(?!보고서|분석|활용|반영|에따른|에대한|발표회)|'
+    r'합격자|당선작발표|당첨자발표|낙찰자결정|우선협상대상자(?:선정(?!을위)|발표|공고)|결과발표(?!회|대회)')
+_REOPEN = re.compile(r'추가모집|재모집|추가공모|재공모|추가채용')
+_RESULT_SERVICE = re.compile(r'합격자.{0,40}(?:임차|관리|제작|발송|배송|운영)용역')
+_RECRUIT = re.compile(
+    r'채용|공개경쟁임용|임용시험|경력경쟁임용|기간제근로자|임기제공무원|공무직근로자|'
+    r'(?:직원|강사|근로자|교사|교원|공무원|청년인턴|연구원|조사원|상담원|행정인턴|인력)(?:공개)?(?:모집|선발)')
+_CONTRACT = re.compile(
+    r'입찰|용역|구매|물품납품|공사계약|견적서?제출|제안서(?:접수|제출)|사업수행능력평가서제출|'
+    r'제안요청|사전규격|사업자선정|운영대행')
+_TRUST = re.compile(r'위탁|수탁(?:기관|자|단체|법인|업체|사업자)')
+_SUPPORT = re.compile(r'지원사업|지원금|보조금|바우처|융자지원|지원대상|지원계획|창업지원|사업화지원|장려금|참여기업모집|수혜기업모집')
+_GENERAL = re.compile(r'모집|공모|공모전|신청접수|참가신청|참여신청|대상자신청|기관선정|신청안내')
+_PANEL = re.compile(r'(?:평가|선정|심사|심의)위원.{0,12}(?:공모|모집|후보자등록)')
+_AGENCY = re.compile(r'채용(?:대행|지원사업|장려금|박람회|시스템|플랫폼)|(?:채용|모집).{0,30}(?:대행|용역|입찰)')
+
+
+def classify_notice(title, status=''):
+    """변경·취소는 원래 목적을 유지한다. 결과 발표와 새 신청을 구분한다."""
+    if status == '결과공고':
+        return '결과'
+    text = ''.join(unicodedata.normalize('NFKC', title or '').split())
+    # 조달 등록·사전규격에는 합격자 관리 시스템이나 결과 발표회 운영 발주도 있다.
+    if status in ('등록공고', '사전규격'):
+        return '위탁' if _TRUST.search(text) else '입찰·용역'
+    if _ADMIN.search(text):
+        return '행정처분·통지'
+    if _RESULT.search(text) and not (_REOPEN.search(text) or _RESULT_SERVICE.search(text)):
+        return '결과'
+    if _PANEL.search(text):
+        return '모집·공모'
+    if _RECRUIT.search(text) and not _AGENCY.search(text):
+        return '채용'
+    if _TRUST.search(text):
+        return '위탁'
+    if _CONTRACT.search(text):
+        return '입찰·용역'
+    if status in ('기술지원', '창업지원') or _SUPPORT.search(text):
+        return '지원사업'
+    if _GENERAL.search(text):
+        return '모집·공모'
+    return '기타'
+
+
+def filter_by_kind(query, kind):
+    """크기가 큰 부가 정보는 선택된 행만 가져온다. 화면과 같은 함수를 SQLite에서 사용한다."""
+    from database import Tender, db
+
+    if kind not in NOTICE_KINDS:
+        raise ValueError('공고 유형을 확인하세요.')
+    connection = db.session.connection().connection.driver_connection
+    connection.create_function('notice_kind', 2, classify_notice, deterministic=True)
+    return query.filter(db.func.notice_kind(Tender.title, Tender.status) == kind)

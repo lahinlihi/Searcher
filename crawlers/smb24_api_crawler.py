@@ -88,6 +88,7 @@ class SMB24ApiCrawler(BaseCrawler):
 
             # 공고 데이터 추출
             data_list = result.get('data', [])
+            self.pages_read = 1
             print(f"  전체 {len(data_list)}건")
 
             total = len(data_list)
@@ -166,6 +167,8 @@ class SMB24ApiCrawler(BaseCrawler):
 
         # 공고 URL (API가 간혹 https://domain.comhttps://domain.com/... 형태 반환)
         url = item.get('pblancDtlUrl', '').strip()
+        if url.startswith('/usr/bg/ba/ma/bsnsPbancDtl?pbancId='):
+            url = 'https://www.smart-factory.kr' + url
         if url:
             second_http = url.find('http', 1)
             if second_http > 0:

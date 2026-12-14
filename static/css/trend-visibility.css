@@ -1,0 +1,42 @@
+#td-visibility { font-size: 13px; margin-bottom: 10px; }
+#td-visibility [hidden] { display: none; }
+#td-visibility .tdv-bar, #td-visibility .tdv-actions, #tdv-picks {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px;
+}
+#td-visibility button { min-height: 38px; border-radius: var(--hs-r-s); font-weight: 600; }
+#td-visibility button:disabled { opacity: .6; cursor: wait; }
+#tdv-toggle { color: var(--td-blue); }
+#tdv-toggle::after { content: ' ▾'; }
+#tdv-toggle[aria-expanded=true]::after { content: ' ▴'; }
+#tdv-summary { color: var(--hs-muted); }
+#tdv-preview { color: var(--td-accent); text-decoration: underline; text-underline-offset: 3px; }
+#tdv-form { padding: 14px; background: var(--hs-surface); border-radius: var(--hs-r-m); }
+#tdv-settings { border: 0; padding: 0; margin: 0; min-width: 0; }
+#tdv-settings legend, #tdv-settings > label { padding: 0; font-size: 14px; font-weight: 600; }
+#tdv-settings p { margin: 3px 0 8px; }
+#tdv-fields {
+    display: grid; gap: 2px 14px; margin-bottom: 14px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 176px), 1fr));
+}
+#tdv-fields label { display: flex; align-items: center; gap: 8px; min-height: 34px; }
+#tdv-fields input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--td-accent); }
+#tdv-words {
+    display: block; box-sizing: border-box; width: 100%; resize: vertical; margin-bottom: 10px; padding: 9px;
+    border: 1px solid var(--hs-line); border-radius: var(--hs-r-s); background: var(--hs-bg); font-size: 16px;
+}
+#tdv-picks { margin-bottom: 12px; gap: 6px; }
+#tdv-picks button, #td-visibility .tdv-actions button { max-width: 100%; padding: 5px 12px; background: var(--hs-bg); }
+#tdv-picks button[aria-pressed=true] { color: var(--hs-bg); background: var(--td-blue); }
+#tdv-picks button[aria-pressed=true]::before { content: '✓ '; }
+#tdv-settings #tdv-error { color: var(--hs-bad); }
+#tdv-error:empty { display: none; }
+#tdv-clear { margin-right: auto; }
+#td-visibility .tdv-actions #tdv-save { background: var(--hs-ink); color: var(--hs-bg); }
+@media (max-width: 540px) {
+    #tdv-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 10px; }
+    #tdv-fields label { overflow-wrap: anywhere; word-break: keep-all; min-height: 42px; }
+    #tdv-picks button { overflow-wrap: anywhere; }
+}
+@media (pointer: coarse) {
+    #td-visibility button, #tdv-fields label { min-height: 44px; }
+}

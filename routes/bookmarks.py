@@ -3,6 +3,7 @@ from database import db, Tender, Bookmark, TenderMemo, AgencyWeight, UserPrefere
 from decorators import login_required
 from scoring import load_user_prefs
 from relevance import Scorer
+from deduplication import inactive_notices
 from sqlalchemy.orm import joinedload
 from datetime import datetime
 
@@ -35,7 +36,9 @@ def api_bookmarks():
             ).filter(TenderMemo.tender_id.in_(_bm_ids)).group_by(TenderMemo.tender_id).all()
             _bm_memo_counts = {r[0]: r[1] for r in _bm_rows}
 
-        _scores = Scorer(uid).score([b.tender for b in bookmarks if b.tender])
+        saved = [b.tender for b in bookmarks if b.tender]
+        _scores = Scorer(uid).score(saved)
+        inactive = inactive_notices(saved)
         result = []
         for b in bookmarks:
             tender = b.tender
@@ -44,6 +47,7 @@ def api_bookmarks():
             r = _scores[tender.id]
             label_bonus = Bookmark.LABEL_BONUS.get(b.label or '', 0)
             d = tender.to_dict(interest_keywords=include_keywords)
+            d['inactive_reason'] = inactive.get(tender.tender_number)
             d['relevance_score'] = min(100.0, round(r['total'] + label_bonus, 1))   # 라벨 보너스는 100 에서 자른다
             d['label_bonus'] = label_bonus
             d['business_type'] = r['business_type']
