@@ -33,6 +33,7 @@ body {
 button, input, select, textarea { font-family: inherit; }
 
 /* ── 상단 막대 ─────────────────────────────────────────────────────────── */
+#search-results { scroll-margin-top: 80px; }
 .hs-topbar {
     position: sticky; top: 0; z-index: 50;
     background: var(--hs-bg);
@@ -50,7 +51,7 @@ button, input, select, textarea { font-family: inherit; }
 .hs-logo b { color: var(--hs-brand); font-weight: 700; }
 .hs-logo img { height: 30px; width: auto; }
 .hs-search {
-    flex: 1 1 320px; max-width: 480px; position: relative;
+    flex: 1 1 320px; min-width: 0; max-width: 480px; position: relative;
 }
 .hs-search input {
     width: 100%; box-sizing: border-box;
@@ -112,7 +113,8 @@ button, input, select, textarea { font-family: inherit; }
 
 /* 좁은 화면: 첫 줄 = 로고 · 검색창 · 더보기 단추 / 둘째 줄 = 주 메뉴(항상 보인다, 넘치면 옆으로 민다).
    관리·내 정보만 더보기 단추 안으로 들어간다. */
-@media (max-width: 1023px) {
+@media (max-width: 1199px) {
+    #search-results { scroll-margin-top: 112px; }
     .hs-topbar-inner { height: auto; flex-wrap: wrap; padding: 8px 16px 0; gap: 0 10px; }
     .hs-topbar-inner > .hs-search { flex: 1 1 0; min-width: 0; max-width: none; }
     .hs-user, .hs-nav .hs-nav-more { display: none; }

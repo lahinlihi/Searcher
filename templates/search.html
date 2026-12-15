@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}검색 - HIGH-SEARCH{% endblock %}
+{% block title %}상세검색 - HIGH-SEARCH{% endblock %}
 
 {% block content %}
 <!-- 필터 드로어 오버레이 (모바일) -->
@@ -196,7 +196,7 @@
     </div>
 
     <!-- 검색 결과 -->
-    <div class="card">
+    <div class="card" id="search-results">
         <div class="card-header">
             <div class="flex justify-between items-center gap-2">
                 <div class="min-w-0">
@@ -247,14 +247,10 @@
             </div>
         </div>
 
-        <div class="card-body p-0">
-            <div id="results-wrapper" class="scrollable-results">
-                <div id="results-container" class="p-4 sm:p-6">
-                    <p class="text-gray-500 text-sm">검색 버튼을 눌러주세요.</p>
-                </div>
-                <div id="pagination" class="hidden sticky bottom-0 bg-white border-t p-4 flex justify-center gap-2"></div>
-            </div>
+        <div id="results-container" class="p-4 sm:p-6">
+            <p class="text-gray-500 text-sm">검색 버튼을 눌러주세요.</p>
         </div>
+        <nav id="pagination" aria-label="검색 결과 페이지" class="hidden border-t py-4 flex justify-center gap-1 sm:gap-2"></nav>
     </div>
 </div>
 
@@ -281,7 +277,7 @@
 
 {% block extra_js %}
 <script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
-<script src="{{ url_for('static', filename='js/search.js', v='20261214-1') }}"></script>
+<script src="{{ url_for('static', filename='js/search.js', v='20261215-1') }}"></script>
 <script>
 // 상세 검색 옵션 토글 (PC 전용)
 let _advancedOpen = false;

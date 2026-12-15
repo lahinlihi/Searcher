@@ -27,7 +27,8 @@ def api_trends():
     args = request.args
     days, common = args.get('days', '7'), args.get('common', '1')
     hidden = args.get('show_hidden', '0')
-    if days not in ('7', '30') or common not in ('0', '1') or hidden not in ('0', '1'):
+    topics = args.get('topics', '1')
+    if days not in ('7', '30') or any(v not in ('0', '1') for v in (common, hidden, topics)):
         return jsonify(error='조회 조건을 확인하세요.'), 400
     if 'days' in args and ('start' in args or 'end' in args):
         return jsonify(error='기간 단축 버튼과 직접 지정 중 하나를 선택하세요.'), 400
@@ -36,6 +37,7 @@ def api_trends():
             g.user.id, days=int(days), common_only=common == '1',
             start=args.get('start'), end=args.get('end'), scope=args.get('scope', 'all'),
             field=args.get('field', ''), mode=args.get('mode', 'rising'), show_hidden=hidden == '1',
+            include_topics=topics == '1',
         ))
     except TrendInputError as exc:
         return jsonify(error=str(exc)), 400

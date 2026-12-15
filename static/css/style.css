@@ -355,13 +355,6 @@
     }
 }
 
-/* 스크롤 가능한 결과 컨테이너 */
-.scrollable-results {
-    max-height: 800px;
-    overflow-y: auto;
-    overflow-x: auto;
-}
-
 /* 검색 결과 테이블 전용 스타일 */
 .table-compact {
     table-layout: fixed;
@@ -548,31 +541,6 @@ mark.keyword-highlight {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-}
-
-/* 스크롤바 스타일링 (Webkit 브라우저) */
-.scrollable-results::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
-}
-
-.scrollable-results::-webkit-scrollbar-track {
-    background-color: #F3F4F6;
-    border-radius: 5px;
-}
-
-.scrollable-results::-webkit-scrollbar-thumb {
-    background-color: #9CA3AF;
-    border-radius: 5px;
-    border: 2px solid #F3F4F6;
-}
-
-.scrollable-results::-webkit-scrollbar-thumb:hover {
-    background-color: #6B7280;
-}
-
-.scrollable-results::-webkit-scrollbar-corner {
-    background-color: #F3F4F6;
 }
 
 /* 대시보드 리스트용 스크롤 */
@@ -889,9 +857,6 @@ mark.keyword-highlight {
     }
     .card-body {
         padding: 1rem;
-    }
-    .scrollable-results {
-        max-height: 60vh;
     }
     .scrollable-list {
         max-height: 300px;

@@ -8,7 +8,7 @@ const LABEL_OPTIONS = [
     { value: 'reference',   text: '참고용',    bonus: 0 },
 ];
 
-const EMPTY_BOOKMARKS = '<li class="hs-empty">담은 공고가 없습니다.<br>대시보드나 검색 결과에서 별표를 누르면 여기에 모입니다.</li>';
+const EMPTY_BOOKMARKS = '<li class="hs-empty">담은 공고가 없습니다.<br>추천공고나 검색 결과에서 별표를 누르면 여기에 모입니다.</li>';
 
 document.addEventListener('DOMContentLoaded', () => { loadBookmarks(); loadDismissed(); });
 window.addEventListener('pageshow', e => { if (e.persisted) { loadBookmarks(); loadDismissed(); } });
@@ -117,7 +117,7 @@ function renderDismissedRow(t) {
     return renderTenderRow(t, {
         metaHtml: (at ? `<span>숨긴 날 ${safeHtml(at.substring(5))}</span>` : '')
             + ((t.reason_labels || []).length ? `<span class="hs-chip" title="제외할 때 남긴 이유">${t.reason_labels.map(safeHtml).join(', ')}</span>` : ''),
-        actionsHtml: `<button type="button" class="hs-btn" style="min-height: 36px; padding: 0 12px" title="다시 대시보드에 표시"
+        actionsHtml: `<button type="button" class="hs-btn" style="min-height: 36px; padding: 0 12px" title="다시 추천공고에 표시"
                         onclick="undismissTender(${t.id})">복원</button>`,
     });
 }

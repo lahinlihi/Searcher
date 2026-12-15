@@ -1,13 +1,13 @@
 {% extends "base.html" %}
-{% block title %}사업 동향 - HIGH-SEARCH{% endblock %}
+{% block title %}사업동향 - HIGH-SEARCH{% endblock %}
 {% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/trends.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/trends.css', v='20261215-1') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/trend-visibility.css') }}">
 {% endblock %}
 {% block content %}
 <section id="trends" class="td" aria-labelledby="td-title">
     <header class="td-top">
-        <h1 id="td-title">사업 동향</h1>
+        <h1 id="td-title">사업동향</h1>
         <div class="td-options">
             <div class="td-period" role="group" aria-label="공고일 기준 비교 기간">
                 <button type="button" data-days="7">7일</button>
@@ -30,7 +30,7 @@
         <p id="td-range-error" role="alert"></p>
     </form>
     <div id="td-visibility"></div>
-    <nav class="hs-tabs" aria-label="사업 동향 보기">
+    <nav class="hs-tabs" aria-label="사업동향 보기">
         <a class="hs-tab" href="?view=overview" data-view="overview">전체 흐름</a>
         <a class="hs-tab" href="?view=topics" data-view="topics">공고명 트렌드</a>
         <a class="hs-tab" href="?view=interest" data-view="interest">내 관심 비교</a>
@@ -47,10 +47,10 @@
     </div>
     <div id="td-status" role="status" aria-live="polite">공고를 집계하고 있습니다.</div>
     <div id="td-content"></div>
-    <noscript>사업 동향을 보려면 자바스크립트를 켜 주세요.</noscript>
+    <noscript>사업동향을 보려면 자바스크립트를 켜 주세요.</noscript>
 </section>
 {% endblock %}
 {% block extra_js %}
 <script src="{{ url_for('static', filename='js/trend-visibility.js') }}"></script>
-<script src="{{ url_for('static', filename='js/trends.js') }}"></script>
+<script src="{{ url_for('static', filename='js/trends.js', v='20261215-1') }}"></script>
 {% endblock %}

@@ -1,7 +1,7 @@
 """모든 화면이 새 공통 틀(상단 막대·디자인 규칙)로 오류 없이 열리는지, 메뉴가 권한대로 보이는지."""
 import pytest
 
-PAGES = ['/', '/search', '/trends', '/bookmarks', '/cases', '/review-tenders', '/filters', '/me',
+PAGES = ['/', '/recommendations', '/search', '/trends', '/bookmarks', '/cases', '/review-tenders', '/filters', '/me',
          '/newsletter/review', '/newsletter/send', '/newsletter/brief', '/newsletter/settings',
          '/admin/users', '/settings', '/logs']
 
@@ -161,7 +161,7 @@ OPS = ['/admin/users', '/settings', '/logs', '/quality', '/conflicts']
 
 def test_nav_has_one_entry_per_hub(full_app, client, login, make_user):
     """관리 메뉴에서 고르는 것은 '편집실' 하나, '운영' 하나다. 그 안의 방은 메뉴에 늘어놓지 않는다."""
-    base = {'/', '/search', '/bookmarks', '/cases', '/review-tenders'}
+    base = {'/', '/recommendations', '/search', '/bookmarks', '/cases', '/review-tenders'}
     inner = {'/newsletter/brief', '/newsletter/settings', '/newsletter/send', '/settings', '/logs'}
 
     _, html = _get(client, login, make_user(role='user'), '/')
@@ -312,3 +312,24 @@ def test_source_card_warns_on_two_recorded_hours(full_app, make_user, make_tende
                 source_site=common['agency'],**common)
     status, html=_get(client,login,make_user(),f'/tender/{gov.id}')
     assert status == 200 and '출처별 마감 시각이 다릅니다' in html
+
+
+def test_trends_home_and_recommendations_nav(full_app, client, login, make_user):
+    from bs4 import BeautifulSoup
+
+    user = make_user()
+    labels = [('사업동향', '/'), ('추천공고', '/recommendations'), ('상세검색', '/search')]
+    for path, active, content in [
+        ('/', '/', '#trends'), ('/trends?view=topics&days=30', '/', '#trends'),
+        ('/recommendations', '/recommendations', '.hs-dash'), ('/search', '/search', '#search-results'),
+    ]:
+        code, html = _get(client, login, user, path)
+        doc = BeautifulSoup(html, 'html.parser')
+        assert code == 200 and doc.select_one(content)
+        nav = doc.select_one('.hs-nav')
+        assert [(a.get_text(strip=True), a['href']) for a in nav.select('a')[:3]] == labels
+        assert [a['href'] for a in nav.select('.active[aria-current="page"]')] == [active]
+        assert doc.select_one('.hs-logo')['href'] == '/'
+    assert not doc.select('.scrollable-results, #pagination.sticky')
+    assert doc.select_one('#search-results #results-container')
+    assert "window.location.href = '/recommendations'" in _get(client, login, user, '/filters')[1]

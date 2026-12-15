@@ -19,7 +19,7 @@
     </div>
 
     <div id="panel-dismissed" class="hidden">
-        <p style="font-size: 13px; color: var(--hs-muted); margin: 0 0 4px">관심없음으로 숨긴 공고입니다. 복원하면 다시 대시보드에 나옵니다.</p>
+        <p style="font-size: 13px; color: var(--hs-muted); margin: 0 0 4px">관심없음으로 숨긴 공고입니다. 복원하면 다시 추천공고에 나옵니다.</p>
         <ul id="dismissed-list" class="hs-list"><li class="hs-empty">불러오는 중…</li></ul>
     </div>
 </div>
@@ -27,5 +27,5 @@
 
 {% block extra_js %}
 <script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
-<script src="{{ url_for('static', filename='js/bookmarks.js') }}"></script>
+<script src="{{ url_for('static', filename='js/bookmarks.js', v='20261215-1') }}"></script>
 {% endblock %}

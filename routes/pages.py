@@ -12,10 +12,17 @@ def test():
     return 'Server is working!'
 
 
+@bp.route('/trends')
 @bp.route('/')
 @login_required
 def index():
-    """메인 대시보드"""
+    """사업동향이 첫 화면이다. 저장된 /trends 주소와 조회 조건도 유지한다."""
+    return render_template('trends.html')
+
+
+@bp.route('/recommendations')
+@login_required
+def recommendations():
     return render_template('dashboard.html')
 
 
@@ -31,12 +38,6 @@ def cases_page():
 def search_page():
     """검색 페이지"""
     return render_template('search.html')
-
-
-@bp.route('/trends')
-@login_required
-def trends_preview():
-    return render_template('trends.html')
 
 
 @bp.route('/filters')

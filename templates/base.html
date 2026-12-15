@@ -17,8 +17,8 @@
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap" rel="stylesheet">
 
     <!-- Custom CSS — hs-theme.css 가 뒤에 와서 공통 클래스를 새 디자인으로 덮는다 -->
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/hs-theme.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='20261215-1') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/hs-theme.css', v='20261215-1') }}">
 
     {% block extra_css %}{% endblock %}
 </head>
@@ -34,7 +34,7 @@
     {% set in_ops = p in ops_rooms | map(attribute=0) | list %}
     <header class="hs-topbar">
         <div class="hs-topbar-inner">
-            <a href="/" class="hs-logo"><img src="{{ url_for('static', filename='img/logo.jfif') }}" alt="HIGH-SEARCH 대시보드"></a>
+            <a href="/" class="hs-logo"><img src="{{ url_for('static', filename='img/logo.jfif') }}" alt="HIGH-SEARCH 사업동향"></a>
 
             <form id="nav-search-form" class="hs-search" role="search" onsubmit="navSearch(event)">
                 <label for="nav-search-input" class="hs-sr">공고명 검색</label>
@@ -45,11 +45,11 @@
             </form>
 
             <nav class="hs-nav" aria-label="주 메뉴">
-                <a href="/" class="hs-nav-link {% if p == '/' %}active{% endif %}">대시보드</a>
-                <a href="/search" class="hs-nav-link {% if p == '/search' %}active{% endif %}">상세검색</a>
-                <a href="/bookmarks" class="hs-nav-link {% if p == '/bookmarks' %}active{% endif %}">관심공고</a>
-                <a href="/cases" class="hs-nav-link {% if p == '/cases' %}active{% endif %}">놓친 공고</a>
-                <a href="/review-tenders" class="hs-nav-link {% if p == '/review-tenders' %}active{% endif %}">검토공고<span id="memo-badge" class="hidden hs-count"></span></a>
+                {% set current = '/' if p == '/trends' else p %}
+                {% for href, label in [('/', '사업동향'), ('/recommendations', '추천공고'), ('/search', '상세검색'),
+                                      ('/bookmarks', '관심공고'), ('/cases', '놓친 공고'), ('/review-tenders', '검토공고')] %}
+                <a href="{{ href }}" class="hs-nav-link{% if current == href %} active{% endif %}"{% if current == href %} aria-current="page"{% endif %}>{{ label }}{% if href == '/review-tenders' %}<span id="memo-badge" class="hidden hs-count"></span>{% endif %}</a>
+                {% endfor %}
                 {% if g.user %}
                 <details class="hs-nav-more">
                     <summary>관리

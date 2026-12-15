@@ -274,3 +274,79 @@ def test_linked_seoul_revision_uses_number_not_title(app, make_tender):
     assert d['daily'][2]['count'] == 1
     direct = build_trends(1, today=TODAY, common_only=False, scope='direct')
     assert direct['total'] == 1 and direct['basis']['official'] == 0
+
+
+def test_overview_skips_keyword_ranking_and_respects_new_records(tenders_app, make_tender, login,
+                                                                   make_user, client, monkeypatch):
+    import trends
+    login(make_user())
+    calls = []
+    original = trends.rank_topics
+
+    def counted(*args):
+        calls.append(args[-1])
+        return original(*args)
+
+    monkeypatch.setattr(trends, 'rank_topics', counted)
+    make_tender(announced_date=datetime.now() - timedelta(days=1), title='돌봄 서비스')
+    url = '/api/trends?common=0&mode=popular'
+    brief = client.get(url + '&topics=0').get_json()
+    assert not calls and brief['topics'] is None
+    full = client.get(url).get_json()
+    assert calls == ['popular'] and full['topics']
+    assert {**full, 'topics': None} == brief
+    make_tender(announced_date=datetime.now() - timedelta(days=1), title='통합 교육')
+    second = client.get(url + '&topics=0').get_json()
+    assert second['total'] == brief['total'] + 1
+    assert client.get(url + '&topics=bad').status_code == 400
+
+
+def test_topics_requested_once_and_failure_does_not_block_other_tabs():
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js 미설치')
+    script = r"""
+    const assert = require('node:assert/strict');
+    const requests = [], fields = {};
+    const element = () => ({
+        addEventListener(type, fn) { this[type] = fn; },
+        querySelector(sel) { return fields[sel] ??= element(); },
+        querySelectorAll() { return []; },
+        replaceChildren() {}
+    });
+    const root = element();
+    global.document = {getElementById: () => root};
+    global.location = {search: ''};
+    global.window = element();
+    global.history = {replaceState() {}};
+    global.matchMedia = element;
+    global.fetch = (url, {signal}) => new Promise((resolve, reject) => requests.push({url, signal, reject}));
+    require('./static/js/trends.js');
+    const click = view => {
+        const target = {dataset: {view}, closest: sel => sel === 'button, a' ? target : null};
+        root.click({preventDefault() {}, target});
+    };
+    assert.match(requests[0].url, /topics=0/);
+    click('interest');
+    assert.equal(requests.length, 1);
+    click('topics');
+    click('topics');
+    click('topics');
+    assert.equal(requests.length, 2);
+    assert.ok(requests[0].signal.aborted);
+    assert.doesNotMatch(requests[1].url, /topics=0/);
+    requests[1].reject(new Error('test failure'));
+    setImmediate(() => {
+        click('overview');
+        assert.equal(requests.length, 3);
+        assert.match(requests[2].url, /topics=0/);
+        window['trend-visibility-change']();
+        assert.ok(requests[2].signal.aborted);
+        assert.equal(requests.length, 4);
+    });
+    """
+    subprocess.run([node, '-e', script], cwd=Path(__file__).resolve().parents[1], check=True, timeout=10)

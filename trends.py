@@ -1,5 +1,5 @@
 """공고일 기준 동향. 차수·교차 게시를 먼저 정리하고 두 기간에 같은 개인 설정을 적용한다."""
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, namedtuple
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from functools import lru_cache
@@ -19,6 +19,16 @@ from trend_visibility import visibility_rule, visibility_settings
 _STAGES = ('사전규격', '재공고', '변경공고', '취소공고', '결과공고')
 _BASIS = ('official', 'agency', 'inferred', 'unknown')
 _DATE = re.compile(r'\d{4}-\d{2}-\d{2}')
+
+
+# 기간 비교와 중복 확인에서 같은 속성을 여러 차례 읽는다. 조회 열을 기준으로
+# 가벼운 행을 한 번 만들어 두고 원본·변경 공고에 같은 필드 순서를 사용한다.
+_WINDOW_COLUMNS = (
+    Tender.id, Tender.title, Tender.agency, Tender.demand_agency, Tender.announced_date,
+    Tender.source_site, Tender.tender_number, Tender.deadline_date, Tender.status, Tender.url,
+    Tender.extra_data,
+)
+_WindowRow = namedtuple('_WindowRow', [column.key for column in _WINDOW_COLUMNS])
 
 
 class TrendInputError(ValueError):
@@ -74,7 +84,8 @@ def _editions(q, originals, versions, previous_start, stop):
     missing = [root for root, series in versions.items() if root not in originals and
                any(r.announced_date and previous_start <= r.announced_date.date() < stop for r in series)]
     for i in range(0, len(missing), 1000):
-        for r in q.filter(Tender.tender_number.in_(missing[i:i + 1000])):
+        batch = q.filter(Tender.tender_number.in_(missing[i:i + 1000]))
+        for r in map(_WindowRow._make, batch):
             if procurement_version(r):
                 originals[r.tender_number] = r
     updates, related, official = {}, {}, {}
@@ -100,11 +111,7 @@ def _editions(q, originals, versions, previous_start, stop):
 
 def _read_window(previous_start, start, stop, scope):
     """기간 밖의 변경도 확인한다. 원본이 앞 기간보다 오래된 수정 건은 새 발주가 아니다."""
-    q = db.session.query(
-        Tender.id, Tender.title, Tender.agency, Tender.demand_agency, Tender.announced_date,
-        Tender.source_site, Tender.tender_number, Tender.deadline_date, Tender.status, Tender.url,
-        Tender.extra_data,
-    ).filter(Tender.is_duplicate.isnot(True))
+    q = db.session.query(*_WINDOW_COLUMNS).filter(Tender.is_duplicate.isnot(True))
     if scope == 'direct':
         q = q.filter(~Tender.source_site.startswith('나라장터'))
     elif scope == 'g2b':
@@ -122,7 +129,7 @@ def _read_window(previous_start, start, stop, scope):
                                         Tender.url.startswith('https://www.g2b.go.kr/link/')))
     events = [Counter(), Counter()]
     originals, versions = {}, defaultdict(list)
-    for row in q.filter(within).yield_per(1000):
+    for row in map(_WindowRow._make, q.filter(within).yield_per(1000)):
         day = row.announced_date.date() if row.announced_date else None
         if day and previous_start <= day < stop:
             stage = _stage(row)
@@ -262,7 +269,7 @@ def _public_window(previous_start, start, stop, scope, common_only):
 
 
 def build_trends(user_id, days=7, common_only=True, today=None, *, start=None, end=None,
-                 mode='legacy', field='', scope='all', show_hidden=False):
+                 mode='legacy', field='', scope='all', show_hidden=False, include_topics=True):
     if user_id is None:
         raise TrendInputError('로그인 계정이 필요합니다.')
     if scope not in ('all', 'direct', 'g2b') or mode not in ('popular', 'rising', 'new', 'legacy'):
@@ -319,7 +326,8 @@ def build_trends(user_id, days=7, common_only=True, today=None, *, start=None, e
         common_sources=len(common), all_sources=len(all_sources), visibility=visibility, basis=_basis(samples[0]),
         excluded=sum(sources[0][name] for name in all_sources - included),
         stages=[dict(name=name, count=stages[0][name], previous=stages[1][name]) for name in _STAGES],
-        fields=categories, topics=rank_topics(*selection, mode), mode=mode, field=field, scope=scope,
+        fields=categories, topics=rank_topics(*selection, mode) if include_topics else None,
+        mode=mode, field=field, scope=scope,
         topic_total=len(selection[0]), topic_previous=len(selection[1]), daily=series,
         sources=[dict(name=s, count=sources[0][s], previous=sources[1][s], included=s in included)
                  for s in sorted(all_sources, key=lambda s: (-sources[0][s], s))])

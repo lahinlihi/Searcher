@@ -20,7 +20,7 @@ def run_search(checks):
         const fields = {}, ready = [], requests = [];
         for (const [, tag, id] of html.matchAll(/(<[^>]*?\bid="([^"]+)"[^>]*>)/g)) {
             fields[id] = {value:'', checked:/\bchecked\b/.test(tag), disabled:false,
-                classList:{add(){}, remove(){}},
+                scrollIntoView(){ this.scrolls = (this.scrolls || 0) + 1; }, classList:{add(){}, remove(){}},
                 addEventListener(type, fn) { (this[type] ??= []).push(fn); }};
         }
         function set(id, value) {
@@ -114,4 +114,16 @@ def test_separate_unconfirmed_closed_and_cancelled_rows_and_link_other_sources()
         ['접수 중 1건', '3', '마감일 미확인 1건', '1', '마감된 일반공고 1건', '2', '결과 발표 1건', '6', '취소·변경 전 공고 2건', '4', '7']);
     assert.match(rows, /href="\/tender\/3"[^>]*>출처 2곳<\/a>/);
     assert.doesNotMatch(rows, /<img>|출처 1곳/);
+    """)
+
+
+def test_page_turn_scrolls_the_document_to_results():
+    run_search("""
+    const page = await openSearch();
+    await page.searchTenders(1);
+    assert.ok(!page.fields['search-results'].scrolls);
+    await page.searchTenders(2);
+    assert.equal(page.fields['search-results'].scrolls, 1);
+    await page.searchTenders(1);
+    assert.equal(page.fields['search-results'].scrolls, 2);
     """)

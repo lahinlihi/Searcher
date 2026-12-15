@@ -29,7 +29,7 @@
     range.hidden = days !== 'custom';
     scope.value = ['direct', 'g2b'].includes(query.get('scope')) ? query.get('scope') : 'all';
     common.checked = query.get('common') !== '0';
-    let report, controller;
+    let report, pending;
     const basisLabels = {official: '나라장터 공식', agency: '기관 분류', inferred: '제목 추정', unknown: '미분류'};
     const num = value => Number(value || 0).toLocaleString('ko-KR');
     const percent = value => value == null ? '—' : Number(value).toLocaleString('ko-KR', {maximumFractionDigits: 2}) + '%';
@@ -86,6 +86,7 @@
             const note = `${d.date} 공고 ${num(d.count)}건 / ${d.previous_date} 공고 ${num(d.previous)}건`;
             return `<div class="td-day" title="${safeHtml(note)}">
                 <i style="height:${100 * d.count / scale}%"></i><i style="height:${100 * d.previous / scale}%"></i>
+                ${groups.length <= 7 ? `<b style="bottom:${100 * Math.max(d.count, d.previous) / scale}%">${num(d.count)}</b>` : ''}
                 ${labels.has(i) ? `<small>${safeHtml(shortDate(d.date.slice(0, 10)))}</small>` : ''}</div>`;
         });
         return `<div class="td-chart-wrap">
@@ -93,6 +94,28 @@
             <span>이번 기간</span><span>직전 기간</span>
             최대 ${num(max)}건 ${step > 1 && rows.length % step ? '· 마지막 ' + rows.length % step + '일' : ''}</div>
             <div class="td-chart" aria-hidden="true">${columns.join('')}</div></div>`;
+    }
+
+    // 현재 기간 상위 4개를 실제 건수로 그린다. 나머지와 미분류는 분모에서 빼지 않는다.
+    function fieldMix(d) {
+        if (!d.total) return '';
+        const top = d.fields.filter(row => row.count > 0).slice(0, 4);
+        let sum = 0;
+        const stops = [];
+        const legend = top.map((row, i) => {
+            const start = sum;
+            sum += row.count;
+            stops.push(`var(--mix-${i}) ${100 * start / d.total}% ${100 * sum / d.total}%`);
+            return `<button type="button" data-field-index="${i}" style="--key:var(--mix-${i})" aria-controls="td-evidence">
+                <span>${safeHtml(row.name)}</span><b>${percent(row.share)}</b></button>`;
+        });
+        if (sum < d.total) {
+            stops.push(`var(--hs-surface2) ${100 * sum / d.total}% 100%`);
+            legend.push(`<div style="--key:var(--hs-surface2)"><span>그 외</span><b>${percent(100 * (d.total - sum) / d.total)}</b></div>`);
+        }
+        return `<section class="td-mix" aria-label="분야별 구성">
+            <div class="td-ring" aria-hidden="true" style="background:conic-gradient(${stops.join(',')})"><b>분야 비중</b></div>
+            <div class="td-mix-key">${legend.join('')}</div></section>`;
     }
 
     function summary(d) {
@@ -114,7 +137,7 @@
         return `<div><h2>이 기간에 나온 공고</h2>
             <div class="td-value">${num(d.total)}<span>건</span></div>
             <p>직전 ${num(d.previous)}건 대비 ${delta(d.total, d.previous)}</p>
-            <p>변경 반영 ${num(d.changed)}건 · 마감일 미확인 ${num(d.unknown_deadline)}건</p></div>${dailyChart(d.daily)}`;
+            <p>변경 반영 ${num(d.changed)}건 · 마감일 미확인 ${num(d.unknown_deadline)}건</p></div>${dailyChart(d.daily)}${fieldMix(d)}`;
     }
 
     function basisLine(counts) {
@@ -240,16 +263,20 @@
         choose(Math.max(0, selected));
     }
 
-    async function load() {
-        controller?.abort();
-        controller = new AbortController();
-        const {signal} = controller;
-        report = null;
+    async function load({force = false} = {}) {
         setControls();
+        const options = params();
+        if (view !== 'topics') options.set('topics', '0');
+        const url = '/api/trends?' + options;
+        if (!force && pending?.url === url) return;
+        pending?.controller.abort();
+        pending = {url, controller: new AbortController()};
+        const {signal} = pending.controller;
+        report = null;
         status.textContent = '공고를 집계하고 있습니다.';
         content.replaceChildren();
         try {
-            const response = await fetch(`/api/trends?${params()}`, {signal, cache: 'no-store'});
+            const response = await fetch(url, {signal, cache: 'no-store'});
             const data = await response.json();
             if (signal.aborted) return;
             if (!response.ok) {
@@ -274,6 +301,8 @@
             if (signal.aborted) return;
             report = null;
             status.innerHTML = '공고를 불러오지 못했습니다. <button type="button" class="hs-link" data-retry>다시 시도</button>';
+        } finally {
+            if (!signal.aborted) pending = null;
         }
     }
 
@@ -283,8 +312,13 @@
         if (button.dataset.view && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
             event.preventDefault();
             view = button.dataset.view;
-            setControls();
-            render();
+            // null은 미계산, 빈 배열은 조건에 해당하는 공고명이 없는 경우다.
+            if (!report || (view === 'topics' && report.topics === null)) {
+                load();
+            } else {
+                setControls();
+                render();
+            }
         } else if (button.dataset.days === 'custom') {
             range.hidden = !range.hidden;
             if (!range.hidden) {
@@ -298,10 +332,15 @@
             setControls();
         } else if (button.dataset.days) {
             range.hidden = true;
+            if (days === button.dataset.days && report) {
+                setControls();
+                return;
+            }
             period = null;
             days = button.dataset.days;
             load();
         } else if (button.dataset.mode) {
+            if (mode === button.dataset.mode && report?.topics) return;
             mode = button.dataset.mode;
             load();
         } else if (button.dataset.explore) {
@@ -316,6 +355,12 @@
             common.checked = false;
             load();
             root.scrollIntoView({block: 'start'});
+        } else if (button.hasAttribute('data-field-index')) {
+            const index = Number(button.dataset.fieldIndex);
+            choose(index);
+            const row = content.querySelector('[data-index="' + index + '"]');
+            row.focus({preventScroll: true});
+            row.scrollIntoView({block: 'start'});
         } else if (button.hasAttribute('data-index')) {
             if (!wide.matches && button.getAttribute('aria-pressed') === 'true') {
                 button.setAttribute('aria-pressed', 'false');
@@ -346,7 +391,8 @@
     function resetField() {
         selectedField = '';
         field.value = '';
-        load();
+        // 숨김 설정은 요청 주소가 같아도 달라졌을 수 있다.
+        load({force: true});
     }
     scope.addEventListener('change', resetField);
     window.addEventListener('trend-visibility-change', resetField);

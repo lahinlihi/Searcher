@@ -72,7 +72,7 @@ def diagnose(tender, user_id):
                     if _passes(tender, *[c for _, c, family in cs if family])), None)
     reasons = []
     if section is None:
-        reasons.append('대시보드 구역에 해당하지 않는 출처·상태')
+        reasons.append('추천공고에 해당하지 않는 출처·상태')
     else:
         result['section'] = section
         reasons += [label for label, c, family in conds[section] if not family and not _passes(tender, c)]

@@ -326,7 +326,6 @@ async function loadBookmarkedIds() {
 // 검색 실행
 async function searchTenders(page = 1) {
     _hideSearchHero();
-    currentPage = page;
 
     const includeKeywords = interestMode
         ? (interestMode.keywords || []).join(', ')
@@ -401,6 +400,8 @@ async function searchTenders(page = 1) {
             return;
         }
 
+        const pageChanged = currentPage !== page;
+        currentPage = page;
         // 결과 저장 후 정렬 적용하여 렌더링
         currentResults = data.tenders || [];
         renderResults(sortItems(currentResults));
@@ -439,9 +440,6 @@ async function searchTenders(page = 1) {
             demandAgencyExclude
         });
 
-        // 스크롤을 맨 위로 이동
-        document.getElementById('results-wrapper').scrollTop = 0;
-
         // 모바일 드로어 닫기
         if (isMobile()) closeFilterDrawer();
 
@@ -454,6 +452,9 @@ async function searchTenders(page = 1) {
                 mobileTools.classList.add('hidden');
             }
         }
+        // 다음 페이지가 그려진 뒤 문서 자체를 결과 제목으로 이동한다.
+        if (pageChanged) document.getElementById('search-results').scrollIntoView({block: 'start'});
+
         // 결과 내 검색 초기화
         withinResultsQuery = '';
         const withinInput = document.getElementById('within-results-input');
