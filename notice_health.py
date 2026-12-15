@@ -35,19 +35,19 @@ def _reason(message, count):
     return '수집 기록에서 상세 사유 확인 필요' if count else '읽은 공고 없음'
 
 
-def collection_health(conn, sites, now=None):
-    """오늘 포함 30일간 경로별 실제 결과만 집계한다. 모든 시각은 서버 현지 시각이다.
+def collection_health(conn, sites, now=None, *, days=WINDOW_DAYS):
+    """오늘 포함 지정 기간의 경로별 실제 결과만 집계한다. 모든 시각은 서버 현지 시각이다.
 
     수집 0건은 실패, 일부 수집이나 경고도 실패 횟수에 포함한다.
     마지막 정상 실행 후 72시간이 지나면 별도 표시하되 실패 횟수는 늘리지 않는다.
     사용자 중지·진행 중·선택하지 않은 기관은 결과가 없으므로 실패로 추정하지 않는다.
     """
     now = now or datetime.now()
-    start = now.date() - timedelta(days=WINDOW_DAYS - 1)
+    start = now.date() - timedelta(days=days - 1)
     by_key = {
         key: dict(key=key, name=config.get('name') or key, state='untried', last_at=None,
                   count=0, attempts=0, failures=0, streak=0, last_success=None,
-                  reason=f'최근 {WINDOW_DAYS}일간 수집 기록 없음')
+                  reason=f'최근 {days}일간 수집 기록 없음')
         for key, config in sites.items() if config.get('enabled', True)
     }
     results = conn.execute("""

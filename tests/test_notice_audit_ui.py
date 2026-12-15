@@ -75,6 +75,71 @@ def test_audit_summary_refresh_and_failure_isolation():
 
 
 @pytest.mark.skipif(not shutil.which('node'), reason='Node.js 미설치')
+def test_audit_queue_separates_first_checks_matches_and_new_arrivals():
+    script = """
+    const fs = require('fs');
+    const elements = {};
+    const document = {getElementById: id => elements[id] ??= {}, addEventListener() {}};
+    const data = {checked: 3412, matched: 3001, pending: 824};
+    const queue = {
+        started_at:'2026-12-14 13:35:00', initial:1200, remaining:800, incoming:24, held:9,
+        last_hour:{arrived:33, processed:22, matched:18, deadlines:6},
+        top:[{site:'<기관 A>',count:440},{site:'기관 B',count:24}]
+    };
+    let ok = true;
+    async function fetch(path) {
+        if (path !== '/api/notice-audit') throw Error(path);
+        return {ok, json:async () => data};
+    }
+    const run = new Function('document', 'fetch', fs.readFileSync('common.js','utf8') +
+        fs.readFileSync('logs.js','utf8') + ';return loadNoticeAudit;')(document, fetch);
+    (async () => {
+        const revised = {...queue, initial:1, remaining:0, incoming:1, held:0, completed:0,
+                         last_hour:{arrived:1, processed:0, matched:0, deadlines:0}};
+        for (const value of [{...queue, completed:400}, {...queue, initial:0, remaining:0, top:[]},
+                             {...queue, initial:9999, remaining:1}, {...queue, remaining:0, completed:1200},
+                             {...queue, held:1000}, undefined, revised, {...queue, incoming:0},
+                             {...queue, last_hour:{...queue.last_hour, arrived:22}}, null]) {
+            data.queue = value;
+            data.pending = value ? value.remaining + value.incoming : 824;
+            ok = value !== null;
+            await run();
+            console.log(JSON.stringify(elements));
+        }
+    })();
+    """
+    result = subprocess.run([shutil.which('node'), '-e', script], check=True, text=True, encoding='utf-8',
+                            cwd=Path(__file__).resolve().parents[1] / 'static/js', capture_output=True, timeout=15)
+    first, empty, almost, done, invalid, legacy, revised, clear, equal, failed = map(json.loads, result.stdout.splitlines())
+    summary = first['audit-summary']['textContent']
+    assert '대기 824건' in summary and '이 중 보류 9건' in summary
+    quick = first['audit-queue']['innerHTML']
+    for label in ('최근 1시간', '새 공고 33건', '첫 점검 22건', '원문 일치 18건', '마감 근거 6건',
+                  '1,200건 중 400건 점검', '33.3%', 'max="1200"', 'value="400"'):
+        assert label in quick
+    detail = first['audit-queue-details']['innerHTML']
+    assert '2026-12-14 13:35:00' in detail and '800건' in detail and '24건' in detail
+    assert '&lt;기관 A&gt;' in detail and '<기관 A>' not in detail and '440건' in detail
+    assert '3,412' in first['audit-totals']['textContent']
+    assert '처음 대기한 공고가 없습니다' in empty['audit-queue']['innerHTML']
+    assert '<progress' not in empty['audit-queue']['innerHTML'] and '기관 B' not in str(empty)
+    assert '100%' not in almost['audit-queue']['innerHTML']
+    assert '대기에서 빠짐' in almost['audit-queue']['innerHTML']
+    assert '100%' in done['audit-queue']['innerHTML'] and '대기 24건' in done['audit-summary']['textContent']
+    corrected = revised['audit-queue']['innerHTML']
+    assert '1건 중 0건 점검' in corrected and '제외 1건' in corrected and '100%' not in corrected
+    assert '수정·취소' in revised['audit-queue-details']['innerHTML']
+    warning = '첫 점검한 공고보다 새로 들어온 공고가 많습니다'
+    assert warning in quick and warning not in str(clear) and warning not in str(equal)
+    assert '3,412' in invalid['audit-summary']['textContent']
+    assert '3,412' in legacy['audit-summary']['textContent']
+    assert '불러오지 못했습니다' in failed['audit-summary']['textContent']
+    for state in (invalid, legacy, failed):
+        assert not state['audit-queue']['innerHTML'] and not state['audit-queue-details']['innerHTML']
+    assert 'NaN' not in result.stdout and 'Infinity' not in result.stdout
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node.js 미설치')
 def test_collection_filters_recovery_and_issue_groups():
     script = """
     const elements = {};

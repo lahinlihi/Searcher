@@ -128,6 +128,22 @@ def test_agency_prefix_is_not_a_document_match(db):
     assert result['file_error'] == '첨부와 공고명 대조 필요'
 
 
+def test_unresolved_attachment_must_not_silently_confirm_a_body_deadline(db):
+    row = one(db)
+    row.update(title='소액수의 견적제출 안내공고[시설 유지 관리 용역]', announced_date='2026-12-09')
+    page = dict(match=True, text='입찰기간 : 2026. 12. 09.(수) 09:00 ~ 12. 16.(수) 09:00')
+    assert audit.assess(row, page)['deadline'] == '2026-12-16 09:00:00'
+    result = audit.assess(row, page, '지소 공고 제2026-31호 소액수의 안내 전자입찰 마감일시 12.16.(수) 10:00')
+    assert 'deadline' not in result and result['file_error'] == '첨부와 공고명 대조 필요'
+
+
+def test_proposal_request_reannouncement_is_not_the_notice_itself(db):
+    files = [('https://www.gg.go.kr/a', '제안요청서(재공고).hwpx'),
+             ('https://www.gg.go.kr/b', '환경복원 용역사 모집 공고문(재공고).hwpx'),
+             ('https://www.gg.go.kr/c', '과업지시서(환경복원 용역).hwpx')]
+    assert audit._document_choices(one(db), files) == [files[1]]
+
+
 def test_kepco_registration_is_not_bid_submission(db):
     row = one(db)
     row['title'] = '(수정) [E012608684]2026년 대전세종충남본부 산업안전관리 업무 위탁용역'

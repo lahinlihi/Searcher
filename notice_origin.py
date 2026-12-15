@@ -47,7 +47,7 @@ def is_supported(url):
 
 
 def read_public(url, client, limit=2_500_000, *, with_location=False, json_referrer=None,
-                allow_redirects=True):
+                allow_redirects=True, prefix_reader=None):
     """공개 게시물/첨부파일 단건만 읽는다. 제한 응답은 재호출하지 않는다."""
     if not is_supported(url):
         raise OriginError('지원하지 않는 주소')
@@ -57,9 +57,16 @@ def read_public(url, client, limit=2_500_000, *, with_location=False, json_refer
             raise OriginError('지원하지 않는 원문 주소')
         extra['headers'] = {'Content-Type': 'application/json', 'Accept': 'application/json',
                             'Referer': json_referrer}
+    if urlsplit(url).hostname == 'eminwon.seocho.go.kr':
+        # 서초구에서 기본 keep-alive 헤더의 뒷부분만 수신해 400이 발생한 경우가 있다.
+        # 첫 요청부터 단건 연결을 사용한다. 오류 시 추가 요청을 보내지 않는다.
+        extra.setdefault('headers', {})['Connection'] = 'close'
     for _ in range(3):
         try:
-            r = client.get(url, timeout=(4, 9), verify=get_ca_bundle(), allow_redirects=False, stream=True, **extra)
+            address = urlsplit(url)
+            busan = address.hostname == 'www.busan.go.kr' and address.path in ('/nbgosi/view', '/nbgosi/download')
+            r = client.get(url, timeout=(4, 18 if busan else 9), verify=get_ca_bundle(),
+                           allow_redirects=False, stream=True, **extra)
             try:
                 if r.status_code in (301, 302, 303, 307, 308):
                     target = urljoin(url, r.headers.get('Location', ''))
@@ -75,13 +82,28 @@ def read_public(url, client, limit=2_500_000, *, with_location=False, json_refer
                     continue
                 if r.status_code != 200:
                     raise OriginError(f'HTTP {r.status_code}')
-                if int(r.headers.get('Content-Length') or 0) > limit:
+                # 경북TP의 큰 본문 내장 그림에 앞서 완결된 접수표만 제한적으로 읽는다.
+                partial = (prefix_reader and address.hostname == 'www.gbtp.or.kr'
+                           and address.path == '/user/boardDetail.do')
+                oversized = int(r.headers.get('Content-Length') or 0) > limit
+                if oversized and not partial:
                     raise OriginError('용량 제한')
                 data = bytearray()
+                prefix_limit = min(limit, 768 * 1024)
                 for block in r.iter_content(65536):
                     if len(data) + len(block) > limit:
                         raise OriginError('용량 제한')
                     data.extend(block)
+                    if (partial and len(data) <= prefix_limit
+                            and data.find(b'data:image/bmp;base64,Qk', 0, max(0, len(data) - 70)) >= 0):
+                        table = prefix_reader(bytes(data))
+                        partial = False
+                        if table is not None:
+                            return (table, url) if with_location else table
+                    if oversized and len(data) >= prefix_limit:
+                        raise OriginError('용량 제한')
+                if oversized:
+                    raise OriginError('용량 제한')
                 return (bytes(data), url) if with_location else bytes(data)
             finally:
                 r.close()
@@ -111,6 +133,28 @@ def normalized(text):
 _FILE = re.compile(r'\.(?:hwpx?|pdf)\b',re.I)
 _EMINWON = re.compile(r"javascript:goDownLoad\(\s*'([^'\\/]+)'\s*,\s*'([^'\\/]+)'\s*,\s*'(/ntishome/file/upload/ofr/ofr/\d{8})'\s*\);?", re.I)
 _EDU = re.compile(r"javascript:goFileDown\('([a-z0-9]{12,80})'\);?", re.I)
+_DAEGU = re.compile(r"javascript:fn_egov_downFile\('(gF[0-9]{17} ?)','([0-9]{1,3})'\)")
+
+
+def _jeonbuk_file(url, anchor):
+    """전북의 다운로드 단추는 파일명이 title에만 있다. 같은 공고의 첨부만 읽는다."""
+    source, link = urlsplit(url), urlsplit(anchor['href'])
+    if (source.path != '/board/view.jeonbuk' or link.path != '/board/download.jeonbuk'
+            or link.scheme or link.netloc or link.fragment):
+        return None
+    article, download = (parse_qs(target.query, keep_blank_values=True) for target in (source, link))
+    for key, pattern in [('boardId', 'BBS_0000129'), ('menuCd', 'DOM_[0-9]+'), ('dataSid', '[1-9][0-9]*')]:
+        values = article.get(key, [])
+        if len(values) != 1 or not re.fullmatch(pattern, values[0]) or values != download.get(key):
+            return None
+    if (download.get('command') != ['update']
+            or set(download) - {'boardId', 'menuCd', 'dataSid', 'command', 'fileSid', 'paging', 'startPage'}):
+        return None
+    files = download.get('fileSid', [])
+    label = anchor.get('title', '').strip()
+    if (len(files) == 1 and re.fullmatch('[1-9][0-9]*', files[0])
+            and re.fullmatch(r'[^/\\\x00-\x1f]{1,145}\.(?:hwpx?|pdf)', label, re.I)):
+        return label
 
 
 def _file_url(url, anchor):
@@ -123,6 +167,10 @@ def _file_url(url, anchor):
         from notice_agencies import cleaneye_file
         return cleaneye_file(url, anchor)
     label = anchor.get_text(' ',strip=True)
+    if host == 'www.jeonbuk.go.kr' and 'ico_file' in anchor.get('class', []):
+        label = _jeonbuk_file(url, anchor)
+        if not label:
+            return None
     if anchor.get('class') and 'btn-download' in anchor['class']:
         name = anchor.parent.select_one('.file-name')
         if name:
@@ -137,6 +185,10 @@ def _file_url(url, anchor):
         label = match[1]
     elif edu and host == 'www.ice.go.kr':
         link = urljoin(url,'/comm/nttFileDownload.do?fileKey='+edu[1])
+    elif (host == 'www.daegu.go.kr' and urlsplit(url).path == '/front/daeguSidoGosi/daeguSidoGosiView.do'
+          and 'download' in anchor.get('class', []) and (file := _DAEGU.fullmatch(href))):
+        # 실제 상세의 fn_egov_downFile은 첨부 ID 끝 공백도 그대로 전달한다.
+        link = urljoin(url, '/icms/cmm/fms/FileDown.do?atchFileId=' + quote(file[1]) + '&fileSn=' + file[2])
     elif href.startswith(('/', 'https://', './')) and not href.startswith('//'):
         link = urljoin(url,href)
     else:
@@ -154,6 +206,7 @@ def _file_order(pair):
 
 
 _DETAIL = {
+    'www.busan.go.kr': ('/nbgosi/view', 'sno', '.boardView'),
     'www.gwep.or.kr': ('/bbs/board.php', 'wr_id', 'article#bo_v'),
     'www.bizinfo.go.kr': ('/sii/siia/selectSIIA200Detail.do', 'pblancId', '.support_project_detail'),
     'dgtp.or.kr': ('/bbs/BoardControllView.do', 'nttId', 'form#board table.tableview'),
@@ -173,7 +226,12 @@ def _detail_article(soup, target, title):
     if len(articles) != 1:
         return None
     article = articles[0]
-    if host == 'www.moel.go.kr':
+    if host == 'www.busan.go.kr':
+        headings = article.select('h4.form-data-subject')
+        if len(headings) != 1:
+            return None
+        heading = headings[0].get_text(' ', strip=True)
+    elif host == 'www.moel.go.kr':
         fields = {label.get_text(strip=True): unescape(value.get_text(' ', strip=True))
                   for label in article.select(':scope > dl > dt')
                   if (value := label.find_next_sibling('dd'))}
@@ -212,7 +270,8 @@ def _detail_article(soup, target, title):
 def _unavailable(soup, target):
     """개별 상세의 안내문 또는 검증된 빈 서식만 분류한다. 스크립트는 실행하지 않는다."""
     host = target.hostname
-    if host in ('www.moel.go.kr', 'www.sd.go.kr', 'www.seoul.go.kr'):
+    sd_message = host == 'www.sd.go.kr' and target.path == '/common/neoAuthMsgBack.do' and not target.query
+    if host in ('www.moel.go.kr', 'www.sd.go.kr', 'www.seoul.go.kr') and not sd_message:
         key = 'bbs_seq' if host == 'www.moel.go.kr' else 'nttNo'
         ids = parse_qs(target.query).get(key, [])
         if len(ids) != 1 or not re.fullmatch(r'[0-9]+', ids[0]):
@@ -222,7 +281,7 @@ def _unavailable(soup, target):
                 r"\s*alert\('이미 공고 일자가 만료된 게시글 입니다\.'\);\s*"
                 r"location\.href='(?:https://www\.gntp\.or\.kr)?/biz/applyN?';\s*", soup.script.string or ''):
             return '게시 종료'
-    elif host == 'www.sd.go.kr' and target.path == '/main/selectBbsNttView.do':
+    elif host == 'www.sd.go.kr' and (sd_message or target.path == '/main/selectBbsNttView.do'):
         if (not soup.title or soup.title.get_text(strip=True) != '안내메시지(1)'
                 or not soup.body or soup.body.get_text(strip=True) or len(soup.body.find_all('script')) != 1):
             return None
@@ -236,6 +295,17 @@ def _unavailable(soup, target):
             if (script.strip().startswith('alert("존재하지 않는 게시글입니다.");')
                     and 'window.location.href = url.origin + url.pathname' in script):
                 return '원문 없음'
+    elif host == 'www.mohw.go.kr' and target.path == '/board.es':
+        query = parse_qs(target.query, keep_blank_values=True)
+        ids = query.get('list_no', [])
+        errors = soup.select('#contents_body > div[style*="/error/img/icon_error.gif"]')
+        if (query.get('bid') == ['0003'] and query.get('act') == ['view'] and len(ids) == 1
+                and re.fullmatch('[1-9][0-9]*', ids[0]) and len(errors) == 1
+                and not soup.select_one('input[name=list_no], #contents_body form')):
+            message = errors[0].get_text(strip=True)
+            if ('원하시는 페이지를 찾을 수가 없습니다.' in message
+                    and '페이지 주소의 변경 혹은 삭제로 인해 현재 사용할 수 없습니다.' in message):
+                return '원문 주소 변경 또는 삭제 안내'
     elif host == 'www.moel.go.kr' and target.path == '/news/notice/noticeView.do':
         error = soup.select_one('.error_wrap .error_page')
         if (error and '기술적인 문제로 서비스에 접속이 되지 않았습니다.' in error.get_text()
@@ -281,6 +351,27 @@ def _gbtp_receipt(soup, target):
     return True
 
 
+def _nia_title(title, target, article):
+    """목록의 이스케이프된 따옴표는 해당 글의 머리글과 다운로드 번호가 같을 때만 복원한다."""
+    title = re.sub(r'-첨부파일 (?:있음|없음)$', '', title)
+    decoded = unescape(title)
+    if decoded == title:
+        return title
+    query = parse_qs(target.query, keep_blank_values=True)
+    numbers = query.get('bcIdx', [])
+    headings = article.select('#sub_contentsArea2 > .tit_area')
+    if (target.path != '/site/nia_kor/ex/bbs/View.do' or query.get('cbIdx') != ['78336']
+            or len(numbers) != 1 or numbers != query.get('parentSeq') or not re.fullmatch('[1-9][0-9]*', numbers[0])
+            or len(headings) != 1 or headings[0].get_text(' ', strip=True) != decoded):
+        return title
+    files = article.select('#sub_contentsArea2 a[href^="/common/board/Download.do?"]')
+    for link in files:
+        data = parse_qs(urlsplit(link['href']).query, keep_blank_values=True)
+        if data.get('bcIdx') != numbers or data.get('cbIdx') != ['78336']:
+            return title
+    return decoded if files else title
+
+
 def inspect_html(title, url, html):
     soup = BeautifulSoup(html, 'html.parser')
     target = urlsplit(url)
@@ -300,7 +391,7 @@ def inspect_html(title, url, html):
     raw = '\n'.join(' '.join(s.split()) for s in text.stripped_strings)
     raw = re.split(r'(?:^|\n)(?:이전\s*글|다음\s*글|이전\s*게시물|다음\s*게시물|이 페이지의 내용)[ \t\n:]',raw,maxsplit=1)[0]
     if target.hostname == 'www.nia.or.kr':
-        title = re.sub(r'-첨부파일 (?:있음|없음)$','',title)
+        title = _nia_title(title, target, text)
     needle = normalized(title)
     matched = specific or (len(needle) >= 4 and needle in normalized(raw))
     files = {}

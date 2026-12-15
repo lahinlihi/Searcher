@@ -4,7 +4,7 @@ from decorators import login_required, admin_required
 from scoring import load_user_prefs, load_interest_keywords
 from relevance import Scorer
 from notice_kinds import NOTICE_KINDS, classify_notice, filter_by_kind
-from deduplication import current_notices, inactive_notices, unique_cross_posts
+from deduplication import current_notices, inactive_notices, unique_cross_posts, incubator_partners
 from sqlalchemy import func as sql_func
 from config import Config
 from datetime import datetime, timedelta
@@ -586,11 +586,20 @@ def api_tenders():
             'announced_date_from', 'announced_date_to', 'deadline_date_from', 'deadline_date_to')}
         # 날짜를 하나도 지정하지 않으면 마감 전 공고만 보여준다 (include_expired=1 이면 마감된 것도)
         current_only = kind != '결과' and not any(date_args.values()) and args.get('include_expired', '0') != '1'
-        if args.get('unknown_deadline') == '1':
+        now = datetime.now()
+        unknown_only = args.get('unknown_deadline') == '1'
+        include_unknown = current_only and not unknown_only and args.get('include_unknown') == '1'
+        if unknown_only:
             query = query.filter(Tender.deadline_date.is_(None))
             date_args['deadline_date_from'] = date_args['deadline_date_to'] = ''
         elif current_only:
-            query = query.filter(Tender.deadline_date >= datetime.now())
+            window = Tender.deadline_date >= now
+            if include_unknown:
+                # 일반 검색 화면만 최근 미확인 건을 더한다. 저장 검색과 종전 API 기본값은 유지한다.
+                since = datetime.combine(now.date() - timedelta(days=29), datetime.min.time())
+                window = db.or_(window, db.and_(Tender.deadline_date.is_(None),
+                                               Tender.announced_date >= since, Tender.announced_date <= now))
+            query = query.filter(window)
         query = _apply_date_range(query, Tender.announced_date,
                                   date_args['announced_date_from'], date_args['announced_date_to'])
         query = _apply_date_range(query, Tender.deadline_date,
@@ -619,12 +628,26 @@ def api_tenders():
         if not kind and not show_results:
             # 예전 게시판은 발표도 일반으로 저장했으므로 DB를 덮어쓰지 않고 표시만 구분한다.
             found = [t for t in found if classify_notice(t.title, t.status) != '결과']
-        only_active = current_only and not args.get('status') and args.get('unknown_deadline') != '1'
+        if include_unknown:
+            from crawlers.notice_feed import notice_status
+            # 일부 게시판은 취소 표시가 제목에만 있다. 추가 노출하는 건에 기존 수집 기준을 적용한다.
+            found = [t for t in found if t.deadline_date or notice_status(t.title) != '취소공고']
+        only_active = current_only and not args.get('status') and not unknown_only
         if only_active:
             found = current_notices(found)
+        elif include_unknown:
+            # 상태 필터가 지정돼도 추가한 미확인 건은 취소·대체·접수종료를 제외한다.
+            active = {t.id for t in current_notices([t for t in found if not t.deadline_date])}
+            found = [t for t in found if t.deadline_date or t.id in active]
+        partners = incubator_partners(found)
+        if current_only and not unknown_only and partners:
+            # 포털이 날짜만 제공해도 기관의 실제 접수 종료 뒤에는 같은 글이 다시 나타나지 않는다.
+            found = [t for t in found if t.id not in partners or partners[t.id].deadline_date >= now]
         scores = scorer.score(found)
-
-        tenders = unique_cross_posts(scorer.sort(found, scores))
+        aliases = {}
+        tenders = unique_cross_posts(scorer.sort(found, scores), aliases=aliases, incubators=partners)
+        if aliases:
+            partners.update({aliases[t.id]: t for t in found if t.id in aliases})
 
         total = len(tenders)
         page_items = tenders[(page - 1) * per_page:page * per_page]
@@ -642,6 +665,13 @@ def api_tenders():
             d = _scored_dict(t, prefs, scores[t.id])     # 관심 키워드가 없으면 Scorer 가 0점을 낸다
             d['memo_count'] = memo_counts.get(t.id, 0)
             d['inactive_reason'] = inactive.get(t.tender_number)
+            other = partners.get(t.id)
+            if other:
+                d['other_sources'] = [dict(id=other.id, source_site=other.source_site, url=other.url,
+                                           title=other.title)]
+                if t.deadline_date_only and not other.deadline_date_only and other.deadline_date:
+                    d.update(deadline_date=other.deadline_date.isoformat(),
+                             days_left=(other.deadline_date-now).days)
             result.append(d)
 
         import reasons
@@ -943,11 +973,55 @@ def api_notice_audit():
     """현황 조회로 외부 요청을 발생시키지 않는다."""
     from notice_audit import summary
     from notice_health import collection_health
-    from scheduler import collection_sites, settings_manager
+    from scheduler import collection_sites, enabled_notice_sites, settings_manager
     conn = db.session.connection().connection.driver_connection
-    data = summary(conn)
-    data['collection'] = collection_health(conn, collection_sites(settings_manager.get('crawl', {})))
+    sites = collection_sites(settings_manager.get('crawl', {}))
+    data = summary(conn, enabled_notice_sites(sites))
+    data['collection'] = collection_health(conn, sites)
     return jsonify(data)
+
+
+def _quality_context():
+    from scheduler import collection_sites, settings_manager
+    return db.session.connection().connection.driver_connection, collection_sites(settings_manager.get('crawl', {}))
+
+
+@bp.route('/api/quality')
+@bp.route('/api/quality/items')
+@admin_required
+def api_quality():
+    from notice_quality import report
+    options = {}
+    try:
+        if request.path.endswith('/items'):
+            options = dict(site=request.args.get('site',''), page=int(request.args.get('page','1')),
+                           kind=request.args.get('kind','issue'))
+        return jsonify(report(*_quality_context(), days=int(request.args.get('days','7')), **options))
+    except ValueError:
+        return jsonify(error='기관, 조회 기간과 항목을 확인해 주세요.'), 400
+
+
+@bp.route('/api/conflicts')
+@admin_required
+def api_conflicts():
+    from notice_quality import conflicts
+    return jsonify(conflicts(*_quality_context()))
+
+
+@bp.route('/api/conflicts/<int:tender_id>', methods=['POST'])
+@admin_required
+def api_decide_conflict(tender_id):
+    from notice_quality import decide, StaleReview
+    if not request.is_json or request.headers.get('Sec-Fetch-Site') == 'cross-site':
+        return jsonify(error='관리 화면에서 다시 시도해 주세요.'), 400
+    try:
+        decide(db.session.connection().connection.driver_connection, tender_id,
+               request.get_json(silent=True), g.user.display_name)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except StaleReview:
+        return jsonify(error='공고 근거나 검토 내역이 바뀌었습니다. 새로고침 후 확인해 주세요.'), 409
+    return jsonify(ok=True)
 
 
 @bp.route('/api/crawl/status')

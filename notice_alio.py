@@ -11,6 +11,7 @@ _BASE = 'https://www.alio.go.kr'
 _DETAIL = re.compile(re.escape(_BASE) + r'/occasional/bidDtl\.do\?seq=([0-9]{1,20})')
 _BID_LINK = re.compile(
     r'https://www\.g2b\.go\.kr/link/PNPE027_01/single/\?bidPbancNo=(R[0-9]{2}BK[0-9]{8})&bidPbancOrd=([0-9]{3})')
+_COVER_BID = re.compile(r'(?m)^[ \tㆍ·]*입찰공고번호[ \t]*[:：][ \t]*(R[0-9]{2}BK[0-9]{8}-[0-9]{3})[ \t\r]*$')
 _END = re.compile(r'20[0-9]{2}[./-][0-9]{1,2}[./-][0-9]{1,2}\.?(?: +[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)?')
 _NAME = re.compile(r'[^/\\\x00-\x1f]{1,145}\.(?:hwpx?|pdf)', re.I)
 
@@ -38,12 +39,27 @@ def _same_disclosure(seq, title, item):
         return False
     if normalize_title(item['rtitle']) == normalize_title(title):
         return True
-    # 한전 자체 입찰 목록에만 보이는 (수정) 표지다. 양쪽 게시번호와 [E번호]를 포함한
-    # 원제 전체가 일치해야 한다. 다른 기관이나 제목 속 정정·취소 문구는 제거하지 않는다.
+    # 자체 입찰 목록에서만 보이는 (수정) 표지는 게시번호와 원제가 모두 같고
+    # 기관별 고유 번호를 대조할 수 있을 때만 허용한다. 제목 속 정정·취소는 보존한다.
     original = ' '.join(item['rtitle'].split())
-    return (str(item.get('boardNo')) == seq and item.get('pname') == '한국전력공사'
-            and str(item.get('bidType')) == '0' and re.fullmatch(r'\[E[0-9]{9}\].+', original) is not None
-            and title == '(수정) ' + original)
+    if (str(item.get('boardNo')) != seq or str(item.get('bidType')) != '0'
+            or title != '(수정) ' + original):
+        return False
+    if item.get('pname') == '한국전력공사':
+        return re.fullmatch(r'\[E[0-9]{9}\].+', original) is not None
+    return item.get('pname') == '한국교통안전공단' and _BID_LINK.fullmatch(str(item.get('refrUrl'))) is not None
+
+
+def alio_numbers(page, doc):
+    """상세에 표시된 나라장터 번호·차수와 실제 첨부 표지의 단일 번호만 대조한다."""
+    reference = page.get('attachment_bid_ref')
+    if not reference:
+        return None
+    covers = set(_COVER_BID.findall(doc[:1800]))
+    if len(covers) == 1:
+        cover = covers.pop()
+        detail = '-'.join(reference)
+        return detail, cover
 
 
 def alio_detail(url, title, client):
@@ -77,10 +93,12 @@ def alio_detail(url, title, client):
     page = {'match': True, 'text': text, 'files': _files(item.get('bidType'), files)}
     # 연결 주소를 열지 않는다. 공개 화면이 제공한 정확한 입찰번호와 차수만 보관한다.
     reference = item.get('refrUrl')
-    if str(item.get('bidType')) == '1' and isinstance(reference, str):
-        bid = _BID_LINK.fullmatch(reference)
-        if bid:
+    if isinstance(reference, str) and (bid := _BID_LINK.fullmatch(reference)):
+        if str(item.get('bidType')) == '1':
             page['g2b_ref'] = bid.groups()
+        elif page['files']:
+            # 자체 첨부를 제공하는 입찰의 링크는 대조 전용이다. 마감일을 가져오지 않는다.
+            page['attachment_bid_ref'] = bid.groups()
     return page
 
 

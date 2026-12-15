@@ -71,6 +71,12 @@ def collection_sites(crawl):
     return sites
 
 
+def enabled_notice_sites(sites):
+    """초기 수집분은 기관명 대신 등록 키를 저장한 경우가 있다."""
+    return {alias for key, site in sites.items() if site.get('enabled', True)
+            for alias in (key, site.get('name')) if alias}
+
+
 def _restore_lh_dates(crawler):
     """서버 재시작 직후에도 LH 상세 확인 한도를 미확인 공고에만 쓴다."""
     if hasattr(crawler, '_lh_dates'):
@@ -414,8 +420,8 @@ class CrawlScheduler:
         #  아래 _schedule_catch_up 이 보충한다.)
         self._add_crawl_jobs()
         self._add_hr_news_job()
-        self.scheduler.add_job(func=self.run_notice_audit, trigger='cron', minute='7,22,37,52',
-                               id='notice_audit', name='공고 원문 순차 점검', coalesce=True,
+        self.scheduler.add_job(func=self.run_notice_audit, trigger='cron', minute='*/2',
+                               id='notice_audit', name='공고 원문 분산 점검', coalesce=True,
                                max_instances=1, replace_existing=True, misfire_grace_time=90)
 
         self.scheduler.start()
@@ -426,7 +432,7 @@ class CrawlScheduler:
         self._schedule_catch_up()
 
     def run_notice_audit(self):
-        """원문은 한 번에 한 곳씩 점검하며 예약·수동 수집에 우선권을 준다."""
+        """한 서버는 한 번에 한 건씩 점검하며 예약·수동 수집에 우선권을 준다."""
         if self._crawl_lock.locked() or self._remote_sync:
             return
         from contextlib import closing
@@ -434,7 +440,7 @@ class CrawlScheduler:
         import sqlite3
         import hr_news
         sites = collection_sites(settings_manager.get('crawl', {}))
-        enabled = {v['name'] for v in sites.values() if v.get('enabled', True) and v.get('name')}
+        enabled = enabled_notice_sites(sites)
         with closing(sqlite3.connect(hr_news.DB_PATH, timeout=10)) as conn:
             conn.row_factory = sqlite3.Row
             checked = run_batch(conn, enabled, self._crawl_lock)

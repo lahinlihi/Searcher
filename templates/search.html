@@ -57,15 +57,6 @@
                     </label>
                     <button onclick="searchTenders()" class="btn-primary">검색</button>
                     <button onclick="resetFilters()" class="btn-secondary">초기화</button>
-                    <label class="flex items-center gap-2 cursor-pointer select-none text-sm text-gray-600 hover:text-gray-900">
-                        <input type="checkbox" id="include-expired"
-                               class="w-4 h-4 rounded border-gray-300 text-red-500 accent-red-500 cursor-pointer">
-                        <span>마감일이 지난 공고 표시</span>
-                    </label>
-                    <label class="flex items-center gap-2 cursor-pointer text-sm text-gray-600">
-                        <input type="checkbox" id="unknown-deadline" class="w-4 h-4 accent-orange-600">
-                        <span>마감일 확인이 필요한 공고만</span>
-                    </label>
                     <button onclick="toggleAdvancedOptions()" id="advanced-toggle-btn"
                             class="sm:flex hidden ml-auto items-center gap-1 text-sm text-blue-500 hover:text-blue-700 font-medium transition-colors">
                         상세 검색 옵션
@@ -74,6 +65,22 @@
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
                         </svg>
                     </button>
+                </div>
+                <div class="flex items-center gap-x-5 gap-y-2 flex-wrap">
+                    <label class="flex items-center gap-2 text-sm text-gray-700">
+                        <input type="checkbox" id="include-unknown" checked
+                               class="peer w-4 h-4 accent-blue-600 cursor-pointer disabled:cursor-not-allowed">
+                        <span class="cursor-pointer peer-disabled:text-gray-400 peer-disabled:cursor-not-allowed">마감일 미확인 포함 (최근 30일 게시)</span>
+                    </label>
+                    <label class="flex items-center gap-2 cursor-pointer text-sm text-gray-600">
+                        <input type="checkbox" id="unknown-deadline" class="w-4 h-4 accent-orange-600">
+                        <span>마감일 미확인만</span>
+                    </label>
+                    <label class="flex items-center gap-2 cursor-pointer select-none text-sm text-gray-600 hover:text-gray-900">
+                        <input type="checkbox" id="include-expired"
+                               class="w-4 h-4 rounded border-gray-300 text-red-500 accent-red-500 cursor-pointer">
+                        <span>마감일이 지난 공고 표시</span>
+                    </label>
                 </div>
                 <p class="text-xs text-gray-500" id="notice-kind-help">제목과 공고 상태를 바탕으로 유형을 추정합니다. ‘결과’를 고르면 마감된 공고와 마감일 없는 발표도 표시합니다.</p>
 
@@ -274,7 +281,7 @@
 
 {% block extra_js %}
 <script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
-<script src="{{ url_for('static', filename='js/search.js') }}"></script>
+<script src="{{ url_for('static', filename='js/search.js', v='20261214-1') }}"></script>
 <script>
 // 상세 검색 옵션 토글 (PC 전용)
 let _advancedOpen = false;

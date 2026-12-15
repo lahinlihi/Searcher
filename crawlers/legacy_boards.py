@@ -1,5 +1,6 @@
 """대구TP·과기정통부 사업공고와 산업인력공단 공지의 목록 전용 필드."""
-from datetime import date
+from datetime import date, datetime
+from email.utils import parsedate_to_datetime
 import re
 from urllib.parse import parse_qs, urlsplit
 
@@ -37,6 +38,16 @@ def hrd_title(cell):
         if marker.get_text(strip=True) == 'N':
             marker.decompose()
     return cell.get_text(strip=True)
+
+
+def hrd_date(text):
+    """공단 목록과 상세는 숫자 날짜 또는 영문 요일·한국 시간 형식을 사용한다."""
+    try:
+        stamp = (parsedate_to_datetime(text) if ' KST ' in text
+                 else datetime.strptime(text, '%Y-%m-%d'))
+        return stamp.date().isoformat()
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def msit_detail(href, template_link):

@@ -187,8 +187,45 @@ function auditIssues(issues) {
         }).join('');
 }
 
+function auditQueue(queue) {
+    if (!queue?.last_hour) return null;
+    const {initial, remaining, incoming, completed, held, last_hour: hour, top} = queue;
+    // 구버전은 점검 전 수정·취소로 빠진 공고와 실제 점검한 공고를 구분할 수 없다.
+    const done = completed ?? (initial - remaining);
+    const excluded = initial - remaining - done;
+    const counts = [initial, remaining, incoming, held, done, excluded,
+                    hour.arrived, hour.processed, hour.matched, hour.deadlines];
+    if (!counts.every(n => Number.isSafeInteger(n) && n >= 0) || held > remaining + incoming) return null;
+    const label = completed == null ? '대기에서 빠짐' : '점검';
+    const progress = initial
+        ? `최초 ${num(initial)}건 중 ${num(done)}건 ${label} (${num(Math.floor(done * 1000 / initial) / 10)}%)${excluded ? ` · 제외 ${num(excluded)}건` : ''}
+           <progress class="block w-full h-2 mt-1"
+                     aria-label="최초 대기 공고 중 ${label}" max="${initial}" value="${done}"></progress>`
+        : '처음 대기한 공고가 없습니다.';
+    const growing = incoming > 0 && hour.arrived > hour.processed;
+    const activity = [`새 공고 ${num(hour.arrived)}건`, `첫 점검 ${num(hour.processed)}건`,
+                      `원문 일치 ${num(hour.matched)}건`, `마감 근거 ${num(hour.deadlines)}건`];
+    const sites = Array.isArray(top) ? top.slice(0, 3).filter(row => row?.site && row.count > 0).map(row =>
+        `<li class="break-words">${safeHtml(row.site)} <strong>${num(row.count)}건</strong></li>`).join('') : '';
+    return {
+        summary: `현재 대기 ${num(remaining + incoming)}건 · 이 중 보류 ${num(held)}건`,
+        quick: `<span class="mt-2 block font-medium">${progress}</span>
+            <span class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-gray-700">
+                <strong>최근 1시간</strong>${activity.map(label => `<span>${label}</span>`).join('')}
+            </span>
+            ${growing ? '<span class="mt-1 block break-keep text-amber-800">최근 1시간 동안 첫 점검한 공고보다 새로 들어온 공고가 많습니다.</span>' : ''}`,
+        details: `<p class="mt-3 border-t pt-3">집계 시작 ${safeHtml(queue.started_at)}</p>
+            <p>기존 공고 ${num(remaining)}건과 새 공고 ${num(incoming)}건이 대기 중입니다.</p>
+            ${excluded || completed == null ? '<p class="break-keep">수정·취소되거나 다른 경로에서 마감일을 확인한 공고도 대기에서 빠집니다.</p>' : ''}
+            <p class="mt-1 break-keep">첫 점검에는 원문을 열지 못했거나 제목이 다른 경우도 포함됩니다. 자동 점검이 꺼져 있거나 접속이 제한된 기관은 점검을 보류합니다.</p>
+            ${sites ? `<p class="mt-2 font-medium">대기 공고가 많은 기관</p><ul class="flex flex-wrap gap-x-4 gap-y-1">${sites}</ul>` : ''}`
+    };
+}
+
 async function loadNoticeAudit() {
     const summary = document.getElementById('audit-summary');
+    const queue = document.getElementById('audit-queue');
+    const queueDetails = document.getElementById('audit-queue-details');
     const totals = document.getElementById('audit-totals');
     const issues = document.getElementById('audit-issues');
     const history = document.getElementById('audit-history');
@@ -198,8 +235,13 @@ async function loadNoticeAudit() {
         if (!res.ok) throw new Error();
         const data = await res.json();
         updateCollection(data.collection);
-        summary.textContent = `제목 대조 ${num(data.checked)}건 · 일치 ${num(data.matched)}건 · 마감 보완 ${num(data.deadlines)}건 · 대기 ${num(data.pending)}건`;
+        const stats = auditQueue(data.queue);
+        const results = `제목 대조 ${num(data.checked)}건 · 일치 ${num(data.matched)}건 · 마감 보완 ${num(data.deadlines)}건`;
+        summary.textContent = stats?.summary || `${results} · 대기 ${num(data.pending)}건`;
+        queue.innerHTML = stats?.quick || '';
+        queueDetails.innerHTML = stats?.details || '';
         totals.textContent = [
+            ...(stats ? [results] : []),
             `예산 근거 ${num(data.budgets)}건`, `참가 자격 근거 ${num(data.eligibility)}건`, `재시도 ${num(data.retries)}회`,
             data.last_checked ? `최근 점검 ${data.last_checked}` : '아직 점검 기록이 없습니다.'
         ].join(' · ');
@@ -211,6 +253,8 @@ async function loadNoticeAudit() {
     } catch {
         updateCollection(null);
         summary.textContent = '점검 기록을 불러오지 못했습니다. 새로고침해 주세요.';
+        queue.innerHTML = '';
+        queueDetails.innerHTML = '';
         totals.textContent = '';
         history.innerHTML = '';
         issues.innerHTML = '';

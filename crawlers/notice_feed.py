@@ -42,6 +42,7 @@ class Page:
     rows: list[Notice]
     last: bool = False
     skipped: int = 0
+    empty_reason: str = ''
 
 
 @dataclass(frozen=True)
@@ -144,8 +145,12 @@ class NoticeCrawler(BaseCrawler):
                 self.page_checks[-1]['within_page'] = within_page
             if skipped:
                 self.errors.append(f'목록 {page}쪽 {skipped}행 판독 실패')
-            if not batch.rows or len(seen) == before:
-                self.errors.append(f'목록 {page}쪽 빈 결과' if not batch.rows else f'목록 {page}쪽 반복 또는 판독 실패')
+            if not batch.rows:
+                reason = f' ({batch.empty_reason})' if batch.empty_reason else ''
+                self.errors.append(f'목록 {page}쪽 빈 결과{reason}')
+                break
+            if len(seen) == before:
+                self.errors.append(f'목록 {page}쪽 반복 또는 판독 실패')
                 break
             self.pages_read += 1
             if batch.last:

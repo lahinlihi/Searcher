@@ -51,10 +51,29 @@ def _parse(cells, endpoint, title_col):
     return Notice(uid, title, f'{endpoint}?{query}', posted, _text(cells[title_col + 1]), extra=extra or None)
 
 
+def _empty_hwasun(response):
+    """화순의 비어 있는 응답 또는 빈 목록 양식만 통신 재시도 예산 안에서 재확인한다."""
+    if response.history or response.url != FEEDS['hwasun_eminwon'].url:
+        return False
+    if not response.content.strip():
+        return True
+    if b'searchDetail(' in response.content:
+        return False
+    soup = BeautifulSoup(response.content, 'html.parser', from_encoding='utf-8')
+    if soup.select_one('script, iframe, meta[http-equiv], [onload]'):
+        return False
+    form = soup.select_one('form[name=form1]')
+    return bool(form and form.select_one('input[name=pageIndex][value="1"]')
+                and form.select_one('input[name=ofr_pageSize]') and not form.select_one('td')
+                and not soup.get_text(strip=True))
+
+
 def _fetch(crawler, page):
     base = urlsplit(crawler.base_url)
     endpoint = base._replace(query='').geturl()
     options = {'timeout': (5, 25)} if base.hostname == 'eminwon.yongin.go.kr' else {}
+    if page == 1 and base.hostname == 'eminwon.hwasun.go.kr':
+        options['retry_empty'] = _empty_hwasun
     response = crawler.fetch(f'{endpoint}?{_listing(page)}', **options)
     soup = BeautifulSoup(response.content, 'html.parser', from_encoding='utf-8')
     current = soup.select_one('input[name=pageIndex]')
@@ -72,6 +91,9 @@ def _fetch(crawler, page):
             rows.append(_parse(cells, endpoint, title_col))
         except (ValueError, IndexError):
             skipped += 1
+    if not rows and not skipped:
+        return Page([], last=True, empty_reason=(
+            f'응답 {len(response.content)}바이트, 쪽 번호 필드 {"있음" if current else "없음"}'))
     return Page(rows, last=len(rows) + skipped < _SIZE, skipped=skipped)
 
 

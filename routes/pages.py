@@ -74,6 +74,18 @@ def logs_page():
     return render_template('logs.html')
 
 
+@bp.route('/quality')
+@admin_required
+def quality_page():
+    return render_template('quality.html', mode='quality')
+
+
+@bp.route('/conflicts')
+@admin_required
+def conflicts_page():
+    return render_template('quality.html', mode='conflicts')
+
+
 @bp.route('/tender/<int:tender_id>')
 @login_required
 def tender_detail(tender_id):
@@ -81,11 +93,15 @@ def tender_detail(tender_id):
     import json as _json
     tender = Tender.query.get_or_404(tender_id)
 
-    # 마감까지 남은 일수 계산
+    # 교차 게시의 일치가 확인됐을 때만 더 정확한 시각을 쓴다. 원본과 사용자 기록은 분리한다.
+    from deduplication import detail_partner
+    partner = detail_partner(tender)
+    deadline_record = (partner if partner and tender.deadline_date_only and partner.deadline_date
+                       and not partner.deadline_date_only and partner.deadline_date.date() == tender.deadline_date.date()
+                       else tender)
     days_left = 0
-    if tender.deadline_date:
-        delta = tender.deadline_date - datetime.now()
-        days_left = delta.days
+    if deadline_record.deadline_date:
+        days_left = (deadline_record.deadline_date - datetime.now()).days
 
     # 마감일이 지났으면 is_expired=True (사전규격 포함)
     is_expired = days_left < 0
@@ -137,7 +153,10 @@ def tender_detail(tender_id):
     eligibility_flags = reasons.flags(uid, {tender.id: tender.title}).get(tender.id, []) if uid else []
 
     from deduplication import inactive_notices
+    from notice_audit import followup_notice
+    followup = followup_notice(db.session.connection().connection.driver_connection, tender.id)
     return render_template('detail.html', tender=tender, days_left=days_left,
+                           partner=partner, deadline_record=deadline_record, followup=followup,
                            inactive_reason=inactive_notices([tender]).get(tender.tender_number),
                            is_expired=is_expired, extra=extra,
                            relevance_score=relevance_score, business_type=business_type,

@@ -9,6 +9,54 @@ from crawlers.notice_feed import NoticeCrawler
 from crawlers.town_sources import FEEDS
 
 
+@pytest.mark.parametrize('first,retry', [
+    ('', True),
+    ('<form name="form1"><input name="pageIndex" value="1"><input name="ofr_pageSize"></form>', True),
+    ('<title>접근 제한</title>', False),
+    ('<form name="form1"><input name="pageIndex" value="1"><input name="ofr_pageSize"></form>'
+     '<script>alert("접근 제한")</script>', False),
+    ('<form name="form1"><input name="pageIndex" value="2"></form>', False),
+])
+def test_hwasun_one_empty_first_page_recovery_with_no_block_bypass(monkeypatch, first, retry):
+    key = 'hwasun_eminwon'
+    worker = NoticeCrawler(key, FEEDS[key])
+    row = """<table><tr><td>25</td><td>제2026-11호</td><td onclick="searchDetail('126')">모집</td>
+             <td>지원과</td><td>2026-12-14</td></tr></table>"""
+    sent = []
+    def respond(request, **kwargs):
+        sent.append(request.url)
+        response = requests.Response()
+        response.url = request.url
+        response.status_code = 200
+        response._content = (first if len(sent) == 1 else row).encode()
+        return response
+    monkeypatch.setattr(worker.session, 'send', respond)
+    monkeypatch.setattr('time.sleep', lambda _: None)
+    result = worker.crawl()
+    assert len(sent) == 1 + int(retry) and len(set(sent)) == 1
+    assert result['success'] is retry and worker.page_retries == int(retry)
+    if not retry:
+        assert result['errors']
+
+
+def test_hwasun_stops_after_second_empty_and_reports_missing_rows(monkeypatch):
+    key = 'hwasun_eminwon'
+    worker = NoticeCrawler(key, FEEDS[key])
+    sent = []
+    def respond(request, **kwargs):
+        sent.append(request.url)
+        response = requests.Response()
+        response.url = request.url
+        response.status_code = 200
+        response._content = b''
+        return response
+    monkeypatch.setattr(worker.session, 'send', respond)
+    monkeypatch.setattr('time.sleep', lambda _: None)
+    result = worker.crawl()
+    assert not result['success'] and len(sent) == 2 and '빈 결과' in str(result['errors'])
+    assert len(result['errors']) == 1 and '0바이트' in result['errors'][0]
+
+
 def read_page(monkeypatch, key, rows, page=1, worker=None):
     feed = FEEDS[key]
     worker = worker or NoticeCrawler(key, feed)

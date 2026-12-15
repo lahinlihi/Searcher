@@ -1,6 +1,7 @@
 """수집 때는 같은 원문만, 조회 때는 근거가 충분한 교차 게시도 한 건씩 표시한다."""
 from collections import defaultdict
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
+import json
 import hashlib
 import re
 import unicodedata
@@ -66,7 +67,86 @@ def date_only_deadline(tender):
                  '"notice_verification"' in (_field(tender, 'extra_data') or '')))
 
 
-def unique_cross_posts(tenders, *, aliases=None, keep_earliest=False):
+def _incubator_key(tender):
+    """입주기업 모집의 생략 가능한 조사·공고 표지만 정규화한다. 게시일과 마감일도 일치해야 한다."""
+    number = _field(tender, 'tender_number') or ''
+    if not number.startswith(('FEED:kstartup:', 'FEED:jungnang_eminwon:')):
+        return None
+    if _field(tender, 'status') != '일반' or _field(tender, 'application_closed'):
+        return None
+    posted, end = _field(tender, 'announced_date'), _field(tender, 'deadline_date')
+    if not isinstance(posted, date) or not isinstance(end, datetime):
+        return None
+    name = normalize_title(_field(tender, 'title'))
+    term = re.fullmatch(r'(20\d\d)년?([상하]반기)([가-힣0-9a-z]{2,30}창업지원센터)(신규)?입주기업모집(공고)?', name)
+    if not term:
+        return None
+    site = _field(tender, 'source_site')
+    if number.startswith('FEED:kstartup:'):
+        if (site != 'K-Startup' or not term[4] or not date_only_deadline(tender)
+                or normalize_agency(_field(tender, 'agency')) != term[3]):
+            return None
+    else:
+        if site not in ('서울 중랑구','중랑구') or term[4] or not term[5]:
+            return None
+        try:
+            proof = json.loads(_field(tender, 'extra_data') or '{}')['notice_verification']
+            if (proof['incubator_verified'] is not True or proof['deadline_source'] != '첨부 공고문'
+                    or proof['date_only'] is not False or proof['deadline'] != end.isoformat(' ')):
+                return None
+        except (KeyError, TypeError, ValueError):
+            return None
+    return term[1], term[2], term[3], str(posted)[:10], end.date()
+
+
+def incubator_partners(rows):
+    """키워드 필터 밖의 원문과 실제 마감 시각도 찾는다. 해당 후보가 있을 때만 두 번호 범위를 조회한다."""
+    keys = {k for t in rows if (k := _incubator_key(t))}
+    if not keys:
+        return {}
+    from database import Tender, db
+    numbers = Tender.tender_number
+    candidates = Tender.query.filter(
+        db.or_(numbers.op('GLOB')('FEED:kstartup:*'), numbers.op('GLOB')('FEED:jungnang_eminwon:*')),
+        Tender.is_duplicate.isnot(True), Tender.title.contains('입주'),
+        Tender.deadline_date.isnot(None)).all()
+    grouped = defaultdict(list)
+    for candidate in candidates:
+        key = _incubator_key(candidate)
+        if key in keys:
+            grouped[key].append(candidate)
+    partners = {}
+    for group in grouped.values():
+        if len(group) == 2 and date_only_deadline(group[0]) != date_only_deadline(group[1]):
+            a, b = group
+            partners[a.id], partners[b.id] = b, a
+    return partners
+
+
+def detail_partner(tender):
+    """상세에서 같은 짝의 다른 원문을 연다. 이력과 충돌한 두 마감 시각은 합치지 않는다."""
+    if _incubator_key(tender):
+        return incubator_partners([tender]).get(tender.id)
+    key = _post_key(tender)
+    shared = (tender.url or '').startswith(_DGTP_DETAIL)
+    if not key and not shared:
+        return None
+    from database import Tender
+    query = Tender.query.filter(Tender.is_duplicate.isnot(True))
+    if shared:
+        query = query.filter(Tender.url == tender.url)
+    else:
+        start = datetime.combine(key[2], time.min)
+        query = query.filter(Tender.deadline_date >= start, Tender.deadline_date < start + timedelta(days=1))
+    candidates = [t for t in query if shared or _post_key(t) == key]
+    if len(candidates) != 2 or not any(t.id == tender.id for t in candidates):
+        return None
+    if len(unique_cross_posts(candidates)) == 1 and not inactive_notices(candidates):
+        return next(t for t in candidates if t.id != tender.id)
+    return None
+
+
+def unique_cross_posts(tenders, *, aliases=None, keep_earliest=False, incubators=None):
     """일대일 교차 게시만 한 번 표시한다. aliases에 생략된 공고 ID → 대표 ID를 남긴다."""
     groups = defaultdict(list)
     for i, tender in enumerate(tenders):
@@ -82,6 +162,11 @@ def unique_cross_posts(tenders, *, aliases=None, keep_earliest=False):
                     key = (url, name, day, _field(tender, 'status'))
                     groups[key].append((i, 'ktpa' if number.startswith('FEED:ktpa:') else 'dgtp'))
             continue
+        booking = _incubator_key(tender)
+        if booking and (incubators is None or _field(tender, 'id') in incubators):
+            origin = 'startup' if date_only_deadline(tender) else 'municipal'
+            groups[booking].append((i, origin))
+            continue
         key = _post_key(tender)
         if key:
             site = _field(tender, 'source_site')
@@ -92,7 +177,7 @@ def unique_cross_posts(tenders, *, aliases=None, keep_earliest=False):
     hidden = set()
     for rows in groups.values():
         origins = {origin for _, origin in rows}
-        if len(rows) == 2 and len(origins) == 2 and ('g2b' in origins or origins in ({'direct', _ALIO}, {'ktpa', 'dgtp'})):
+        if len(rows) == 2 and len(origins) == 2 and ('g2b' in origins or origins in ({'direct', _ALIO}, {'ktpa', 'dgtp'}, {'startup', 'municipal'})):
             first, second = rows[0][0], rows[1][0]
             if rows[0][1] == 'ktpa' or ('ktpa' not in origins and not keep_earliest and date_only_deadline(tenders[first])):
                 first, second = second, first

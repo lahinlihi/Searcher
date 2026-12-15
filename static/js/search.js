@@ -29,6 +29,7 @@ let interestMode    = null;         // 관심 키워드 검색 모드 {keywords,
 let selectedRegions = new Set();    // 선택된 광역시도
 let withinResultsQuery = '';        // 결과 내 검색 쿼리
 let searchPerformed = false;        // 검색 히어로 숨김 플래그
+let includeUnknownPreferred = true; // 날짜 등 다른 조건을 해제하면 사용자가 선택한 값으로 복귀
 
 // ── 검색 히어로 (초기 화면) ───────────────────────────────────────────────────
 function _hideSearchHero() {
@@ -168,6 +169,17 @@ function setSearchSort(field) {
     if (currentResults.length) renderResults(sortItems(currentResults));
 }
 
+// 마감 전 공고를 찾을 때만 최근 30일의 마감일 미확인 공고를 함께 조회할 수 있다.
+function syncUnknownOption() {
+    const option = document.getElementById('include-unknown');
+    const hasDates = ['announced-date-from', 'announced-date-to', 'deadline-date-from', 'deadline-date-to']
+        .some(id => document.getElementById(id).value);
+    option.disabled = hasDates || document.getElementById('unknown-deadline').checked
+        || document.getElementById('include-expired').checked || document.getElementById('notice-kind').value === '결과';
+    option.checked = includeUnknownPreferred && !option.disabled;
+    return option.checked;
+}
+
 // 페이지 로드 시 실행
 document.addEventListener('DOMContentLoaded', function() {
     loadBookmarkedIds();
@@ -189,6 +201,14 @@ document.addEventListener('DOMContentLoaded', function() {
         dated[1].value = dated[2].value = '';
     });
     dated.forEach(input => input.addEventListener('change', () => { unknown.checked = false; }));
+    document.getElementById('include-unknown').addEventListener('change', event => {
+        includeUnknownPreferred = event.target.checked;
+    });
+    [unknown, ...dated, document.getElementById('announced-date-from'), document.getElementById('announced-date-to'),
+        document.getElementById('notice-kind')].forEach(input => input.addEventListener('change', syncUnknownOption));
+    // 대시보드에서 넘긴 조건과 관심 키워드 바로가기는 원래 검색 범위를 유지한다.
+    if (urlParams.get('filter') || urlParams.get('use_interest') === '1') includeUnknownPreferred = false;
+    syncUnknownOption();
     if (urlParams.get('unknown_deadline') === '1') {
         unknown.checked = true;
         const start = new Date();
@@ -338,6 +358,7 @@ async function searchTenders(page = 1) {
     const deadlineDateTo = document.getElementById('deadline-date-to').value;
     const includeExpired = document.getElementById('include-expired').checked;
     const unknownDeadline = document.getElementById('unknown-deadline').checked;
+    const includeUnknown = syncUnknownOption();
     const showResultNotices = document.getElementById('show-result-notices')?.checked || false;
 
     // 신규 필터
@@ -365,6 +386,7 @@ async function searchTenders(page = 1) {
             unknown_deadline: unknownDeadline ? '1' : '0',
             show_result: showResultNotices ? '1' : '0'
         });
+        if (includeUnknown) params.append('include_unknown', '1');
         if (minPrice !== '') params.append('min_price', minPrice);
         if (maxPrice !== '') params.append('max_price', maxPrice);
         if (regionsStr) params.append('regions', regionsStr);
@@ -408,6 +430,7 @@ async function searchTenders(page = 1) {
             deadlineDateTo,
             includeExpired,
             unknownDeadline,
+            includeUnknown,
             showResultNotices,
             minPriceVal,
             maxPriceVal,
@@ -490,7 +513,13 @@ function renderResults(tenders) {
     container.className = 'px-4 sm:px-5';
 
     const isExpired = t => t.application_closed || (t.days_left !== null && t.days_left < 0);
-    const rowOf = t => renderTenderRow(t, { keywords: currentKeywords, bookmarked: bookmarkedIds, announced: true, origin: true });
+    const rowOf = t => renderTenderRow(t, {
+        keywords: currentKeywords, bookmarked: bookmarkedIds, announced: true, origin: true,
+        // 좁은 화면에서는 공고 둘째 줄의 뒷부분이 잘리므로 출처를 앞으로 보낸다.
+        metaHtml: Array.isArray(t.other_sources) && t.other_sources.length
+            ? `<a class="hs-link order-first lg:order-none" href="/tender/${safeHtml(t.id)}" target="_blank" rel="noopener">출처 ${t.other_sources.length + 1}곳</a>`
+            : ''
+    });
     const label = (text, n) => `<li class="hs-list-label">${text} ${n}건</li>`;
 
     const historical = tenders.filter(hsInactive);
@@ -503,8 +532,11 @@ function renderResults(tenders) {
     const hasExpired = expiredPre.length > 0 || expiredGeneral.length > 0;
 
     let html = '';
-    if (active.length) html += (hasExpired || unknown.length || announcements.length ? label('진행중', active.length) : '') + active.map(rowOf).join('');
-    if (unknown.length) html += label('마감일 확인 필요 · 원문에서 접수 기간을 확인하세요', unknown.length) + unknown.map(rowOf).join('');
+    if (active.length) html += (hasExpired || unknown.length || announcements.length || historical.length ? label('접수 중', active.length) : '') + active.map(rowOf).join('');
+    if (unknown.length) {
+        html += `<li class="hs-list-label">마감일 미확인 ${unknown.length}건<span class="hs-list-label-note">원문에서 접수 기간을 확인하세요.</span></li>`;
+        html += unknown.map(rowOf).join('');
+    }
     if (expiredPre.length) html += label('마감된 사전규격', expiredPre.length) + expiredPre.map(rowOf).join('');
     if (expiredGeneral.length) html += label('마감된 일반공고', expiredGeneral.length) + expiredGeneral.map(rowOf).join('');
     if (announcements.length) html += label('결과 발표', announcements.length) + announcements.map(rowOf).join('');
@@ -696,7 +728,10 @@ function displayActiveFilters(filters) {
         `;
         hasFilters = true;
     } else if (filters.unknownDeadline) {
-        html += '<button class="px-3 py-1 bg-orange-50 text-orange-800 text-sm rounded-full" onclick="removeFilter(\'unknown-deadline\', \'\')">마감일 확인 필요 ×</button>';
+        html += '<button class="px-3 py-1 bg-orange-50 text-orange-800 text-sm rounded-full" onclick="removeFilter(\'unknown-deadline\', \'\')">마감일 미확인만 ×</button>';
+        hasFilters = true;
+    } else if (filters.includeUnknown) {
+        html += `<button class="px-3 py-1 bg-blue-50 text-blue-800 text-sm rounded-full" onclick="removeFilter('include-unknown')" aria-label="마감일 미확인 공고 제외">접수 중 + 마감일 미확인 (최근 30일 게시) ×</button>`;
         hasFilters = true;
     } else if (!filters.announcedDateFrom && !filters.announcedDateTo && !filters.includeExpired && filters.noticeKind !== '결과') {
         // 날짜 필터가 전혀 없으면 기본 범위 표시
@@ -824,6 +859,8 @@ function removeFilter(type, value) {
         document.getElementById('deadline-date-to').value = '';
     } else if (type === 'unknown-deadline') {
         document.getElementById('unknown-deadline').checked = false;
+    } else if (type === 'include-unknown') {
+        includeUnknownPreferred = false;
     } else if (type === 'include-expired') {
         document.getElementById('include-expired').checked = false;
     } else if (type === 'amount') {
@@ -863,6 +900,8 @@ function resetFilters() {
     document.getElementById('deadline-date-from').value = '';
     document.getElementById('deadline-date-to').value = '';
     document.getElementById('include-expired').checked = false;
+    includeUnknownPreferred = true;
+    syncUnknownOption();
     document.getElementById('min-price').value = '';
     document.getElementById('max-price').value = '';
     document.getElementById('demand-agency-include').value = '';

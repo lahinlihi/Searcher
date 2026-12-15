@@ -136,6 +136,7 @@ class _Probe(NoticeCrawler):
         wait = self.after - time.monotonic()
         if wait > 0:
             time.sleep(wait)
+        kwargs.pop('retry_empty', None)
         kwargs.update(timeout=(4, 12), allow_redirects=False, verify=self.verify_ssl)
         try:
             response = self.session.request(method, endpoint, **kwargs)

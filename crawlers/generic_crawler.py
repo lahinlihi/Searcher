@@ -659,6 +659,12 @@ class GenericCrawler(BaseCrawler):
             date_text = msit_dates.get(cell['id'], '') if cell else ''
             if not date_text:
                 self.errors.append(f'{self.site_name} {idx + 1}행 등록일 확인 불가')
+        elif self.legacy_board == 'hrdkorea' and item.name == 'tr':
+            cell = item.select_one('td:nth-child(3)')
+            date_text = legacy_boards.hrd_date(cell.get_text(' ', strip=True)) if cell else None
+            if not date_text:
+                self.errors.append(f'{self.site_name} {idx + 1}행 등록일 확인 불가')
+                date_text = ''
         elif date_selector:
             date_elem = item.select_one(date_selector)
             date_text = date_elem.get_text(strip=True) if date_elem else ''

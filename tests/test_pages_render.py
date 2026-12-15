@@ -75,6 +75,8 @@ def test_notice_audit_links_only_for_admin(full_app, client, login, make_user):
     assert html.index('id="collection-health"') < html.index('id="notice-audit"')
     assert 'id="collection-search"' in html and 'id="collection-filter"' in html
     assert '72시간' in html and '자동 점검' in html
+    audit = html.split('id="notice-audit"', 1)[1]
+    assert audit.index('id="audit-queue"') < audit.index('</summary>') < audit.index('id="audit-queue-details"')
     assert html.index('id="notice-audit"') < html.index('id="logs-list"')
     assert 'https://www.data.go.kr/data/15159012/openapi.do' in html
     assert 'https://www.data.go.kr/data/15125364/openapi.do' in html
@@ -154,7 +156,7 @@ def _room_tabs(html):
 
 
 NEWSLETTER = ['/newsletter/review', '/newsletter/brief', '/newsletter/settings', '/newsletter/send']
-OPS = ['/admin/users', '/settings', '/logs']
+OPS = ['/admin/users', '/settings', '/logs', '/quality', '/conflicts']
 
 
 def test_nav_has_one_entry_per_hub(full_app, client, login, make_user):
@@ -197,7 +199,9 @@ def test_ops_rooms_are_tabs_in_one_hub(full_app, client, login, make_user, path)
     _, html = _get(client, login, make_user(role='admin'), path)
     name, tabs = _room_tabs(html)
     assert name == '운영'
-    assert [(href, label) for href, label, _ in tabs] == [('/admin/users', '회원관리'), ('/settings', '설정'), ('/logs', '로그')]
+    assert [(href, label) for href, label, _ in tabs] == [
+        ('/admin/users', '회원관리'), ('/settings', '설정'), ('/logs', '로그'),
+        ('/quality', '수집품질'), ('/conflicts', '공고정보충돌')]
     assert [href for href, _, on in tabs if on] == [path]
     head = html[html.index('class="hs-topbar'):html.index('</header>')]
     assert 'href="/admin/users" class="active"' in head
@@ -281,3 +285,30 @@ def test_existing_badge_ids_kept(full_app, client, login, make_user):
     _, html = _get(client, login, make_user(role='admin'), '/')
     for i in ('id="memo-badge"', 'id="nl-badge"', 'id="nav-search-input"'):
         assert i in html, i
+
+def test_partner_card_for_both_sources(full_app, make_user, make_tender, client, login):
+    from tests.test_search_sources import pair
+    from bs4 import BeautifulSoup
+
+    portal, board = pair(make_tender)
+    user = make_user()
+    for row, other in ((portal, board), (board, portal)):
+        status, html = _get(client, login, user, '/tender/'+str(row.id))
+        assert status==200
+        detail = BeautifulSoup(html,'html.parser')
+        panel = detail.select_one('#notice-sources')
+        assert panel and '18:00' in panel.get_text() and '23:59' not in panel.get_text()
+        links = [a['href'] for a in panel.select('a')]
+        assert row.url in links and other.url in links and '/tender/'+str(other.id) in links
+        assert any('18:00' in k.get_text() for k in detail.select('.hs-kpi-value'))
+        assert '23:59:59' not in html
+
+def test_source_card_warns_on_two_recorded_hours(full_app, make_user, make_tender, client, login):
+    from datetime import datetime,timedelta
+    at=(datetime.now()+timedelta(days=10)).replace(hour=10,minute=0,second=0,microsecond=0)
+    common = dict(agency='한국지능정보사회진흥원')
+    gov = make_tender(title='공공 AI 서비스 성과관리 용역',deadline_date=at, **common)
+    make_tender(title='[조달입찰공고] 공공 AI 서비스 성과관리 용역',deadline_date=at.replace(hour=0),
+                source_site=common['agency'],**common)
+    status, html=_get(client,login,make_user(),f'/tender/{gov.id}')
+    assert status == 200 and '출처별 마감 시각이 다릅니다' in html

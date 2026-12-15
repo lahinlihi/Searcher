@@ -32,6 +32,27 @@ def _transient_error(exc):
     return isinstance(exc, (requests.Timeout, requests.ConnectionError))
 
 
+def listing_session():
+    """목록과 동일한 방식으로 공개 상세를 여는 독립 세션."""
+    session = requests.Session()
+    session.headers.update({
+        'User-Agent': (
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+            '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+        ),
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+        'Accept-Language': 'ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'Connection': 'keep-alive',
+        'Upgrade-Insecure-Requests': '1',
+        'Sec-Fetch-Dest': 'document',
+        'Sec-Fetch-Mode': 'navigate',
+        'Sec-Fetch-Site': 'none',
+        'Sec-Fetch-User': '?1',
+    })
+    return session
+
+
 class BaseCrawler(ABC):
     """크롤러 기본 클래스"""
 
@@ -56,22 +77,7 @@ class BaseCrawler(ABC):
         if not verify_ssl:
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-        self.session = requests.Session()
-        self.session.headers.update({
-            'User-Agent': (
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-                '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
-            ),
-            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-            'Accept-Language': 'ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7',
-            'Accept-Encoding': 'gzip, deflate, br',
-            'Connection': 'keep-alive',
-            'Upgrade-Insecure-Requests': '1',
-            'Sec-Fetch-Dest': 'document',
-            'Sec-Fetch-Mode': 'navigate',
-            'Sec-Fetch-Site': 'none',
-            'Sec-Fetch-User': '?1',
-        })
+        self.session = listing_session()
         self.results = []
         self.page_checks = []
         self.errors = []
@@ -152,7 +158,8 @@ class BaseCrawler(ABC):
             list: 크롤링된 공고 데이터 리스트
         """
 
-    def _get_listing(self, url, *, cancel, until=None, method='GET', retry_bad_request=False, **kwargs):
+    def _get_listing(self, url, *, cancel, until=None, method='GET', retry_bad_request=False,
+                     retry_empty=None, **kwargs):
         """기관 목록 조회. 일시 오류가 난 페이지만 한 번 다시 읽는다."""
         read = {'GET': self.session.get, 'POST': self.session.post}[method]
         for attempt in range(2):
@@ -165,16 +172,18 @@ class BaseCrawler(ABC):
             try:
                 response = read(url, verify=self.verify_ssl, **kwargs)
                 response.raise_for_status()
-                return response
+                if (attempt or method != 'GET' or retry_empty is None
+                        or response.status_code != 200 or not retry_empty(response)):
+                    return response
             except requests.RequestException as exc:
                 repeated_400 = (retry_bad_request and method == 'GET' and exc.response is not None
                                 and exc.response.status_code == 400)
                 if attempt or not (_transient_error(exc) or repeated_400):
                     raise
-                if cancel:
-                    cancel.wait(1)
-                else:
-                    time.sleep(1)
+            if cancel:
+                cancel.wait(1)
+            else:
+                time.sleep(1)
 
     def _use_browser_for_response(self, url, response):
         return False
