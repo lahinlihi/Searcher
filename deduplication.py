@@ -31,7 +31,62 @@ def _field(tender, key):
     return tender.get(key) if isinstance(tender, dict) else getattr(tender, key, None)
 
 
-def _post_key(tender):
+def alio_reference(tender):
+    """실제 알리오 상세와 대조한 나라장터 입찰번호와 차수만 쓴다."""
+    if _field(tender, 'source_site') != _ALIO:
+        return None
+    seq = re.fullmatch(r'ALIO-([0-9]+)', _field(tender, 'tender_number') or '')
+    if not seq or _field(tender, 'url') != f'https://www.alio.go.kr/occasional/bidDtl.do?seq={seq[1]}':
+        return None
+    try:
+        proof = json.loads(_field(tender, 'extra_data') or '{}')['notice_verification']
+        ref = proof['g2b_ref']
+        if (isinstance(ref, list) and len(ref) == 2 and re.fullmatch(r'R[0-9]{2}BK[0-9]{8}', ref[0])
+                and re.fullmatch(r'[0-9]{3}', ref[1])):
+            return ref[0], int(ref[1])
+    except (TypeError, ValueError, KeyError, RecursionError):
+        return None
+
+
+def _bid_edition(tender):
+    number = _field(tender, 'tender_number') or ''
+    order = _REVISION.search(number) or _ORD.search(_field(tender, 'url') or '')
+    return _REVISION.sub('', number), int(order[1]) if order else 0
+
+
+def linked_alio_inactive(tenders, now=None):
+    """원문에 연결된 입찰이 취소·대체되면 출처 필터 밖의 후속 차수도 확인한다."""
+    from sqlalchemy import String, column, values
+    from database import Tender
+
+    by_number = defaultdict(list)
+    for t in tenders:
+        if t.source_site == _ALIO and (ref := alio_reference(t)):
+            by_number[ref[0]].append((ref[1], t))
+    inactive = {}
+    roots = list(by_number)
+    for start in range(0, len(roots), 2000):
+        keys = values(column('root', String)).data([(n,) for n in roots[start:start + 2000]]).cte('linked')
+        rows = Tender.query.with_entities(Tender.tender_number, Tender.url, Tender.status,
+                                          Tender.deadline_date).select_from(keys).join(
+            Tender, Tender.tender_number.between(keys.c.root, keys.c.root + '-999')
+        ).filter(Tender.source_site.in_(_G2B), Tender.status != '사전규격')
+        latest = {}
+        for row in rows:
+            number, order = _bid_edition(row)
+            if number not in latest or order > latest[number][0]:
+                latest[number] = order, row.status in ('취소', '취소공고'), row.deadline_date
+        for number, (order, cancelled, deadline) in latest.items():
+            for edition, original in by_number[number]:
+                if edition < order or (edition == order and cancelled):
+                    inactive[original.tender_number] = '취소' if cancelled else '이전 공고'
+                elif (now and edition == order and deadline and deadline < now
+                      and date_only_deadline(original) and original.deadline_date.date() == deadline.date()):
+                    inactive[original.tender_number] = '마감'
+    return inactive
+
+
+def _post_key(tender, *, linked=False):
     def get(key):
         return _field(tender, key)
     site = get('source_site')
@@ -39,18 +94,20 @@ def _post_key(tender):
     deadline = get('deadline_date')
     status = get('status') or '일반'
     if (not number or not isinstance(deadline, date)
-            or status not in ('일반', '등록공고', '실공고', '입찰공고', '재공고')):
+            or (not linked and status not in ('일반', '등록공고', '실공고', '입찰공고', '재공고'))):
         return None
     title = get('title') or ''
     if site in _G2B:
         revision = _REVISION.search(number) or _ORD.search(get('url') or '')
-        if revision and int(revision[1]):
+        if not linked and revision and int(revision[1]):
             return None
     elif site == _NIA and title.startswith('[조달입찰공고]'):
         title = re.sub(r'\s*-\s*(첨부)?파일\s*(있음|없음)$', '', title.removeprefix('[조달입찰공고]'))
     elif site != _ALIO and not number.startswith(_DIRECT_BIDS):
         return None
     agency = normalize_agency(get('demand_agency') or get('agency'))
+    if site in _G2B or site == _ALIO:
+        agency = re.sub(r'^(?:\(재\)|재단법인)', '', agency)
     title = normalize_title(title)
     if agency in ('', '-', '미상') or not title:
         return None
@@ -127,7 +184,7 @@ def detail_partner(tender):
     """상세에서 같은 짝의 다른 원문을 연다. 이력과 충돌한 두 마감 시각은 합치지 않는다."""
     if _incubator_key(tender):
         return incubator_partners([tender]).get(tender.id)
-    key = _post_key(tender)
+    key = _post_key(tender, linked=True)
     shared = (tender.url or '').startswith(_DGTP_DETAIL)
     if not key and not shared:
         return None
@@ -138,17 +195,19 @@ def detail_partner(tender):
     else:
         start = datetime.combine(key[2], time.min)
         query = query.filter(Tender.deadline_date >= start, Tender.deadline_date < start + timedelta(days=1))
-    candidates = [t for t in query if shared or _post_key(t) == key]
-    if len(candidates) != 2 or not any(t.id == tender.id for t in candidates):
-        return None
-    if len(unique_cross_posts(candidates)) == 1 and not inactive_notices(candidates):
-        return next(t for t in candidates if t.id != tender.id)
-    return None
+    candidates = current_notices([t for t in query if shared or _post_key(t, linked=True) == key])
+    aliases = {}
+    unique_cross_posts(candidates, aliases=aliases)
+    return next((t for t in candidates if aliases.get(t.id) == tender.id or aliases.get(tender.id) == t.id), None)
 
 
 def unique_cross_posts(tenders, *, aliases=None, keep_earliest=False, incubators=None):
     """일대일 교차 게시만 한 번 표시한다. aliases에 생략된 공고 ID → 대표 ID를 남긴다."""
     groups = defaultdict(list)
+    # 번호가 확인된 알리오는 제목이 같아도 다른 번호의 입찰과 짝짓지 않는다.
+    refs = {i: ref for i, t in enumerate(tenders) if _field(t, 'source_site') == _ALIO
+            and (ref := alio_reference(t))}
+    linked = set(refs.values())
     for i, tender in enumerate(tenders):
         url = _field(tender, 'url') or ''
         if url.startswith(_DGTP_DETAIL) and _ARTICLE_ID.search(url):
@@ -167,9 +226,14 @@ def unique_cross_posts(tenders, *, aliases=None, keep_earliest=False, incubators
             origin = 'startup' if date_only_deadline(tender) else 'municipal'
             groups[booking].append((i, origin))
             continue
-        key = _post_key(tender)
+        site = _field(tender, 'source_site')
+        ref = refs.get(i)
+        if linked and site in _G2B and (edition := _bid_edition(tender)) in linked:
+            ref = edition
+        key = _post_key(tender, linked=bool(ref))
         if key:
-            site = _field(tender, 'source_site')
+            if ref:
+                key = (ref, key)
             origin = 'g2b' if site in _G2B else site
             if _field(tender, 'tender_number').startswith(_DIRECT_BIDS):
                 origin = 'direct'
@@ -179,7 +243,9 @@ def unique_cross_posts(tenders, *, aliases=None, keep_earliest=False, incubators
         origins = {origin for _, origin in rows}
         if len(rows) == 2 and len(origins) == 2 and ('g2b' in origins or origins in ({'direct', _ALIO}, {'ktpa', 'dgtp'}, {'startup', 'municipal'})):
             first, second = rows[0][0], rows[1][0]
-            if rows[0][1] == 'ktpa' or ('ktpa' not in origins and not keep_earliest and date_only_deadline(tenders[first])):
+            prefer_g2b = first in refs and rows[1][1] == 'g2b'
+            if rows[0][1] == 'ktpa' or ('ktpa' not in origins and not keep_earliest
+                                        and (prefer_g2b or date_only_deadline(tenders[first]))):
                 first, second = second, first
             hidden.add(second)
             if aliases is not None:
@@ -225,7 +291,7 @@ def alio_cancellations(active):
     # 검색 조건 밖의 동명 글까지 한꺼번에 확인해야 잘못 짝짓지 않는다.
     rows = Tender.query.with_entities(
         Tender.tender_number, Tender.title, Tender.agency, Tender.announced_date,
-        Tender.deadline_date, Tender.status,
+        Tender.deadline_date, Tender.status, Tender.source_site, Tender.extra_data, Tender.url,
     ).filter(Tender.source_site == _ALIO, Tender.deadline_date.in_(deadlines))
     groups = defaultdict(list)
     for row in rows:
@@ -239,7 +305,8 @@ def alio_cancellations(active):
             title = re.sub(r'^\[취소공고([a-z0-9-]+)\]', r'[\1]', title)
             title = re.sub(r'^(?:\[취소공고\]|\(취소공고\))', '', title)
         if title:
-            groups[(row.agency, row.deadline_date, title)].append(
+            ref = alio_reference(row)
+            groups[(row.agency, row.deadline_date, title, ref[0] if ref else None)].append(
                 (int(number[1]), row.announced_date, cancelled, row.tender_number))
     removed = set()
     for events in groups.values():
@@ -252,7 +319,7 @@ def alio_cancellations(active):
     return removed
 
 
-def inactive_notices(tenders):
+def inactive_notices(tenders, *, now=None):
     """공고번호별로 취소·대체 여부를 반환한다. 원래 상태와 사용자 이력은 보존한다."""
     from sqlalchemy import String, column, values
     from database import Tender
@@ -279,6 +346,7 @@ def inactive_notices(tenders):
     # 원번호부터 -999까지 범위를 조회해 차수 누락과 공고별 추가 쿼리를 피한다.
     inactive = {t.tender_number: '취소' for t in tenders if cancelled(t)}
     inactive.update(dict.fromkeys(alio_cancellations(active), '취소'))
+    inactive.update(linked_alio_inactive(active, now))
     latest = {}
     roots = list(by_root)
     for start in range(0, len(roots), 2000):
@@ -310,9 +378,9 @@ def inactive_notices(tenders):
     return inactive
 
 
-def current_notices(tenders):
+def current_notices(tenders, *, now=None):
     """기본 목록은 취소되거나 후속 차수로 대체된 공고를 제외한다."""
-    inactive = inactive_notices(tenders)
+    inactive = inactive_notices(tenders, now=now)
     return [t for t in tenders if t.tender_number not in inactive and not getattr(t, 'application_closed', False)]
 
 

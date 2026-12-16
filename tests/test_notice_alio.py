@@ -347,3 +347,71 @@ def test_legacy_bid_revised_in_place_uses_the_official_url_order(cross_check):
     db.execute("UPDATE tenders SET url=?, status='변경공고' WHERE id=200683", (_BID[:-1] + '1',))
     assert with_alio_deadline(db, saved, review).get('invalidate_alio') is True
 
+
+def test_alio_link_survives_existing_deadline_and_list_refresh(cross_check, monkeypatch):
+    from types import SimpleNamespace
+    import notice_audit as audit
+    db, row, _ = cross_check
+    audit.ensure_schema(db)
+    deadline = '2026-12-21 23:59:59.000000'
+    db.execute('UPDATE tenders SET deadline_date=? WHERE id=?', (deadline, row['id']))
+    row = db.execute('SELECT * FROM tenders WHERE id=?', (row['id'],)).fetchone()
+    page = _page(monkeypatch, _sample(refrUrl=_BID, bidInfoEndDt='2026.12.21'))
+    result = audit.assess(row, page)
+    assert result['g2b_ref'] == _REF and 'deadline' not in result
+    assert audit.store(db, [(row, result)]) == 1
+    updated = dict(db.execute('SELECT * FROM tenders WHERE id=?', (row['id'],)).fetchone())
+    assert updated['deadline_date'] == deadline
+    assert updated['extra_data'] and json.loads(updated['extra_data'])['notice_verification']['g2b_ref'] == list(_REF)
+    assert audit.summary(db)['deadlines'] == 0
+
+    updated['deadline_date'] = datetime.fromisoformat(deadline)
+    ex = SimpleNamespace(**updated)
+    refresh = dict(extra_data='{"keep": 1}', deadline_date=ex.deadline_date)
+    audit.preserve_review(ex, refresh)
+    data = json.loads(refresh['extra_data'])
+    assert data['keep'] == 1 and data['notice_verification']['g2b_ref'] == list(_REF)
+    for field, value in [('title', '새 공고'), ('url', _URL + '9'), ('status', '취소공고'),
+                         ('announced_date', '2026-12-11'), ('agency', '다른 기관'),
+                         ('source_site', '다른 출처'), ('tender_number', 'ALIO-3607180')]:
+        changed = {field: value}
+        audit.preserve_review(ex, changed)
+        assert 'g2b_ref' not in (changed['extra_data'] or '')
+
+
+def test_alio_link_updates_preserve_other_proof_and_clear_only_on_matched_absence(cross_check):
+    import notice_audit as audit
+    db, row, review = cross_check
+    saved = _supplemented_row(db, row, review)
+    verified = dict(matched=True, state='ok', checked_at='2026-12-15 08:30:00')
+    for ref in [_REF, (_REF[0], '001')]:
+        audit._save_proof(db, saved, dict(verified, g2b_ref=ref))
+        saved = db.execute('SELECT * FROM tenders WHERE id=?', (row['id'],)).fetchone()
+        proof = json.loads(saved['extra_data'])['notice_verification']
+        assert proof.get('g2b_ref') == list(ref)
+        assert proof['deadline_source'] == '나라장터 대조'
+        assert saved['deadline_date'] == '2026-12-21 16:00:00.000000'
+    before = db.total_changes
+    audit._save_proof(db, saved, dict(verified, matched=False))
+    audit._save_proof(db, saved, dict(verified, state='retry'))
+    audit._save_proof(db, saved, dict(verified, g2b_ref=proof['g2b_ref']))
+    assert db.total_changes == before
+    audit._save_proof(db, saved, audit.assess(saved, {'match': True, 'text': ''}))
+    updated = db.execute('SELECT * FROM tenders WHERE id=?', (row['id'],)).fetchone()
+    proof = json.loads(updated['extra_data'])['notice_verification']
+    assert 'g2b_ref' not in proof and proof['deadline_source'] == '나라장터 대조'
+    assert updated['deadline_date'] == saved['deadline_date']
+
+
+@pytest.mark.parametrize('changes,review_changes', [
+    ({'source_site': '다른 출처'}, {}), ({'tender_number': 'ALIO-3607178'}, {}),
+    ({'url': _URL + '&seq=9'}, {}), ({}, {'matched': False}), ({}, {'state': 'failed'}),
+    ({}, {'g2b_ref': [_REF[0], 1]}), ({}, {'g2b_ref': [_REF[0], '00']}),
+    ({}, {'g2b_ref': ['R26BD01894121', '000']}), ({}, {'g2b_ref': ['잘못된 번호']}),
+])
+def test_unverified_reference_cannot_create_link(cross_check, changes, review_changes):
+    import notice_audit as audit
+    db, row, review = cross_check
+    before = db.total_changes
+    audit._save_proof(db, dict(row, **changes), dict(review, **review_changes))
+    assert db.total_changes == before

@@ -88,13 +88,23 @@ def diagnose(tender, user_id):
         return result
 
     sections, aliases = dashboard_candidates(as_of, prefs, dismissed)
+    representative = aliases.get(tender.id, tender.id)
+    if any(aliases.get(tid, tid) == representative for tid in dismissed):
+        result.update(verdict='걸러짐', reasons=['같은 공고의 다른 출처에서 직접 제외함'])
+        return result
     if tender.id in aliases:
-        result.update(verdict='묶임', reasons=[f'같은 공고가 여러 곳에 게시되어 {aliases[tender.id]}번으로 표시'])
+        result.update(verdict='묶임', reasons=[f'같은 공고가 여러 곳에 게시되어 {representative}번으로 묶임'])
         return result
     pool = sections[section]
     if tender.id not in {t.id for t in pool}:
         result.update(verdict='걸러짐', reasons=['취소 또는 후속 차수가 확인된 공고'])
         return result
+    from recommendation_feedback import feedback_matches
+    feedback = feedback_matches(user_id, pool)
+    if tender.id in feedback:
+        result.update(verdict='걸러짐', reasons=['사업영역이 다름으로 제외한 공고와 유사해 추천에서 숨김'])
+        return result
+    pool = [t for t in pool if t.id not in feedback]
     scorer = Scorer(user_id)
     scores = scorer.score(pool)
     ranked = scorer.sort(pool, scores)

@@ -61,6 +61,19 @@
 
         <div id="hs-today" class="hs-today" hidden></div>
 
+        <details id="feedback-hidden" class="hs-card text-sm" hidden>
+            <summary class="cursor-pointer px-4 py-3 font-semibold">제외 성향으로 숨긴 공고 <span id="feedback-count">0</span>건</summary>
+            <p class="px-4 pb-3 text-xs leading-relaxed text-gray-600">
+                공고를 열면 읽음으로 기록됩니다. 복원해도 읽음 여부와 추천 순위에 따라 바로 보이지 않을 수 있습니다.
+            </p>
+            <ul id="feedback-list"></ul>
+            <div class="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2">
+                <span id="feedback-progress" class="text-xs text-gray-600" role="status"></span>
+                <button type="button" id="feedback-more" class="hs-link py-2 font-semibold" aria-controls="feedback-list" onclick="showMoreFeedback()" hidden>더 보기</button>
+            </div>
+        </details>
+        <p id="feedback-status" role="status" class="empty:hidden text-sm text-gray-700"></p>
+
         <div class="hs-toolbar">
             <span id="list-caption">불러오는 중…</span>
             <label for="dash-sort" class="hs-sr">정렬</label>
@@ -87,5 +100,5 @@ function gotoSearch(filter) {
 </script>
 <script>const HS_USER_ID = {{ g.user.id }};</script>
 <script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
-<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+<script src="{{ url_for('static', filename='js/dashboard.js', v='20261216-1') }}"></script>
 {% endblock %}

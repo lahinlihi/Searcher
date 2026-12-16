@@ -1,0 +1,114 @@
+"""추천공고의 개인별 숨김과 복원 동작을 오프라인에서 확인한다."""
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_hidden_feedback_panel_starts_closed():
+    html = (ROOT / 'templates/dashboard.html').read_text(encoding='utf8')
+    panel = html.split('<details id="feedback-hidden"', 1)[-1].split('>', 1)[0]
+    assert 'hidden' in panel and 'open' not in panel
+    assert '제외 성향으로 숨긴 공고' in html
+    assert html.count('id="feedback-more"') == 1 and 'aria-controls="feedback-list"' in html
+
+
+def test_restore_or_dismiss_refreshes_recommendations_without_storing_evidence():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js 미설치')
+    script = r"""
+    const assert = require('node:assert/strict');
+    const run = file => require('node:vm').runInThisContext(require('node:fs').readFileSync(file, 'utf8'));
+    const el = {}, store = {}, calls = [];
+    global.document = {addEventListener() {}, getElementById: id => el[id] ??= {}};
+    global.window = {addEventListener() {}};
+    global.localStorage = {getItem: k => store[k], setItem: (k,v) => store[k]=v, removeItem: k => delete store[k]};
+    global.HS_USER_ID = 7;
+    store.dashboard_cache_v5_u7 = '이전 추천';
+    store.dashboard_cache_v6_u8 = '다른 사용자';
+    run('static/js/common.js');
+    run('static/js/dashboard.js');
+    renderList = renderKeywords = updateCounts = () => {};
+    let allowed = false, items = [{id: 3, title: '<test>', reason: '사업영역이 다름',
+                                    examples: [{id: 5, title: '사례&예시'}]}];
+    global.fetch = async (url, options) => {
+        calls.push(url);
+        if (url.endsWith('/recommendation-override')) {
+            assert.equal(options.method, 'PUT');
+            if (allowed) items = [];
+            return {ok: true, json: async () => ({ok: allowed})};
+        }
+        const hidden = [...items];
+        if (items.length && '/api/cases/similar' === url) hidden.push({...items[0], id: 8});
+        if (items.length && '/api/dashboard/key-agencies' === url) hidden.push({...items[0], id: 9});
+        return {ok: true, json: async () => ({feedback_hidden: hidden})};
+    };
+    (async () => {
+        await loadDashboardData();
+        const list = el['feedback-list'], panel = el['feedback-hidden'];
+        assert.equal(panel.hidden, false);
+        for (const part of ['/tender/3"', '/tender/5"', '&lt;test&gt;', '사례&amp;예시', '사업영역이 다름', '추천 대상에 복원'])
+            assert.ok(list.innerHTML.includes(part), part);
+        assert.equal(store.dashboard_cache_v5_u7, undefined);
+        assert.equal(store.dashboard_cache_v6_u8, '다른 사용자');
+        assert.ok(!store.dashboard_cache_v6_u7.includes('사업영역이 다름'));
+        await Promise.all([loadSimilar(), loadKeyAgencies()]);
+        assert.equal(el['feedback-count'].textContent, '3');
+        assert.equal(list.innerHTML.split('/tender/3"').length, 2);
+        assert.ok(list.innerHTML.includes('/tender/8"') && list.innerHTML.includes('/tender/9"'));
+        const button = {closest: () => null};
+        await restoreRecommendation(3, button);
+        assert.equal(button.disabled, false);
+        assert.match(el['feedback-status'].textContent, /다시 시도/);
+        assert.equal(panel.hidden, false);
+        // 늦게 도착한 복원 전 응답 때문에 근거 목록이 되살아나지 않아야 한다.
+        let release;
+        const initial = items, fetchNow = fetch;
+        global.fetch = () => new Promise(resolve => { release = resolve; });
+        const oldRequest = loadDashboardData();
+        global.fetch = fetchNow;
+        allowed = true;
+        calls.length = 0;
+        await Promise.all([restoreRecommendation(3, button), restoreRecommendation(3, button), restoreRecommendation(3, {})]);
+        const reload = ['/api/dashboard?fresh=1', '/api/cases/similar', '/api/dashboard/key-agencies'];
+        assert.deepEqual(calls, ['/api/tenders/3/recommendation-override', ...reload]);
+        release({ok: true, json: async () => ({feedback_hidden: initial})});
+        await oldRequest;
+        assert.equal(panel.hidden, true);
+        assert.equal(list.innerHTML, '');
+        calls.length = 0;
+        await _dismissWithReasons(23, button, ['field']);
+        assert.deepEqual(calls, ['/api/tenders/23/dismiss', ...reload]);
+        // 119건은 10건씩 표시하고 끝에 9건이 남는다. 새 요청 없이 이미 받은 항목에서 더 본다.
+        items = Array.from({length:119}, (_,i) => ({...initial[0], id: 100+i, type: i ? 'similar' : 'spec',
+            examples: i ? [...initial[0].examples,{id:6,title:'사례 2'}] : initial[0].examples}));
+        await loadDashboardData();
+        const more = el['feedback-more'];
+        const shown = () => list.innerHTML.match(/onclick="restoreRecommendation/g).length;
+        assert.equal(shown(), 10);
+        assert.match(list.innerHTML, /사전규격/);
+        assert.match(list.innerHTML, /유사/);
+        assert.match(el['feedback-progress'].textContent, /119건 중 10건/);
+        assert.equal(more.hidden, false);
+        let focused = false;
+        list.children = {10: {querySelector: () => ({focus: () => { focused = true; }})}};
+        for (let step=2; step<=11; step++) {
+            showMoreFeedback();
+            assert.equal(shown(), step*10);
+        }
+        assert.equal(focused, true);
+        assert.match(more.textContent, /9건/);
+        showMoreFeedback();
+        assert.equal(shown(), 119);
+        assert.equal(more.hidden, true);
+        resetFeedbackLimit();
+        assert.equal(shown(), 10);
+        assert.equal(calls.length, 5);
+    })().catch(err => {console.error(err); process.exitCode = 1});
+    """
+    subprocess.run([node, '-e', script], cwd=ROOT, check=True, timeout=10)

@@ -10,7 +10,7 @@ from time import monotonic
 from flask import current_app
 
 from database import Bookmark, CrawlLog, Tender, db
-from deduplication import alio_cancellations, procurement_version, unique_cross_posts
+from deduplication import alio_cancellations, linked_alio_inactive, procurement_version, unique_cross_posts
 from trend_fields import classify
 from trend_terms import rank_topics
 from trend_visibility import visibility_rule, visibility_settings
@@ -141,6 +141,8 @@ def _read_window(previous_start, start, stop, scope):
         elif day and previous_start <= day < stop:
             originals[row.tender_number] = row
     updates, related, official = _editions(q, originals, versions, previous_start, stop)
+    for number in linked_alio_inactive(originals.values()):
+        originals.pop(number, None)
     cancelled = alio_cancellations(originals.values())
     eligible, removed = [], set()
     for row in originals.values():
@@ -227,7 +229,10 @@ def _catalog(previous_start, start, stop, scope, common_only, _version):
     ordered = sorted((r for r in rows if r.source_site in included),
                      key=lambda r: (r.announced_date, r.id))
     aliases = {}
-    records = unique_cross_posts(ordered, aliases=aliases, keep_earliest=True)
+    # 최초 공고일과 관심 이력은 유지하고 교차 게시 비교에는 변경된 차수·제목·마감을 쓴다.
+    matching = [updates[r.id]._replace(id=r.id) if r.id in updates else r for r in ordered]
+    unique_cross_posts(matching, aliases=aliases, keep_earliest=True)
+    records = [r for r in ordered if r.id not in aliases]
     counterparts = {aliases[r.id]: r for r in ordered if r.id in aliases}
     entries = []
     for base in reversed(records):

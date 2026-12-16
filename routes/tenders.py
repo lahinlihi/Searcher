@@ -1,5 +1,6 @@
 from flask import Blueprint, request, jsonify, g, current_app
-from database import db, Tender, CrawlLog, TenderMemo, DismissedTender, Filter
+from database import db, Tender, CrawlLog, TenderMemo, DismissedTender, Filter, RecommendationOverride
+from recommendation_feedback import split_recommendations
 from decorators import login_required, admin_required
 from scoring import load_user_prefs, load_interest_keywords
 from relevance import Scorer
@@ -234,14 +235,22 @@ def dashboard_section_queries(now):
             for name, conds in dashboard_section_conditions(now).items()}
 
 
+def recommendation_rows(rows, skip_ids, aliases=None, *, now=None):
+    """출처를 먼저 묶은 뒤 읽음·담기·제외를 대표에 적용한다."""
+    aliases = {} if aliases is None else aliases
+    display = unique_cross_posts(current_notices(rows, now=now), aliases=aliases)
+    skipped = skip_ids | {main for copy, main in aliases.items() if copy in skip_ids}
+    return [t for t in display if t.id not in skipped]
+
+
 def dashboard_candidates(now, prefs, skip_ids):
     """대시보드와 놓친 공고 진단에 같은 선별·묶음 규칙을 적용한다."""
-    filtered = {name: [t for t in _apply_interest_filters(query, prefs).all()
-                       if t.id not in skip_ids and not t.is_duplicate]
+    filtered = {name: [t for t in _apply_interest_filters(query, prefs).all() if not t.is_duplicate]
                 for name, query in dashboard_section_queries(now).items()}
+    filtered['pre_tenders'] = [t for t in filtered['pre_tenders'] if t.id not in skip_ids]
     aliases = {}
-    candidates = current_notices(filtered['urgent_tenders'] + filtered['recent_tenders'])
-    representatives = {t.id for t in unique_cross_posts(candidates, aliases=aliases)}
+    candidates = filtered['urgent_tenders'] + filtered['recent_tenders']
+    representatives = {t.id for t in recommendation_rows(candidates, skip_ids, aliases, now=now)}
     for name in ('urgent_tenders', 'recent_tenders'):
         filtered[name] = [t for t in filtered[name] if t.id in representatives]
     return filtered, aliases
@@ -288,8 +297,14 @@ def api_dashboard():
         handled = _handled(uid) if fresh_only else set()
         filtered, _ = dashboard_candidates(now, prefs, dismissed | handled)
         # 적합도(제품 계약서 3부): 구역을 합쳐 한 번에 점수를 낸다 — 좋은 사례 벡터를 한 번만 읽는다
-        scores = scorer.score([t for ts in filtered.values() for t in ts])
+        pool = [t for ts in filtered.values() for t in ts]
+        shown, hidden = split_recommendations(uid, pool)
+        if hidden:
+            response_data['feedback_hidden'] = hidden
+        scores = scorer.score(shown)
+        visible = {t.id for t in shown}
         for name, tenders in filtered.items():
+            tenders = [t for t in tenders if t.id in visible]
             matched += len(tenders)
             ordered = scorer.sort(tenders, scores)
             response_data[name] = [_scored_dict(t, prefs, scores[t.id]) for t in ordered[:DASHBOARD_TOP_N]]
@@ -337,8 +352,8 @@ def api_key_agencies():
         skip = _handled(uid) | {d.tender_id for d in DismissedTender.query.filter_by(user_id=uid).all()}
         # 더 긴 이름으로 후순위에 둔 발주처면(예: '서울' 중점, '서울시교육청' 후순위) 중점 발주처가 아니다
         rows = [t for t in _key_agency_candidates(keys, datetime.now())
-                if t.id not in skip and relevance.agency_mark(t.agency, t.demand_agency, marks) == relevance.MARK_KEY]
-        rows = unique_cross_posts(current_notices(rows))
+                if relevance.agency_mark(t.agency, t.demand_agency, marks) == relevance.MARK_KEY]
+        rows, hidden = split_recommendations(uid, recommendation_rows(rows, skip, now=datetime.now()))
         prefs = load_user_prefs(uid)
         scores = Scorer(uid).score(rows)
         # rows 는 수집일이 새로운 순 — 안정 정렬이라 점수가 같으면 그 순서가 남는다
@@ -350,7 +365,7 @@ def api_key_agencies():
             items.append(d)
         import reasons
         reasons.attach_flags(uid, items)
-        return jsonify({'agencies': keys, 'items': items})
+        return jsonify({'agencies': keys, 'items': items, 'feedback_hidden': hidden})
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -636,7 +651,7 @@ def api_tenders():
             found = [t for t in found if t.deadline_date or notice_status(t.title) != '취소공고']
         only_active = current_only and not args.get('status') and not unknown_only
         if only_active:
-            found = current_notices(found)
+            found = current_notices(found, now=now)
         elif include_unknown:
             # 상태 필터가 지정돼도 추가한 미확인 건은 취소·대체·접수종료를 제외한다.
             active = {t.id for t in current_notices([t for t in found if not t.deadline_date])}
@@ -751,6 +766,23 @@ def api_tender_memo_edit_delete(tender_id, memo_id):
         return jsonify({'error': str(e)}), 500
 
 
+def _allow_recommendation(tender_id):
+    from sqlalchemy.dialects.sqlite import insert
+    db.session.execute(insert(RecommendationOverride).values(
+        user_id=g.user.id, tender_id=tender_id).on_conflict_do_nothing())
+
+
+@bp.put('/api/tenders/<int:tender_id>/recommendation-override')
+@login_required
+def restore_recommendation(tender_id):
+    """해당 공고만 다시 후보로 허용한다. 직접 제외와 읽음 상태는 유지한다."""
+    if db.session.get(Tender, tender_id) is None:
+        return jsonify(error='공고를 찾을 수 없습니다.'), 404
+    _allow_recommendation(tender_id)
+    db.session.commit()
+    return jsonify(ok=True)
+
+
 @bp.route('/api/tenders/<int:tender_id>/dismiss', methods=['POST', 'DELETE'])
 @login_required
 def api_dismiss_tender(tender_id):
@@ -776,6 +808,7 @@ def api_dismiss_tender(tender_id):
                 return jsonify({'error': '제외하는 이유를 하나 이상 골라 주세요.'}), 400
             if not existing:
                 db.session.add(DismissedTender(user_id=g.user.id, tender_id=tender_id))  # type: ignore[call-arg]
+            RecommendationOverride.query.filter_by(user_id=g.user.id, tender_id=tender_id).delete()
             reasons.set_dismiss_reasons(g.user.id, tender_id, codes, commit=False)
             db.session.commit()            # 제외와 이유를 한 번에 — 하나만 저장되는 일이 없게
             return jsonify({'dismissed': True, 'reasons': codes})
@@ -783,6 +816,7 @@ def api_dismiss_tender(tender_id):
         else:  # DELETE — 관심없음 취소
             if existing:
                 db.session.delete(existing)
+                _allow_recommendation(tender_id)
                 db.session.commit()
             return jsonify({'dismissed': False})
     except Exception as e:

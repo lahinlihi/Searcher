@@ -14,7 +14,8 @@ import notice_quality
 from crawlers.base_crawler import listing_session
 from crawlers.official_notices import compare_official, official_status
 from notice_agencies import HrdAttachment, hrd_attachment, hrd_detail, kwater_detail, jeju_detail, jejutp_detail
-from notice_alio import alio_detail, alio_numbers, with_alio_deadline
+from deduplication import _ALIO
+from notice_alio import _DETAIL as _ALIO_DETAIL, alio_detail, alio_numbers, with_alio_deadline
 from notice_documents import (review_evidence, corroborated_receipt, attachment_text, match_document_number,
                               has_overprinted_title, scanned_text, board_number_conflict, board_numbers,
                               document_mismatch, specification_matches)
@@ -107,7 +108,7 @@ def _address_ok(url):
         return False
     host = urlsplit(url).hostname
     if host == 'www.alio.go.kr':
-        return bool(re.fullmatch(r'https://www\.alio\.go\.kr/occasional/bidDtl\.do\?seq=[0-9]{1,20}', url))
+        return bool(_ALIO_DETAIL.fullmatch(url))
     return (host not in ('fanfandaero.kr', 'ebid.ex.co.kr', 'ebid.lh.or.kr',
                          'ebid.korail.com') and not url.endswith((
                              'bsnsPblanc', 'BD_CODE=gosi_notice', 'BBSMSTR_000000000003', '/SHNTS005M0.do')))
@@ -449,7 +450,10 @@ def preserve_review(ex, updates):
                 proof.pop(key, None)
         elif proof.get('deadline'):
             updates.pop('deadline_date', None)
-        if any(key in proof for key in ('budget', 'eligibility', 'deadline')):
+        if 'g2b_ref' in proof and any(field in updates and updates[field] != getattr(ex, field)
+                                      for field in ('agency', 'source_site', 'tender_number')):
+            proof.pop('g2b_ref')
+        if any(key in proof for key in _PROOF_FIELDS):
             data['notice_verification'] = proof
         else:
             data.pop('notice_verification', None)
@@ -479,12 +483,30 @@ CREATE TABLE IF NOT EXISTS notice_rounds(
 CREATE TABLE IF NOT EXISTS notice_official(site TEXT PRIMARY KEY, checked_at TEXT NOT NULL, report TEXT NOT NULL);
 """
 _COLUMNS = 'id,source_site,title,tender_number,url,status,announced_date,deadline_date,extra_data'
+_PROOF_FIELDS = ('deadline', 'budget', 'eligibility', 'g2b_ref')
 _EVIDENCE = ('checked_at', 'incubator_verified', 'deadline', 'date_only', 'deadline_source', 'deadline_evidence',
              'budget', 'budget_evidence', 'budget_source', 'eligibility', 'eligibility_source', 'filename')
 
 
 def ensure_schema(conn):
     conn.executescript(_CHECKS + notice_queue.SCHEMA + notice_quality.SCHEMA)
+
+
+def _alio_reference(row, result, prior, proof):
+    """마감 보완과 독립적으로 확인한 알리오 연결을 갱신한다. 반환값은 기존 연결의 철회 여부다."""
+    if row['source_site'] != _ALIO or result['state'] not in ('ok', 'empty', 'manual'):
+        return False
+    seq = _ALIO_DETAIL.fullmatch(row['url'] or '')
+    if not seq or row['tender_number'] != 'ALIO-' + seq[1]:
+        return False
+    if 'g2b_ref' not in result:
+        return prior.pop('g2b_ref', None) is not None
+    ref = result['g2b_ref']
+    if (isinstance(ref, (tuple, list)) and len(ref) == 2 and all(isinstance(v, str) for v in ref)
+            and re.fullmatch(r'R[0-9]{2}BK[0-9]{8}', ref[0]) and re.fullmatch(r'[0-9]{3}', ref[1])
+            and list(ref) != prior.get('g2b_ref')):
+        proof['g2b_ref'] = list(ref)
+    return False
 
 
 def _save_proof(conn, row, result):
@@ -528,11 +550,13 @@ def _save_proof(conn, row, result):
         deadline = None
         for k in ('deadline', 'deadline_source', 'deadline_evidence', 'date_only'):
             prior.pop(k, None)
-    if not retracted and deadline == row['deadline_date'] and not any(k in proof for k in ('deadline', 'budget', 'eligibility')):
+    if 'g2b_ref' in prior or 'g2b_ref' in result:
+        retracted = _alio_reference(row, result, prior, proof) or retracted
+    if not retracted and deadline == row['deadline_date'] and not any(k in proof for k in _PROOF_FIELDS):
         return prior
     # 재확인 때 파일 판독이 실패하더라도 이미 확인한 근거는 사라지지 않는다.
     merged = {**prior, **proof}
-    if any(k in merged for k in ('deadline','budget','eligibility')):
+    if any(k in merged for k in _PROOF_FIELDS):
         data['notice_verification'] = merged
     else:
         data.pop('notice_verification', None)

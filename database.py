@@ -253,6 +253,15 @@ class DismissedTender(db.Model):
     tender = db.relationship('Tender', backref=db.backref('dismissed_by', lazy=True))
 
 
+class RecommendationOverride(db.Model):
+    """자동 제외에서 복원한 개별 공고. 관심공고나 자격 판정으로 간주하지 않는다."""
+    __tablename__ = 'recommendation_overrides'
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), primary_key=True)
+    tender_id = db.Column(db.Integer, db.ForeignKey('tenders.id'), primary_key=True)
+    user = db.relationship('User', backref=db.backref('recommendation_overrides', cascade='all, delete-orphan'))
+    tender = db.relationship('Tender', backref=db.backref('recommendation_overrides', cascade='all, delete-orphan'))
+
+
 class TrendPreference(db.Model):
     """사용자가 동향에서만 숨기는 조건. 상세검색 필터 및 추천 설정과 독립이다."""
     __tablename__ = 'trend_preferences'
