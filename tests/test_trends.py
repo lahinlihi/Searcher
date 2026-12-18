@@ -283,9 +283,9 @@ def test_overview_skips_keyword_ranking_and_respects_new_records(tenders_app, ma
     calls = []
     original = trends.rank_topics
 
-    def counted(*args):
+    def counted(*args, **kwargs):
         calls.append(args[-1])
-        return original(*args)
+        return original(*args, **kwargs)
 
     monkeypatch.setattr(trends, 'rank_topics', counted)
     make_tender(announced_date=datetime.now() - timedelta(days=1), title='돌봄 서비스')
@@ -350,3 +350,151 @@ def test_topics_requested_once_and_failure_does_not_block_other_tabs():
     });
     """
     subprocess.run([node, '-e', script], cwd=Path(__file__).resolve().parents[1], check=True, timeout=10)
+
+
+def test_hide_one_trend_topic_is_personal_and_reversible(
+        tenders_app, client, make_user, login, make_tender, bookmark):
+    me, other = make_user(), make_user()
+    row = make_tender(title='정보시스템 유지보수', announced_date=datetime.now() - timedelta(days=1))
+    bookmark(me, row)
+    url = '/api/trends/hidden-topics'
+    change = dict(topic='유지보수', hidden=True)
+    def read(extra=''):
+        return client.get('/api/trends?common=0&mode=popular' + extra).get_json()
+    def names(report):
+        return {t['name'] for t in report['topics']}
+
+    assert client.put(url, json=change).status_code in (401, 403)
+    login(me)
+    assert client.put('/api/trends/preferences', json=dict(fields=[], keywords=['도시광산'])).status_code == 200
+    before = read()
+    for body in [None, {}, {**change, 'user_id': other.id}, {**change, 'hidden': 'false'},
+                 {**change, 'topic': []}, {**change, 'topic': ' '}, {**change, 'topic': '가' * 41}]:
+        assert client.put(url, json=body).status_code == 400
+    for _ in range(2):
+        reply = client.put(url, json=change)
+        assert reply.status_code == 200 and 'no-store' in reply.headers['Cache-Control']
+    after = read()
+    assert after['visibility']['hidden_topics'] == ['유지보수']
+    assert names(after) == {'정보시스템'}
+    assert not after['topics'][0]['related']
+    assert after['visibility']['keywords'] == ['도시광산']
+    for key in ('total', 'topic_total', 'previous', 'bookmarked', 'daily', 'fields'):
+        assert after[key] == before[key]
+    assert names(read('&show_hidden=1')) == names(before) == {'유지보수', '정보시스템'}
+    assert names(read('&days=30')) == {'정보시스템'}
+    login(other)
+    assert names(read()) == names(before) and not read()['visibility']['hidden_topics']
+    login(me)
+    assert client.put(url, json={**change, 'topic': '정보시스템'}).status_code == 200
+    assert not read()['topics']
+    for _ in range(2):
+        assert client.put(url, json={**change, 'hidden': False}).status_code == 200
+    assert names(read()) == {'유지보수'}
+    assert read()['visibility']['hidden_topics'] == ['정보시스템']
+
+
+def test_market_work_groups_preserve_full_paths_basis_and_periods(app, make_tender, make_user, bookmark):
+    def bid(day, large, middle, detail, title='위탁업무'):
+        return make_tender(announced_date=ago(day), title=title, extra_data=json.dumps(dict(
+            pubPrcrmntLrgClsfcNm=large, pubPrcrmntMidClsfcNm=middle, pubPrcrmntClsfcNm=detail)))
+    ict = '정보화·디지털'
+    prev = bid(9, 'ICT 서비스', '운영 및 유지관리', '운영위탁서비스')
+    bid(9, 'ICT 서비스', '시스템 개발', '개발서비스')
+    bid(2, 'ICT 서비스', '운영 및 유지관리', '운영위탁서비스')
+    bid(1, 'ICT 서비스', '운영 및 유지관리', '전산장비유지관리서비스')
+    bid(1, '기술용역', '기타', '자문서비스')
+    bid(3, 'ICT 서비스', '기타', '자문서비스')
+    bid(5, 'ICT 서비스', '', '데이터서비스')
+    make_tender(announced_date=ago(2), source_site='일반기관', title='정보시스템 유지보수')
+    me, other = make_user(), make_user()
+    bookmark(me, prev)
+    def report(uid, **opts):
+        return build_trends(uid, common_only=False, today=TODAY, mode='popular', **opts)
+    data = report(me.id)
+    assert data['work_groups'] == report(other.id)['work_groups']
+    assert (data['total'], data['previous']) == (6, 2)
+    groups = {tuple(r['path']): (r['count'], r['previous']) for r in data['work_groups']}
+    assert groups[ict, '운영 및 유지관리'] == (2, 1)
+    assert groups[ict, '운영 및 유지관리', '운영위탁서비스'] == (1, 1)
+    assert groups[ict, '기타'] == groups['기술용역', '기타'] == (1, 0)
+    assert groups[ict, '기타', '자문서비스'] == groups['기술용역', '기타', '자문서비스'] == (1, 0)
+    assert groups[ict, '시스템 개발', '개발서비스'] == (0, 1)
+    assert groups[ict, '', '데이터서비스'] == (1, 0)
+    assert sum(t[0] for p,t in groups.items() if len(p)==2) == 4
+    assert sum(t[0] for p,t in groups.items() if len(p)==3) == 5
+    assert not report(me.id, scope='direct')['work_groups']
+    selected = report(me.id, field=ict, middle='운영 및 유지관리', detail='운영위탁서비스')
+    assert (selected['topic_total'], selected['topic_previous']) == (1, 1)
+    assert selected['topics'][0]['count'] == 1
+    assert report(me.id, field=ict, middle='운영 및 유지관리')['topic_total'] == 2
+    assert report(me.id, field=ict, detail='데이터서비스')['topic_total'] == 1
+    assert report(me.id, field=ict)['topic_total'] == 5
+
+
+def test_work_group_selection_requires_valid_parent(tenders_app, client, login, make_user):
+    login(make_user())
+    for args in ('middle=abc', 'detail=abc', 'field=abc&middle=' + 'a'*101):
+        assert client.get('/api/trends?' + args).status_code == 400
+
+
+def test_work_table_switching_filters_and_sorting():
+    import shutil
+    import subprocess
+    from pathlib import Path
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js 미설치')
+    script = r"""
+    const assert = require('node:assert/strict');
+    global.location = {search: ''};
+    global.window = {};
+    global.safeHtml = s => String(s).replaceAll('<', '&lt;');
+    require('./static/js/trend-work.js');
+    const w = window.trendWork;
+    const row = (path, count, previous) => ({path, count, previous, samples: []});
+    const report = {total: 50, previous: 40,
+        fields: [{name:'디지털', count:40, previous:30}, {name:'기술용역', count:10, previous:10}],
+        work_groups: [row(['디지털','기타'],5,3),row(['기술용역','기타'],6,9),
+            row(['디지털','관리'],20,25),row(['디지털','관리','장비'],13,24),
+            row(['디지털','관리','위탁'],7,1),row(['디지털','기타','<예시>'],5,3)]};
+    let t = w.table(report);
+    assert.deepEqual(t.rows.map(r => r.count), [5,6,20]);
+    assert.match(t.html, /19건/);
+    w.set('sort', 'count');
+    assert.deepEqual(w.table(report).rows.map(r => r.count), [20,6,5]);
+    w.set('sort', 'growth');
+    w.set('level', 'detail');
+    w.set('parent', '디지털');
+    w.set('branch', '관리');
+    t = w.table(report);
+    assert.deepEqual(t.rows.map(r => r.name), ['위탁','장비']);
+    assert.deepEqual(t.rows[0].path, ['디지털','관리','위탁']);
+    w.set('parent', '기술용역');
+    assert.equal(w.table(report).rows.length, 0);
+    w.set('level','large');
+    assert.equal(w.table(report).rows.length, 2);
+    assert.equal(report.fields[0].name, '디지털');
+    const samples = [1, 2, 3, 4].map(id => ({id}));
+    assert.deepEqual(w.examples({samples}, [{samples}, {samples:[{id:7}]}, {samples:[]}])
+        .map(t => t.id), [1, 7, 2, 3]);
+    """
+    subprocess.run([node, '-e', script], cwd=Path(__file__).resolve().parents[1], check=True, timeout=10)
+
+
+def test_top_issuer_is_compared_against_the_same_issuer_in_both_periods():
+    from trends import _work_groups
+    def rows(issuers):
+        return [dict(field='정보화·디지털', middle='운영 및 유지관리', detail='운영위탁서비스',
+                     basis='official', agency=issuer, id=i) for i, issuer in enumerate(issuers)]
+    now = rows(['한전KDN(주)'] * 37 + ['한전 KDN'] + ['시청'] * 13 + ['도청', '미상'])
+    old = rows(['한전KDN'] * 10 + ['도청'] * 17)
+    for group in _work_groups((now, old)):
+        assert (group['count'], group['previous']) == (53, 27)
+        assert (group['agencies'], group['previous_agencies']) == (3, 2)
+        assert group['leader'] == dict(name='한전KDN(주)', count=38, previous=10)
+        assert [r['agency'] for r in group['samples'][:3]] == ['한전KDN(주)', '시청', '도청']
+    for group in _work_groups((rows(['기타', '미상']), old)):
+        assert group['agencies'] == 0 and group['leader'] is None
+    for group in _work_groups(([], old)):
+        assert group['count'] == 0 and group['previous_agencies'] == 2 and group['leader'] is None

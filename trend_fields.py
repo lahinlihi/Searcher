@@ -104,6 +104,7 @@ def classify(source_site: str, title: str, metadata: dict) -> dict:
             names = [large, _label(data.get('pubPrcrmntMidClsfcNm'), subcategory=True),
                      _label(data.get('pubPrcrmntClsfcNm'), subcategory=True)]
             return dict(field=_OFFICIAL.get(_compact(large), large), basis='official',
+                        middle=names[1], detail=names[2],
                         original=' → '.join(filter(None, names)), evidence='나라장터 공공조달 대분류')
 
     for key in _AGENCY_KEYS:

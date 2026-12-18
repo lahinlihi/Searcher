@@ -56,7 +56,7 @@ async function loadRuns() {
         sel.innerHTML = '<option value="">생성된 시사점 없음</option>';
         document.getElementById('insight-list').innerHTML =
             '<p class="text-gray-400 text-sm text-center py-8">' +
-            '생성된 시사점이 없습니다. [지금 생성]을 누르거나 07:30 자동 생성을 기다리세요.</p>';
+            '생성된 시사점이 없습니다. [빈자리 채우기]을 누르거나 07:30 자동 생성을 기다리세요.</p>';
         return;
     }
     sel.innerHTML = runs.map(r =>
@@ -66,11 +66,14 @@ async function loadRuns() {
 }
 
 async function loadRun() {
-    const date = document.getElementById('run-select').value;
+    const select = document.getElementById('run-select');
+    const date = select.value;
+    if (date !== RUN_DATE && hasEdits()) { select.value = RUN_DATE; return; }
     const data = await api('/api/newsletter/run' + (date ? `?date=${date}` : ''));
     RUN_DATE = data.run_date;
     ITEMS = data.items || [];
     render();
+    refreshSummary();
 }
 
 /* ── 렌더 ─────────────────────────────────────────────── */
@@ -97,41 +100,57 @@ function lintBadges(it) {
     return html;
 }
 
+function visibleItems() {
+    const active = ITEMS.filter(i => i.status !== 'skipped');
+    return focusActive() ? active.slice(0, FOCUS.focus.count) : active;
+}
+
+function approvalTargets() {
+    return visibleItems().filter(i => i.status === 'pending' && i.lint_ok);
+}
+
+const signalLabel = {like:'개별 승인', duplicate:'중복', dislike:'관심 없음', once:'이번만 제외'};
+
 function card(it) {
     const st = STATUS_LABEL[it.status] || STATUS_LABEL.pending;
-    const blocked = !it.lint_ok;
+    const blocked = !it.lint_ok || it.status !== 'pending';
     const points = it.points || [];
 
     return `
 <div class="card" data-id="${it.id}">
-  <div class="card-body space-y-3">
+  <div class="px-4 py-3 space-y-2">
 
     <div class="flex flex-wrap items-start justify-between gap-2">
-      <div class="min-w-0">
+      <div class="min-w-0 flex-1" style="min-width:min(100%,260px)">
+        <button type="button" class="text-left text-sm font-semibold hover:text-blue-700" onclick="cardEl(${it.id}).querySelector('details').toggleAttribute('open')">${esc(it.headline || it.topic)}</button>
+        <p class="text-xs text-gray-600 my-1 line-clamp-2"><strong>${it.synthesis ? '시사점' : it.closing ? '판단 재료' : '사실'}</strong> · ${esc(it.synthesis || it.closing || points[0] || '')}</p>
         <div class="flex items-center gap-2 flex-wrap">
           <span class="text-xs font-semibold px-2 py-0.5 rounded border ${st.cls}">${st.text}</span>
           <span class="text-xs text-gray-500">${esc(it.category || '')}</span>
-          <span class="text-xs text-gray-400">${esc(it.mode === 'interpretation' ? '해석 포함' : '사실 중심')}</span>
-          <span class="text-xs text-gray-400">${esc(it.model || '')}</span>
+          <span class="text-xs text-gray-400">${it.synthesis ? '해석 포함' : '사실 중심'}${it.editor_signal ? ' · ' + esc(signalLabel[it.editor_signal]) : ''}</span>
+          <span class="text-xs text-gray-400">${it.lint_ok ? '' : '검사 차단'}</span>
           ${it.closeness !== null && it.closeness !== undefined
             ? `<span class="text-xs font-semibold px-2 py-0.5 rounded border bg-blue-50 text-blue-800 border-blue-200" title="내가 정한 주제와 이 토픽 제목들의 가까움">주제 가까움 ${Math.round(it.closeness)}%</span>` : ''}
         </div>
-        <p class="text-xs text-gray-400 mt-1">토픽: ${esc(it.topic)}</p>
+
       </div>
-      <div class="flex items-center gap-1.5 shrink-0">
-        <button type="button" class="btn-secondary text-xs" onclick="save(${it.id})">저장·재검사</button>
+      <div class="flex items-center flex-wrap gap-1.5">
         ${it.status === 'skipped'
-          ? `<button type="button" class="btn-secondary text-xs" onclick="setStatus(${it.id},'pending')"
-                title="제외를 되돌립니다. 숨겨 둔 비슷한 토픽도 다시 나올 수 있습니다">되돌리기</button>`
-          : `<button type="button" class="btn-secondary text-xs" onclick="setStatus(${it.id},'skipped')"
-                title="제외하면 비슷한 토픽을 ${(FOCUS && FOCUS.focus && FOCUS.focus.hide_days) || 7}일 동안 만들지 않습니다">제외</button>`}
-        <button type="button" class="text-xs px-3 py-1.5 rounded font-semibold
+          ? `<button type="button" class="btn-secondary text-xs" onclick="setStatus(${it.id},'pending')">되돌리기</button>`
+          : `<button type="button" class="btn-secondary text-xs" onclick="setStatus(${it.id},'skipped','duplicate')" title="같은 보도만 잠시 숨김 · 선호도 유지">중복</button>
+             <button type="button" class="btn-secondary text-xs" onclick="setStatus(${it.id},'skipped','dislike')" title="같은 보도를 잠시 숨기고 관련 후보 순위를 낮춤">관심 없음</button>
+             <button type="button" class="btn-secondary text-xs" onclick="setStatus(${it.id},'skipped','once')" title="이번 발행분에서만 제외 · 선호도 유지">이번만 제외</button>`}
+        ${it.status === 'approved' ? `<button type="button" class="btn-secondary text-xs" onclick="setStatus(${it.id},'pending')">승인 취소</button>` : ''}
+        ${it.status === 'pending' ? `<button type="button" class="text-xs px-3 py-1.5 rounded font-semibold
                 ${blocked ? 'bg-gray-200 text-gray-400 cursor-not-allowed' : 'bg-green-600 text-white hover:bg-green-700'}"
                 ${blocked ? 'disabled title="검사 차단 상태에서는 승인할 수 없습니다"' : ''}
-                onclick="setStatus(${it.id},'approved')">승인</button>
+                onclick="setStatus(${it.id},'approved','like')">승인</button>` : ''}
       </div>
     </div>
 
+    <details class="space-y-3" data-editor>
+      <summary class="text-xs text-blue-700 cursor-pointer">본문 편집 · 근거 대조</summary>
+      <button type="button" class="btn-secondary text-xs" onclick="save(${it.id})">저장·재검사</button>
     <!-- 근거 대조 바 -->
     <div class="flex flex-wrap items-center gap-2 bg-gray-50 border border-gray-200 rounded px-3 py-2">
       <span class="text-xs font-semibold text-gray-700">근거 대조</span>
@@ -165,12 +184,12 @@ function card(it) {
       </div>
     </div>
 
-    ${it.mode === 'interpretation' || it.synthesis ? `
+
     <div>
-      <label class="block text-xs font-semibold text-gray-600 mb-1">종합 판단
-        <span class="text-gray-400 font-normal">근거는 위 항목 번호</span></label>
+      <label class="block text-xs font-semibold text-gray-600 mb-1">시사점 · 종합 판단
+        <span class="text-gray-400 font-normal">사실 항목 번호를 [1,2]처럼 표기합니다. 해석할 근거가 부족하면 비워 두세요.</span></label>
       <textarea class="form-input text-sm w-full" rows="2" data-f="synthesis">${esc(it.synthesis || '')}</textarea>
-    </div>` : ''}
+    </div>
 
     <div>
       <label class="block text-xs font-semibold text-gray-600 mb-1">마무리 — 판단 재료</label>
@@ -178,6 +197,7 @@ function card(it) {
     </div>
 
     ${lintBadges(it)}
+    </details>
   </div>
 </div>`;
 }
@@ -204,6 +224,10 @@ function pointRow(id, i, text) {
 }
 
 function render() {
+    const btn = document.getElementById('btn-approve-all');
+    btn.textContent = `대기 ${approvalTargets().length}건 일괄 승인`;
+    btn.disabled = !approvalTargets().length;
+    const old = new Map([...document.querySelectorAll('#insight-list .card[data-id]')].map(c => [Number(c.dataset.id), c]));
     const el = document.getElementById('insight-list');
     if (!ITEMS.length) {
         el.innerHTML = '<p class="text-gray-400 text-sm text-center py-8">이 날짜에 생성된 시사점이 없습니다.</p>';
@@ -213,15 +237,11 @@ function render() {
     // 제외한 카드는 목록에서 치우고 맨 아래에 접어 둔다 (되돌릴 수 있게 지우지는 않는다)
     const skipped = ITEMS.filter(i => i.status === 'skipped');
     const alive = ITEMS.filter(i => i.status !== 'skipped');
-    let shown = alive, extra = [];
-    if (focusActive()) {
-        const keep = new Set(alive.slice(0, FOCUS.focus.count).map(i => i.id));
-        shown = alive.filter(i => keep.has(i.id));
-        extra = alive.filter(i => !keep.has(i.id));
-    }
+    const shown = visibleItems();
+    const extra = alive.slice(shown.length);
     const skippedHtml = skipped.length
         ? `<details class="card" id="skipped-box"><summary class="card-body cursor-pointer text-sm text-gray-600">
-             제외한 ${skipped.length}건 — 발송되지 않고, 비슷한 토픽은 며칠 동안 다시 만들어지지 않습니다 (눌러서 보기 · 되돌리기)</summary>
+             제외한 ${skipped.length}건 · 사유 확인 및 되돌리기</summary>
            <div class="space-y-4 p-3">${skipped.map(card).join('')}</div></details>` : '';
     if (!shown.length && !extra.length && skipped.length) {
         el.innerHTML = '<p class="text-gray-400 text-sm text-center py-6">남은 시사점이 없습니다. 제외한 것만 있습니다.</p>' + skippedHtml;
@@ -233,6 +253,13 @@ function render() {
         ? `<details class="card"><summary class="card-body cursor-pointer text-sm text-gray-600">
              노출 수 밖 ${extra.length}건 — 노출 수를 ${FOCUS.focus.count}개로 두어 발송 대상이 아닙니다 (지워지지 않았습니다)</summary>
            <div class="space-y-4 p-3">${extra.map(card).join('')}</div></details>` : '') + skippedHtml;
+    for (const it of ITEMS) {
+        const prev = old.get(it.id), next = cardEl(it.id);
+        if (!prev || !next) continue;
+        const editor = prev.querySelector('[data-editor]');
+        if (editor?.dataset.dirty) next.querySelector('[data-editor]').replaceWith(editor);
+        else if (editor?.open) next.querySelector('[data-editor]').open = true;
+    }
     document.getElementById('go-send').href =
         '/newsletter/send' + (RUN_DATE ? `?date=${encodeURIComponent(RUN_DATE)}` : '');
     Object.keys(VERIFY).forEach(id => paintVerify(Number(id)));
@@ -431,6 +458,7 @@ function adoptAlt(btn) {
     const ta = row.querySelector('textarea');
     ta.dataset.prev = ta.value;          // 되돌리기용
     ta.value = text;
+    ta.closest('[data-editor]').dataset.dirty = '1';
     const bar = row.querySelector('[data-vbar]');
     if (!bar.querySelector('[data-undo]')) {
         bar.insertAdjacentHTML('beforeend',
@@ -445,6 +473,7 @@ function undoAdopt(btn) {
     const row = btn.closest('[data-point]');
     const ta = row.querySelector('textarea');
     if (ta.dataset.prev !== undefined) ta.value = ta.dataset.prev;
+    ta.closest('[data-editor]').dataset.dirty = '1';
     btn.remove();
     toast('되돌렸습니다.');
 }
@@ -452,7 +481,7 @@ function undoAdopt(btn) {
 /* ── 편집 ─────────────────────────────────────────────── */
 
 function cardEl(id) {
-    return document.querySelector(`[data-id="${id}"]`);
+    return document.querySelector(`#insight-list .card[data-id="${id}"]`);
 }
 
 function addPoint(id) {
@@ -480,6 +509,7 @@ function movePoint(btn, dir) {
 }
 
 function renumber(box) {
+    box.closest('[data-editor]').dataset.dirty = '1';
     box.querySelectorAll('[data-point]').forEach((row, i) => {
         const n = row.querySelector('[data-n]');
         if (n) n.textContent = i + 1;
@@ -514,6 +544,8 @@ async function save(id) {
             ITEMS[i] = {
                 ...ITEMS[i],
                 headline: res.headline,
+                mode: res.mode,
+                editor_signal: res.status === 'pending' ? null : ITEMS[i].editor_signal,
                 points: res.points,
                 synthesis: res.synthesis,
                 closing: res.closing_material,
@@ -524,8 +556,11 @@ async function save(id) {
             };
         }
         // 문장이 바뀌었으니 이전 대조 결과는 더 이상 유효하지 않다
+        delete cardEl(id).querySelector('[data-editor]').dataset.dirty;
         delete VERIFY[id];
         render();
+        refreshSummary();
+        invalidatePool();
         toast(res.lint.ok ? '저장했습니다. 검사 통과. 근거 대조는 다시 눌러주세요.' :
               `저장했습니다. 검사 차단 ${res.lint.blocking.length}건 남음.`, !res.lint.ok);
     } catch (e) {
@@ -533,35 +568,45 @@ async function save(id) {
     }
 }
 
-async function setStatus(id, status) {
+function edited(id) {
+    return !!cardEl(id)?.querySelector('[data-editor]')?.dataset.dirty;
+}
+async function setStatus(id, status, signal = null) {
+    if (edited(id)) return toast('수정한 내용을 먼저 저장해 주세요.', true);
     try {
         await api(`/api/newsletter/insight/${id}/status`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ status }),
+            body: JSON.stringify({ status, signal }),
         });
         const it = ITEMS.find(x => x.id === id);
-        if (it) it.status = status;
+        if (it) Object.assign(it, {status, editor_signal: signal});
+        invalidatePool();
         render();
         refreshSummary();
-        if (status === 'skipped') {
-            toast('제외했습니다. 비슷한 토픽을 숨기고 다음 순위로 채우는 중...');
-            await topUp();
-        } else {
-            toast(status === 'approved' ? '승인했습니다.'
-                : status === 'pending' ? '제외를 되돌렸습니다.'
-                : '제외했습니다. 비슷한 토픽은 며칠 동안 다시 만들지 않습니다.');
+        if (status !== 'approved') {
+            api('/api/newsletter/focus').then(data => {
+                if (FOCUS) { FOCUS.hidden = data.hidden; paintHidden(); }
+            }).catch(e => toast(e.message, true));
         }
+        toast(({duplicate:'중복으로 제외했습니다. 선호도는 그대로입니다.',
+            dislike:'제외했습니다. 관련 기사 순위를 낮춥니다.',
+            once:'이번 발행분에서만 제외했습니다.', like:'승인했습니다. 관련 기사 순위에 반영합니다.'})[signal]
+            || '검토 대기로 되돌렸습니다. 선호도 반영도 취소했습니다.');
     } catch (e) {
         toast(e.message, true);
     }
 }
 
 async function approveAll() {
-    const targets = ITEMS.filter(i => i.lint_ok && i.status !== 'approved');
+    const targets = approvalTargets();
+    const button = document.getElementById('btn-approve-all');
+    if (targets.some(i => edited(i.id))) return toast('수정한 내용을 먼저 저장해 주세요.', true);
     if (!targets.length) { toast('승인할 항목이 없습니다.'); return; }
+    button.disabled = true;
     let done = 0;
     for (const it of targets) {
+        if (!approvalTargets().includes(it) || edited(it.id)) continue;
         try {
             await api(`/api/newsletter/insight/${it.id}/status`, {
                 method: 'POST',
@@ -570,10 +615,10 @@ async function approveAll() {
             });
             it.status = 'approved';
             done++;
-        } catch (e) { /* 개별 실패는 건너뛴다 */ }
+        } catch (e) { toast(e.message, true); }
     }
     render();
-    toast(`${done}건 승인했습니다.`);
+    toast(`${done}건 승인 · ${targets.length - done}건 실패`, done !== targets.length);
     refreshSummary();
 }
 
@@ -590,6 +635,7 @@ async function refreshSummary() {
 }
 
 async function generateNow() {
+    if (hasEdits()) return;
     const btn = document.getElementById('btn-gen');
     btn.disabled = true;
     btn.textContent = '생성 중... (1~3분)';
@@ -599,13 +645,14 @@ async function generateNow() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ days: 3, top_n: 3 }),
         });
-        toast(`${res.saved}건 생성 — 통과 ${res.ok}, 차단 ${res.blocked}`);
+        invalidatePool();
+        toast(res.saved ? `${res.saved}건 생성 — 통과 ${res.ok}, 차단 ${res.blocked}` : '추가된 기사가 없습니다. 오늘의 기사 찾기에서 직접 선택할 수 있습니다.');
         await loadRuns();
     } catch (e) {
         toast(e.message, true);
     } finally {
         btn.disabled = false;
-        btn.textContent = '지금 생성';
+        btn.textContent = '빈자리 채우기';
     }
 }
 
@@ -647,6 +694,7 @@ async function restoreHidden(id) {
     try {
         await api(`/api/newsletter/focus/hidden/${id}`, { method: 'DELETE' });
         await loadFocus();
+        invalidatePool();
         toast('되살렸습니다. 다음 생성부터 다시 후보가 됩니다.');
     } catch (e) { toast(e.message, true); }
 }
@@ -663,8 +711,10 @@ async function toggleFocus(el) {
             body: JSON.stringify({ enabled: want, text: f.text, queries: f.queries, count: f.count, hide_days: f.hide_days }) });
         await loadFocus();
         render();
+        invalidatePool();
+        document.getElementById('candidates').open = true;
         toast(want ? '주제 설정을 켰습니다. 다음 생성부터 이 주제로 고릅니다. 지금 바로 모으려면 [저장하고 수집·생성]을 누르세요.'
-                   : '주제 설정을 껐습니다. 다시 그날 기사가 많은 토픽을 자동으로 고릅니다.');
+                   : '주제 설정을 껐습니다. 기본 후보에서 고르거나 새 기사를 수집하세요.');
     } catch (e) {
         el.checked = !want;      // 저장되지 않았으므로 스위치를 되돌린다 (검색어가 없으면 켤 수 없다)
         toast(e.message, true);
@@ -699,8 +749,10 @@ async function saveFocus(thenRun) {
             method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         await loadFocus();
         render();
+        invalidatePool();
         if (!thenRun) { toast('저장했습니다.'); return; }
-        if (!focusActive()) { toast('주제가 꺼져 있어 수집·생성은 하지 않았습니다.'); return; }
+        if (hasEdits()) return;
+        if (!focusActive()) { document.getElementById('candidates').open = true; return loadPool(true); }
         const btn = document.getElementById('btn-focus-run');
         btn.disabled = true; btn.textContent = '수집·생성 중... (1~3분)';
         try {
@@ -711,18 +763,82 @@ async function saveFocus(thenRun) {
     } catch (e) { toast(e.message, true); }
 }
 
-async function topUp() {
-    try {
-        const res = await api('/api/newsletter/generate', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ days: 3, top_n: 3 }) });
-        await loadFocus();
-        await loadRuns();
-        toast(res.saved ? `다음 순위 ${res.saved}건을 채웠습니다.` : '채울 다음 순위 토픽이 없습니다.');
-    } catch (e) { toast(e.message, true); }
-}
-
 document.addEventListener('DOMContentLoaded', () => {
     loadFocus().catch(e => toast(e.message, true)).finally(() => {
         loadRuns().catch(e => toast(e.message, true));
     });
 });
+
+document.addEventListener('input', e => {
+    const editor = e.target.closest('[data-editor]');
+    if (editor && e.target.matches('[data-f], [data-point] textarea')) editor.dataset.dirty = '1';
+});
+
+function hasEdits() {
+    if (!document.querySelector('[data-editor][data-dirty]')) return false;
+    toast('편집 중인 기사를 먼저 저장해 주세요.', true);
+    return true;
+}
+
+let pool = null, poolVersion = 0;
+function invalidatePool() {
+    pool = null;
+    poolVersion++;
+    document.getElementById('refresh-news').disabled = false;
+    if (document.getElementById('candidates').open) loadPool();
+}
+
+async function loadPool(refresh = false) {
+    const version = ++poolVersion;
+    const msg = document.getElementById('pool-status');
+    const btn = document.getElementById('refresh-news');
+    btn.disabled = true;
+    pool = {items: []};
+    document.getElementById('pool-list').replaceChildren();
+    msg.textContent = refresh ? '새 기사를 수집하는 중…' : '후보를 찾는 중…';
+    try {
+        const data = await api('/api/newsletter/candidates', {
+            method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({refresh})
+        });
+        if (version !== poolVersion) return;
+        pool = data;
+        paintPool();
+    } catch (e) {
+        if (version === poolVersion) { pool = null; msg.textContent = e.message; }
+    } finally {
+        if (version === poolVersion) btn.disabled = false;
+    }
+}
+
+function paintPool() {
+    if (!pool?.date) return;
+    const q = document.getElementById('candidate-search').value.trim().toLowerCase();
+    const rows = [];
+    pool.items.forEach((t, i) => {
+        if (!`${t.title} ${t.topic}`.toLowerCase().includes(q)) return;
+        rows.push(`<div class="flex items-center gap-3 py-2 text-sm">
+            <div class="flex-1">${esc(t.title)}<div class="text-xs text-gray-500">${esc(t.source || '')} · 관련 보도 ${t.count}건${t.preference ? ` · 선호도 ${t.preference > 0 ? '+' : ''}${t.preference}% (${esc(t.matches.join(' · '))})` : ''}</div></div>
+            <button type="button" class="btn-secondary text-xs shrink-0" onclick="addCandidate(${i},this)">초안 추가</button></div>`);
+    });
+    document.getElementById('pool-status').textContent =
+        `${pool.active ? '설정 주제' : '기본 주제'} · 최근 3일 후보 ${rows.length}건 · ${pool.date} 대기 목록에 추가됩니다.`;
+    document.getElementById('pool-list').innerHTML = rows.join('') || '일치하는 후보가 없습니다.';
+}
+
+async function addCandidate(i, btn) {
+    if (hasEdits()) return;
+    const {topic, title} = pool.items[i];
+    btn.disabled = true;
+    btn.textContent = '작성 중…';
+    try {
+        await api('/api/newsletter/candidates', {
+            method: 'POST', headers: {'Content-Type':'application/json'},
+            body: JSON.stringify({topic, title, date:pool.date})
+        });
+        await loadRuns();
+        invalidatePool();
+        toast(focusActive() && ITEMS.filter(t=>t.status !== 'skipped').length > FOCUS.focus.count
+            ? '노출 수 밖에 추가했습니다. 기존 기사를 제외하면 올라옵니다.' : '오늘의 검토 대기에 추가했습니다.');
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = '초안 추가'; }
+}

@@ -3,7 +3,7 @@ import json
 import re
 import unicodedata
 
-from database import db, Filter, TrendPreference, UserPreference
+from database import db, Filter, HiddenTrendTopic, TrendPreference, UserPreference
 from trend_fields import FIELD_NAMES, preserve_word_boundaries
 
 
@@ -44,6 +44,25 @@ def save_visibility(user_id, data):
     return dict(fields=fields, keywords=words)
 
 
+def set_topic_hidden(user_id, data):
+    """선택한 한 항목에만 적용한다. 다른 탭의 설정을 덮어쓰지 않는다."""
+    from sqlalchemy.dialects.sqlite import insert
+
+    if not isinstance(data, dict) or set(data) != {'topic', 'hidden'}:
+        raise ValueError('주제와 숨김 여부를 확인해 주세요.')
+    topic, hidden = data['topic'], data['hidden']
+    if (not isinstance(hidden, bool) or not isinstance(topic, str)
+            or not re.fullmatch(r'[가-힣A-Z]+(?: [가-힣A-Z]+)*', topic) or len(topic) > 40):
+        raise ValueError('표에 나온 주제를 선택해 주세요.')
+    if hidden:
+        db.session.execute(insert(HiddenTrendTopic).values(
+            user_id=user_id, topic=topic).on_conflict_do_nothing())
+    else:
+        HiddenTrendTopic.query.filter_by(user_id=user_id, topic=topic).delete()
+    db.session.commit()
+    return dict(topic=topic, hidden=hidden)
+
+
 def visibility_settings(user_id, show_all):
     row = db.session.get(TrendPreference, user_id)
     # 사용자 미설정 시 공용 기본값을 가져오는 추천용 함수를 사용하지 않는다.
@@ -57,7 +76,9 @@ def visibility_settings(user_id, show_all):
             continue
         if isinstance(excluded, list):
             words.extend(excluded)
+    topics = db.session.query(HiddenTrendTopic.topic).filter_by(user_id=user_id).order_by(HiddenTrendTopic.topic)
     return dict(fields=row.fields if row else [], keywords=row.keywords if row else [],
+                hidden_topics=[name for name, in topics],
                 suggested=_keywords(words, strict=False), available_fields=FIELD_NAMES,
                 show_all=show_all, hidden_count=0, previous_hidden_count=0)
 

@@ -42,6 +42,80 @@
     const parseWords = () => [...new Set(words.value.split(/[,\r\n]+/).map(k => k.trim()).filter(Boolean))];
     let saved, dirty = false, saving = false;
 
+    const trends = document.getElementById('trends');
+    const topics = document.getElementById('td-topic-settings');
+    topics.innerHTML = `
+        <details id="tdv-topics" hidden>
+            <summary></summary>
+            <p>주제를 복원하면 내 순위와 함께 나온 표현에 다시 표시될 수 있습니다. 전체 공고 수는 그대로입니다.</p>
+            <div id="tdv-restore"></div>
+            <p class="tdv-topic-error" role="alert"></p>
+        </details>
+        <p id="tdv-topic-status" role="status"></p>`;
+    const hiddenMenu = topics.querySelector('details');
+    const topicStatus = topics.querySelector('#tdv-topic-status');
+
+    function topicHeading(name) {
+        const label = safeHtml(name);
+        const restore = saved?.hidden_topics?.includes(name);
+        const action = restore ? '복원' : '숨기기';
+        return `<div class="tdv-topic-heading"><h2>${label}</h2>
+            <button type="button" data-topic="${label}" data-hide="${!restore}"
+                aria-label="${label} 주제 ${action}" ${saving ? 'disabled' : ''}>이 주제 ${action}</button>
+            <p class="tdv-topic-error" role="alert"></p></div>`;
+    }
+
+    function renderTopics(names, showAll) {
+        hiddenMenu.hidden = !names.length;
+        if (!names.length) hiddenMenu.open = false;
+        hiddenMenu.querySelector('summary').textContent = '숨긴 주제 ' + num(names.length) + '개' +
+            (showAll ? ' · 임시로 전체 표시 중' : '');
+        const list = hiddenMenu.querySelector('#tdv-restore');
+        list.replaceChildren();
+        for (const name of names) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.dataset.topic = name;
+            button.dataset.hide = 'false';
+            button.textContent = name + ' 복원';
+            list.append(button);
+        }
+    }
+
+    function setSaving(busy) {
+        saving = el('settings').disabled = preview.disabled = busy;
+        trends.querySelectorAll('[data-topic]').forEach(button => { button.disabled = busy; });
+    }
+
+    trends.addEventListener('click', async event => {
+        const button = event.target.closest('button[data-topic]');
+        if (!button || saving) return;
+        const topic = button.dataset.topic, hidden = button.dataset.hide === 'true';
+        const feedback = button.closest('details, .tdv-topic-heading').querySelector('.tdv-topic-error');
+        trends.querySelectorAll('.tdv-topic-error').forEach(el => { el.textContent = ''; });
+        topicStatus.textContent = '';
+        setSaving(true);
+        try {
+            const response = await fetch('/api/trends/hidden-topics', {
+                method: 'PUT', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({topic, hidden})
+            });
+            const result = await response.json();
+            if (!response.ok || result.topic !== topic || result.hidden !== hidden) throw new Error();
+        } catch {
+            const message = '주제 설정을 저장하지 못했습니다. 다시 시도해 주세요.';
+            (feedback.isConnected ? feedback : topicStatus).textContent = message;
+            return;
+        } finally {
+            setSaving(false);
+        }
+        if (!hidden) topicStatus.textContent = `‘${topic}’ 주제를 복원했습니다.`;
+        else if (window.trendVisibility.showAll) {
+            topicStatus.textContent = `‘${topic}’ 숨김을 저장했습니다. ‘다시 숨기기’를 누르면 적용됩니다.`;
+        } else topicStatus.textContent = `‘${topic}’ 주제를 숨겼습니다. 공고 수는 그대로입니다.`;
+        window.dispatchEvent(new Event('trend-topic-change'));
+    });
+
     function expand(open) {
         form.hidden = !open;
         toggle.setAttribute('aria-expanded', String(open));
@@ -86,20 +160,24 @@
         window.trendVisibility.showAll = Boolean(v.show_all);
         const n = v.fields.length + v.keywords.length;
         el('total').textContent = n ? '(' + n + ')' : '';
-        preview.hidden = !n;
+        const names = v.hidden_topics || [];
+        renderTopics(names, v.show_all);
+        preview.hidden = !n && !names.length;
         preview.textContent = v.show_all ? '다시 숨기기' : '임시로 전체 보기';
         const counts = '이번 ' + num(v.hidden_count) + '건 · 직전 ' + num(v.previous_hidden_count) + '건';
-        el('summary').textContent = n ? counts + (v.show_all ? ' 포함해 전체 표시 중' : ' 숨김') : '';
+        el('summary').textContent = n ? counts + (v.show_all ? ' 포함해 전체 표시 중' : ' 숨김') :
+            names.length && v.show_all ? '숨긴 주제까지 표시 중' : '';
         // 기간을 바꿔도 입력 중인 제외어와 펼침 상태를 유지한다.
         if (!dirty) restore();
     }
 
     function refresh(showAll) {
+        topicStatus.textContent = '';
         window.trendVisibility.showAll = showAll;
         window.dispatchEvent(new Event('trend-visibility-change'));
     }
 
-    window.trendVisibility = {showAll: false, render};
+    window.trendVisibility = {showAll: false, render, topicHeading};
     toggle.addEventListener('click', () => expand(form.hidden));
     preview.addEventListener('click', () => refresh(!window.trendVisibility.showAll));
     form.addEventListener('input', () => {
@@ -136,7 +214,7 @@
             return;
         }
         const selected = [...fields.querySelectorAll('input:checked')].map(input => input.value);
-        saving = el('settings').disabled = preview.disabled = true;
+        setSaving(true);
         el('save').textContent = '저장 중…';
         error.textContent = '';
         try {
@@ -156,7 +234,7 @@
             error.textContent = '설정을 저장하지 못했습니다. 연결을 확인하고 다시 시도해 주세요.';
             return;
         } finally {
-            saving = el('settings').disabled = preview.disabled = false;
+            setSaving(false);
             el('save').textContent = '저장';
         }
         expand(false);

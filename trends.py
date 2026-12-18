@@ -11,8 +11,9 @@ from flask import current_app
 
 from database import Bookmark, CrawlLog, Tender, db
 from deduplication import alio_cancellations, linked_alio_inactive, procurement_version, unique_cross_posts
+from trend_coverage import comparison
 from trend_fields import classify
-from trend_terms import rank_topics
+from trend_terms import agency_key, rank_topics
 from trend_visibility import visibility_rule, visibility_settings
 
 
@@ -109,7 +110,7 @@ def _editions(q, originals, versions, previous_start, stop):
     return updates, related, official
 
 
-def _read_window(previous_start, start, stop, scope):
+def _read_window(previous_start, start, stop, scope, *, confirmed=None):
     """기간 밖의 변경도 확인한다. 원본이 앞 기간보다 오래된 수정 건은 새 발주가 아니다."""
     q = db.session.query(*_WINDOW_COLUMNS).filter(Tender.is_duplicate.isnot(True))
     if scope == 'direct':
@@ -141,7 +142,7 @@ def _read_window(previous_start, start, stop, scope):
         elif day and previous_start <= day < stop:
             originals[row.tender_number] = row
     updates, related, official = _editions(q, originals, versions, previous_start, stop)
-    for number in linked_alio_inactive(originals.values()):
+    for number in linked_alio_inactive(originals.values(), confirmed=confirmed):
         originals.pop(number, None)
     cancelled = alio_cancellations(originals.values())
     eligible, removed = [], set()
@@ -208,6 +209,45 @@ def _categories(fields, marks, totals, bookmarked):
     return sorted(categories, key=lambda f: (-f['count'], f['name']))
 
 
+def _work_groups(samples):
+    """공식 분류 경로별 두 기간의 공고 수. 미제공과 공식 '기타'는 다르다."""
+    groups = defaultdict(lambda: ([], []))
+    for period, rows in enumerate(samples):
+        for item in rows:
+            if item['basis'] != 'official':
+                continue
+            path = (item['field'], item['middle'], item['detail'])
+            agency = agency_key(item)
+            for depth in (2, 3):
+                if path[depth - 1]:
+                    groups[path[:depth]][period].append((agency, item))
+    return [_work_summary(path, now, old) for path, (now, old) in groups.items()]
+
+
+def _work_summary(path, now, old):
+    # 이번 최다 발주처를 두 기간에서 같은 기준으로 빼야 시장 전반의 변화와 구별할 수 있다.
+    previous = Counter(agency for agency, _ in old if agency)
+    current = Counter()
+    first = {}
+    for agency, item in now:
+        if agency:
+            current[agency] += 1
+            first.setdefault(agency, item)
+    leader = None
+    if current:
+        key, count = current.most_common(1)[0]
+        if count > 1:
+            leader = dict(name=first[key]['agency'], count=count, previous=previous[key])
+            if sum(n == count for n in current.values()) > 1:
+                leader['tied'] = True
+    examples = list(first.values())[:4]
+    if len(examples) < 4:
+        ids = {r['id'] for r in examples}
+        examples += [r for _, r in now[:4] if r['id'] not in ids][:4 - len(examples)]
+    return dict(path=list(path), count=len(now), previous=len(old), samples=examples,
+                agencies=len(current), previous_agencies=len(previous), leader=leader)
+
+
 @dataclass(frozen=True, slots=True)
 class _Entry:
     day: date
@@ -219,7 +259,9 @@ class _Entry:
 
 def _catalog(previous_start, start, stop, scope, common_only, _version):
     """공개 자료만 준비한다. 계정별 정보와 개인 조건을 적용한 결과는 재사용하지 않는다."""
-    rows, updates, related, official, stages = _read_window(previous_start, start, stop, scope)
+    confirmed = {}
+    rows, updates, related, official, stages = _read_window(
+        previous_start, start, stop, scope, confirmed=confirmed if scope == 'all' else None)
     sources = [Counter(), Counter()]
     for r in rows:
         sources[int(r.announced_date.date() < start)][r.source_site] += 1
@@ -228,11 +270,34 @@ def _catalog(previous_start, start, stop, scope, common_only, _version):
     included = common if common_only else all_sources
     ordered = sorted((r for r in rows if r.source_site in included),
                      key=lambda r: (r.announced_date, r.id))
+    # 짧은 기간에서는 알리오만 공통 출처인 경우가 있다. 비교에 포함되지 않은
+    # 정상 원 공고와 같은 기간인 경우에만 가장 이른 기관 게시글 한 건을 남긴다.
+    if confirmed and common_only and included != all_sources:
+        excluded = {key: r.announced_date.date() < start
+                    for r in rows if r.source_site not in included and r.source_site.startswith('나라장터')
+                    for key in related.get(r.id, (r.id,))}
+        first = {}
+        for r in ordered:
+            key = confirmed.get(r.id)
+            if key in excluded and excluded[key] == (r.announced_date.date() < start):
+                if key in first:
+                    confirmed[r.id] = first[key]
+                else:
+                    first[key] = r.id
+                    del confirmed[r.id]
     aliases = {}
     # 최초 공고일과 관심 이력은 유지하고 교차 게시 비교에는 변경된 차수·제목·마감을 쓴다.
     matching = [updates[r.id]._replace(id=r.id) if r.id in updates else r for r in ordered]
     unique_cross_posts(matching, aliases=aliases, keep_earliest=True)
-    records = [r for r in ordered if r.id not in aliases]
+    # 제목·기관·마감으로 짝지은 결과보다 원문에 명시된 입찰번호와 차수를 우선한다.
+    # 공식 발주가 기간 밖이거나 재공고로 빠진 경우에도 알리오 게시일로 새 발주를 만들지 않는다.
+    copies = defaultdict(list)
+    if confirmed:
+        aliases = {k: v for k, v in aliases.items() if k not in confirmed and v not in confirmed}
+        for r in ordered:
+            if r.id in confirmed:
+                copies[confirmed[r.id]].append(r)
+    records = [r for r in ordered if r.id not in aliases and r.id not in confirmed]
     counterparts = {aliases[r.id]: r for r in ordered if r.id in aliases}
     entries = []
     for base in reversed(records):
@@ -255,6 +320,13 @@ def _catalog(previous_start, start, stop, scope, common_only, _version):
                 row, classification = other, other_info
             else:
                 alternate = _sample(other, other_info, _stage(other) == '변경공고')
+        if copies:
+            mirrors = [mirror for key in ids for mirror in copies.get(key, ())]
+            if mirrors:
+                ids += tuple(mirror.id for mirror in mirrors)
+                if alternate is None:
+                    other = mirrors[0]
+                    alternate = _sample(other, _classification(other), _stage(other) == '변경공고')
         version = procurement_version(row)
         changed = _stage(row) == '변경공고' or bool(version and version[1])
         entries.append(_Entry(base.announced_date.date(), _sample(row, classification, changed),
@@ -273,14 +345,47 @@ def _public_window(previous_start, start, stop, scope, common_only):
     return cache(previous_start, start, stop, scope, common_only, key)
 
 
+def _compare_visible(entries, hidden, visibility, show_hidden, periods, matched):
+    """같은 숨김 조건을 한 번 적용한 뒤 원래 집계와 같은 요일 집계를 함께 만든다."""
+    prev, start, stop, today = periods
+    visible = []
+    by_source = set()
+    counts = [0, 0]
+    for entry in entries:
+        item = entry.item
+        earlier = entry.day < start
+        if hidden(item['field'], item['title']):
+            visibility['previous_hidden_count' if earlier else 'hidden_count'] += 1
+            if not show_hidden:
+                continue
+        visible.append(entry)
+        by_source.add(item['source_site'])
+        counts[earlier] += 1
+    info = comparison(prev, start, stop, today, by_source)
+    sources = set(info['sources'])
+    available = bool(sources and info['dates'] and not info['reason'])
+    chosen = []
+    totals = [0, 0]
+    if available:
+        days = {date.fromisoformat(day) for day in info['dates'] + info['previous_dates']}
+        for entry in visible:
+            if entry.day in days and entry.item['source_site'] in sources:
+                chosen.append(entry)
+                totals[entry.day < start] += 1
+    coverage = dict(info, applied=available and matched, raw_total=counts[0], raw_previous=counts[1],
+                    raw_sources=len(by_source), total=totals[0] if available else None,
+                    previous=totals[1] if available else None)
+    return (chosen if coverage['applied'] else visible), coverage
+
+
 def build_trends(user_id, days=7, common_only=True, today=None, *, start=None, end=None,
-                 mode='legacy', field='', scope='all', show_hidden=False, include_topics=True):
+                 mode='legacy', field='', middle='', detail='', scope='all', show_hidden=False, include_topics=True, matched=False):
     if user_id is None:
         raise TrendInputError('로그인 계정이 필요합니다.')
     if scope not in ('all', 'direct', 'g2b') or mode not in ('popular', 'rising', 'new', 'legacy'):
         raise TrendInputError('수집 범위 또는 분석 방식이 잘못되었습니다.')
-    if len(field) > 80:
-        raise TrendInputError('분야 이름을 확인하세요.')
+    if len(field) > 80 or max(len(middle), len(detail)) > 100 or ((middle or detail) and not field):
+        raise TrendInputError('상위 분야와 업무 이름을 확인하세요.')
     today = today.date() if isinstance(today, datetime) else today or date.today()
     previous_start, start, stop = _window(days, start, end, today)
     span = stop - start
@@ -289,6 +394,8 @@ def build_trends(user_id, days=7, common_only=True, today=None, *, start=None, e
     saved = {r.tender_id for r in db.session.query(Bookmark.tender_id).filter_by(user_id=user_id)}
     visibility = visibility_settings(user_id, show_hidden)
     hidden = visibility_rule(visibility)
+    entries, coverage = _compare_visible(
+        entries, hidden, visibility, show_hidden, (previous_start, start, stop, today), matched)
     fields = [defaultdict(list), defaultdict(list)]
     marks = [defaultdict(list), defaultdict(list)]
     samples = [[], []]
@@ -299,10 +406,6 @@ def build_trends(user_id, days=7, common_only=True, today=None, *, start=None, e
         day, item = entry.day, entry.item
         period = int(day < start)
         name = item['field']
-        if hidden(name, item['title']):
-            visibility['previous_hidden_count' if period else 'hidden_count'] += 1
-            if not show_hidden:
-                continue
         samples[period].append(item)
         daily[day] += 1
         if not period:
@@ -318,10 +421,18 @@ def build_trends(user_id, days=7, common_only=True, today=None, *, start=None, e
     totals = [len(x) for x in samples]
     categories = _categories(fields, marks, totals, bookmarked)
     selection = [f.get(field, []) for f in fields] if field else samples
-    dates = [start + timedelta(days=i) for i in range(span.days)]
-    series = [dict(date=d.isoformat(), previous_date=(d - span).isoformat(),
-                   count=daily[d], previous=daily[d - span]) for d in dates]
+    if middle or detail:
+        selection = [[r for r in rows if r.get('middle') == middle and (not detail or r.get('detail') == detail)]
+                     for rows in selection]
+    hidden_topics = set() if show_hidden else set(visibility['hidden_topics'])
+    if coverage['applied']:
+        pairs = zip(map(date.fromisoformat, coverage['dates']), map(date.fromisoformat, coverage['previous_dates']))
+    else:
+        pairs = ((start + timedelta(days=i), previous_start + timedelta(days=i)) for i in range(span.days))
+    series = [dict(date=d.isoformat(), previous_date=p.isoformat(), count=daily[d], previous=daily[p])
+              for d, p in pairs]
     return dict(
+        coverage=coverage,
         days=span.days, common_only=common_only, start=start.isoformat(), end=(stop - timedelta(days=1)).isoformat(),
         previous_start=previous_start.isoformat(), previous_end=(start - timedelta(days=1)).isoformat(),
         partial_today=stop > today, empty_days=sum(r['count'] == 0 for r in series),
@@ -331,8 +442,8 @@ def build_trends(user_id, days=7, common_only=True, today=None, *, start=None, e
         common_sources=len(common), all_sources=len(all_sources), visibility=visibility, basis=_basis(samples[0]),
         excluded=sum(sources[0][name] for name in all_sources - included),
         stages=[dict(name=name, count=stages[0][name], previous=stages[1][name]) for name in _STAGES],
-        fields=categories, topics=rank_topics(*selection, mode) if include_topics else None,
-        mode=mode, field=field, scope=scope,
+        fields=categories, topics=rank_topics(*selection, mode, hidden_topics=hidden_topics) if include_topics else None,
+        mode=mode, field=field, middle=middle, detail=detail, scope=scope, work_groups=_work_groups(samples),
         topic_total=len(selection[0]), topic_previous=len(selection[1]), daily=series,
         sources=[dict(name=s, count=sources[0][s], previous=sources[1][s], included=s in included)
                  for s in sorted(all_sources, key=lambda s: (-sources[0][s], s))])

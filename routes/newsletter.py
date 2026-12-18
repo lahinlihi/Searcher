@@ -94,20 +94,10 @@ def api_update(insight_id):
 def api_status(insight_id):
     """상태 전이 — pending / approved / skipped"""
     import insight
-    status = (request.get_json(silent=True) or {}).get('status', '')
+    data = request.get_json(silent=True) or {}
     conn = _conn()
     try:
-        res = insight.set_status(conn, insight_id, status)
-        # 제외한 토픽과 비슷한 토픽은 숨김 기간 동안 후보에서 뺀다 (계약서 48.3). 주제 설정을 쓰지 않아도 같다 —
-        # 제외했는데 다음 날 표현만 바뀌어 다시 올라오던 문제(2026-12-04). 제외를 되돌리면 숨김도 푼다.
-        if res and 'error' not in res and status in ('skipped', 'pending', 'approved'):
-            import topic_focus
-            row = conn.execute('SELECT topic, headline FROM daily_insights WHERE id=?', (insight_id,)).fetchone()
-            if row and status == 'skipped':
-                topic_focus.hide_topic(conn, row['topic'], row['headline'])
-                res['hidden'] = True
-            elif row:
-                topic_focus.unhide_topic(conn, row['topic'])
+        res = insight.set_status(conn, insight_id, data.get('status', ''), data.get('signal'))
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
     finally:
@@ -117,6 +107,45 @@ def api_status(insight_id):
     if 'error' in res:
         return jsonify(res), 409
     return jsonify(res)
+
+
+@bp.route('/api/newsletter/candidates', methods=['POST'])
+@moderator_required
+def api_candidates():
+    """오늘의 추가 후보 조회, 재수집 또는 선택한 기사 한 건만 초안 생성."""
+    import insight
+    import topic_focus
+    data = request.get_json(silent=True) or {}
+    conn = _conn()
+    try:
+        today = topic_focus._today()
+        focus = topic_focus.get_focus()
+        active = topic_focus.is_active(focus)
+        if data.get('refresh'):
+            topic_focus.collect(conn, focus if active else {'queries': None})
+        have = conn.execute('SELECT topic FROM daily_insights WHERE run_date=?', (today,)).fetchall()
+        candidates, _ = insight.ranked_candidates(conn, focus=focus if active else None,
+                                                  skip_topics={r['topic'] for r in have})
+        if 'topic' not in data:
+            return jsonify(date=today, active=active, items=[
+                dict(topic=t['query'], title=t['rep']['title'], source=t['rep'].get('source'),
+                     count=len(t['cluster']['rows']), preference=t.get('preference', 0),
+                     matches=t.get('matches', [])) for t in candidates])
+        chosen = next((t for t in candidates if t['query'] == data['topic']
+                       and t['rep']['title'] == data.get('title')), None)
+        if not chosen or data.get('date') != today:
+            return jsonify(error='후보가 변경됐습니다. 목록을 다시 불러오세요.'), 409
+        results = insight.generate_selected(conn, [chosen])
+        if not results:
+            return jsonify(error='근거가 부족하거나 초안 생성에 실패했습니다.'), 422
+        saved, _ = insight.save_daily(conn, results, run_date=today, insert_only=True)
+        if not saved:
+            return jsonify(error='이미 편집실에 있는 기사입니다.'), 409
+        if active:
+            topic_focus.attach_closeness(conn, today, results)
+        return jsonify(saved=saved)
+    finally:
+        conn.close()
 
 
 @bp.route('/api/newsletter/generate', methods=['POST'])

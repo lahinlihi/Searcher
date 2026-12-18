@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block title %}사업동향 - HIGH-SEARCH{% endblock %}
 {% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/trends.css', v='20261215-1') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/trend-visibility.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/trends.css', v='20261218-2') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/trend-visibility.css', v='20261218-2') }}">
 {% endblock %}
 {% block content %}
 <section id="trends" class="td" aria-labelledby="td-title">
@@ -45,12 +45,14 @@
             <option value="">전체 분야</option>
         </select>
     </div>
+    <div id="td-topic-settings" hidden></div>
     <div id="td-status" role="status" aria-live="polite">공고를 집계하고 있습니다.</div>
     <div id="td-content"></div>
     <noscript>사업동향을 보려면 자바스크립트를 켜 주세요.</noscript>
 </section>
 {% endblock %}
 {% block extra_js %}
-<script src="{{ url_for('static', filename='js/trend-visibility.js') }}"></script>
-<script src="{{ url_for('static', filename='js/trends.js', v='20261215-1') }}"></script>
+<script src="{{ url_for('static', filename='js/trend-visibility.js', v='20261218-2') }}"></script>
+<script src="{{ url_for('static', filename='js/trend-work.js', v='20261218-2') }}"></script>
+<script src="{{ url_for('static', filename='js/trends.js', v='20261218-2') }}"></script>
 {% endblock %}

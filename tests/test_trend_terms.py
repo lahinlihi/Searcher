@@ -96,3 +96,33 @@ def test_current_korean_candidate_checks_both_periods_for_spaced_and_longer_form
 def test_english_substring_crossing_words_does_not_fake_a_past_occurrence():
     previous = notices('SOLIDWORKS Professional 유지보수', 10)
     assert [t['name'] for t in rank_topics(notices('KSP', 5), previous, 'new')] == ['KSP']
+
+
+@pytest.mark.parametrize('tail', ['...', '…', '...  '])
+def test_clipped_last_word_cannot_seed_a_spurious_topic(tail):
+    current = (notices('하천시설물 유지보' + tail, 3) + notices('유지관' + tail, 3)
+               + notices('정보시스템 유지보수', 5) + notices('유지관리', 4))
+    previous = notices('유지보' + tail, 2) + notices('유지보수', 3)
+    results = {t['name']: t for t in rank_topics(current, previous, 'popular')}
+    assert not {'유지보', '유지관'} & results.keys()
+    assert (results['유지보수']['count'], results['유지보수']['previous']) == (5, 3)
+    assert results['유지관리']['count'] == 4
+    assert results['정보시스템']['related'] == [dict(name='유지보수', count=5)]
+    assert extract_terms('도시광산 유지보수' + tail) == {'도시광산', '유지보수'}
+    assert extract_terms('도시광산' + tail + ' 계속') == {'도시광산'}
+
+
+@pytest.mark.parametrize('mode', ['popular', 'rising', 'new', 'legacy'])
+def test_hidden_topics_refill_rank_and_leave_other_terms_intact(mode):
+    rows = notices('유지보수 정보시스템', 9) + notices('유지관리', 7)
+    for letter in '가나다라마바사아자차카타파하':
+        rows += notices('시험주제' + letter, 5)
+    old = notices('', 100)
+    if mode == 'rising':
+        old += rows[::5]
+    result = rank_topics(rows, old, mode, hidden_topics={'유지보수'})
+    assert len(result) == 15
+    assert all(t['name'] != '유지보수' and '유지보수' not in {v['name'] for v in t['related']}
+               for t in result)
+    assert next(t['count'] for t in result if t['name'] == '정보시스템') == 9
+    assert next(t['count'] for t in result if t['name'] == '유지관리') == 7

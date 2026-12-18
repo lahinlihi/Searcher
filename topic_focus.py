@@ -138,6 +138,8 @@ CREATE TABLE IF NOT EXISTS hr_topic_hidden (
 
 def ensure_schema(conn):
     conn.executescript(HIDDEN_SCHEMA)
+    if 'insight_id' not in {r[1] for r in conn.execute('PRAGMA table_info(hr_topic_hidden)')}:
+        conn.execute('ALTER TABLE hr_topic_hidden ADD COLUMN insight_id INTEGER')
     cols = {r[1] for r in conn.execute('PRAGMA table_info(daily_insights)')}
     if cols and 'closeness' not in cols:
         conn.execute('ALTER TABLE daily_insights ADD COLUMN closeness REAL')
@@ -150,12 +152,16 @@ def _now():
 
 def hide_topic(conn, topic, headline=None, days=None, now=None):
     ensure_schema(conn)
+    insert_hidden(conn, topic, headline, days, now)
+    conn.commit()
+
+
+def insert_hidden(conn, topic, headline, days=None, now=None, insight_id=None):
     days = days or get_focus()['hide_days']
     now = now or _now()
-    conn.execute('INSERT INTO hr_topic_hidden (topic, headline, hidden_until, created_at) VALUES (?,?,?,?)',
+    conn.execute('INSERT INTO hr_topic_hidden (topic, headline, hidden_until, created_at, insight_id) VALUES (?,?,?,?,?)',
                  (topic, headline, (now + timedelta(days=days)).isoformat(timespec='seconds'),
-                  now.isoformat(timespec='seconds')))
-    conn.commit()
+                  now.isoformat(timespec='seconds'), insight_id))
 
 
 def unhide_topic(conn, topic):
@@ -171,7 +177,7 @@ def list_hidden(conn, now=None):
     ensure_schema(conn)
     now_s = (now or _now()).isoformat(timespec='seconds')
     return [dict(r) for r in conn.execute(
-        'SELECT id, topic, headline, hidden_until, created_at FROM hr_topic_hidden '
+        'SELECT id, topic, headline, hidden_until, created_at, insight_id FROM hr_topic_hidden '
         'WHERE hidden_until > ? ORDER BY id DESC', (now_s,))]
 
 
@@ -188,11 +194,76 @@ def _overlap(a, b):
     return len(a & b) / min(len(a), len(b))
 
 
-def is_hidden(query, hidden):
+def hidden_for_ranking(conn, now=None):
+    """제외한 초안의 원 보도 제목도 대조한다. 브라우저에는 전달하지 않는다."""
+    hidden = list_hidden(conn, now)
+    if not hidden or not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='daily_insights'").fetchone():
+        return hidden
+    cols = {r[1] for r in conn.execute('PRAGMA table_info(daily_insights)')}
+    signal_col = 'editor_signal' if 'editor_signal' in cols else 'NULL'
+    for h in hidden:
+        row = conn.execute(
+            f"SELECT material, {signal_col} FROM daily_insights WHERE topic=? AND status='skipped' "
+            "AND (? IS NULL OR id=?) ORDER BY id DESC LIMIT 1",
+            (h['topic'], h['insight_id'], h['insight_id'])).fetchone()
+        if row:
+            h['signal'] = row[1]
+        if row and row[0]:
+            try:
+                h['titles'] = [r['title'] for r in json.loads(row[0]) if isinstance(r, dict) and r.get('title')]
+            except (TypeError, ValueError):
+                pass
+    return hidden
+
+
+def apply_preferences(conn, candidates, now=None):
+    """편집실 공통 순위. 현재 유효한 명시적 판단만 집계하므로 되돌리면 즉시 빠진다."""
+    import hr_news
+    if not candidates or 'editor_signal' not in {r[1] for r in conn.execute('PRAGMA table_info(daily_insights)')}:
+        return
+    cutoff = ((now or _now()) - timedelta(days=90)).isoformat(timespec='seconds')
+    rows = conn.execute(
+        """SELECT topic, editor_signal FROM daily_insights WHERE decision_at >= ? AND
+           ((status='approved' AND editor_signal='like') OR
+            (status='skipped' AND editor_signal='dislike'))""", (cutoff,))
+    votes = [(hr_news.tokens(q.lower()), 1 if signal == 'like' else -1) for q, signal in rows]
+    if not votes:
+        return
+    for item in candidates:
+        tokens = hr_news.tokens(item['query'].lower() + ' ' + item['rep']['title'].lower())
+        score, matches = 0, set()
+        for words, vote in votes:
+            shared = words & tokens
+            if len(shared) >= 2 or (len(words) == 1 and words == hr_news.tokens(item['query'].lower())):
+                score += vote
+                matches.update(shared)
+        change = max(-24, min(24, score * 8))
+        item['preference'] = change
+        item['matches'] = sorted(matches)[:4]
+        base = item.get('final', item['metrics'].get('score', 0))
+        item['editor_score'] = base + abs(base) * change / 100
+    candidates.sort(key=lambda t: -t['editor_score'])
+
+
+def similar_title(a, b):
+    import hr_news
+    x, y = (hr_news.tokens(t.lower()) for t in (a, b))
+    return len(x & y) >= 3 and 2 * len(x & y) >= 0.72 * (len(x) + len(y))
+
+
+def is_hidden(query, hidden, title=''):
     """검색어 어휘가 숨긴 토픽과 SIMILAR_HIDE 이상 겹치면 같은 이슈로 본다."""
     import hr_news
     toks = hr_news.tokens(query)
     for h in hidden:
+        if title and any(title == old or similar_title(title, old)
+                         for old in [h.get('headline'), *h.get('titles', [])] if old):
+            return True
+        if h.get('signal') in ('duplicate', 'dislike'):
+            if h['topic'] == query:
+                return True
+            continue
         if h['topic'] == query or _overlap(toks, hr_news.tokens(h['topic'])) >= SIMILAR_HIDE:
             return True
     return False
@@ -260,12 +331,12 @@ def focus_rank(conn, focus, days=3, encoder=None, now=None):
             rows.append(dict(r))
     clusters = H.cluster(rows)
     close = _closeness_list(focus['text'], clusters, encoder) if focus.get('text') else [None] * len(clusters)
-    hidden = list_hidden(conn, now)
+    hidden = hidden_for_ranking(conn, now)
     out = []
     for c, pct in zip(clusters, close):
         m = H.score_cluster(c)
         q = H.topic_query(c)
-        if m['excluded'] or is_hidden(q, hidden):
+        if m['excluded'] or is_hidden(q, hidden, H.representative(c)['title']):
             continue
         out.append({'cluster': c, 'metrics': m, 'query': q, 'rep': H.representative(c),
                     'closeness': pct,

@@ -128,6 +128,8 @@ def _refresh_notice(ex, td):
     updates = {field: td[field] for field in fields if td.get(field)}
     if key in NOTICE_FEEDS or key == 'fanfandaero':
         updates.update({field: td.get(field) for field in ('title', 'url', 'bid_method', 'extra_data', 'deadline_date')})
+        from notice_titles import retain_title
+        retain_title(ex, td, updates)
     if ex.extra_data and '"notice_verification"' in ex.extra_data:
         from notice_audit import preserve_review
         preserve_review(ex, updates)
@@ -1085,6 +1087,11 @@ class CrawlScheduler:
         # 중복 제거
         unique_tenders, duplicate_count = mark_duplicates_in_db(
             self.app, all_tenders)
+
+        # 기존 공고를 다시 읽지 않는다. 제목 확인 실패로 목록 저장까지 중단하지 않는다.
+        if unique_tenders and not self._stop_event.is_set():
+            from notice_intake import prepare_new_titles
+            prepare_new_titles(db.engine, unique_tenders, site_results, self._stop_event.is_set)
 
         # DB에 저장 (신규 INSERT + 기존 UPDATE)
         new_count = 0

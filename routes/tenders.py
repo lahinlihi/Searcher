@@ -29,7 +29,8 @@ def api_trends():
     days, common = args.get('days', '7'), args.get('common', '1')
     hidden = args.get('show_hidden', '0')
     topics = args.get('topics', '1')
-    if days not in ('7', '30') or any(v not in ('0', '1') for v in (common, hidden, topics)):
+    matched = args.get('matched', '0')
+    if days not in ('7', '30') or any(v not in ('0', '1') for v in (common, hidden, topics, matched)):
         return jsonify(error='조회 조건을 확인하세요.'), 400
     if 'days' in args and ('start' in args or 'end' in args):
         return jsonify(error='기간 단축 버튼과 직접 지정 중 하나를 선택하세요.'), 400
@@ -37,8 +38,9 @@ def api_trends():
         response = jsonify(build_trends(
             g.user.id, days=int(days), common_only=common == '1',
             start=args.get('start'), end=args.get('end'), scope=args.get('scope', 'all'),
-            field=args.get('field', ''), mode=args.get('mode', 'rising'), show_hidden=hidden == '1',
-            include_topics=topics == '1',
+            field=args.get('field', ''), middle=args.get('middle', ''), detail=args.get('detail', ''),
+            mode=args.get('mode', 'rising'), show_hidden=hidden == '1',
+            include_topics=topics == '1', matched=matched == '1',
         ))
     except TrendInputError as exc:
         return jsonify(error=str(exc)), 400
@@ -56,6 +58,19 @@ def api_trend_preferences():
         return jsonify(error=str(exc)), 400
     response.headers['Cache-Control'] = 'private, no-store'
     return response
+
+
+@bp.put('/api/trends/hidden-topics')
+@login_required
+def api_hidden_trend_topic():
+    from trend_visibility import set_topic_hidden
+    try:
+        response = jsonify(set_topic_hidden(g.user.id, request.get_json(silent=True)))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
+
 
 # 제목 키워드 매칭 시 무시할 구두점/공백 문자
 # "AI·빅데이터"(가운뎃점) vs "AI 빅데이터"(공백) vs "AI빅데이터"(붙여쓰기)처럼

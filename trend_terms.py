@@ -20,6 +20,7 @@ _ALIAS = {'인공지능': 'AI', '공동참여기관모집': '공동참여기관 
 _WASTE = re.compile('(?:건설|생활|음식물류|지정|의료|사업장)폐기물')
 _HYDROGEN = re.compile(r'(?<![가-힣])수소|(?:청정|그린|액화|블루)수소|수소(?:충전|차량|연료|산업|버스)')
 _WORDS = re.compile(r'[가-힣]{3,}|(?<![A-Z0-9])[A-Z]{2,12}(?![A-Z0-9])')
+_CLIPPED_TAIL = re.compile(r'(?<![가-힣A-Z0-9])[가-힣A-Z0-9]+\.{3,}$')
 _BOILERPLATE = re.compile(
     r'공고|입찰|견적|계약|긴급|알림|공개모집|수의시담|소액수의|제출|제안서|접수|학년도|'
     r'초등학교|중학교|고등학교|위원회|주식회사|일반경쟁|시행계획|제한경쟁|장기계속|총액|광역시|특별시|'
@@ -38,7 +39,12 @@ def extract_terms(title: str) -> set[str]:
     title = unicodedata.normalize('NFKC', title or '').upper()
     compact = ''.join(title.split())
     terms = {_ALIAS.get(w, w) for w in _COMPOUND.findall(compact)}
-    for word in _WORDS.findall(title):
+    # '도로시설물 유지보…'의 끝을 독립 낱말로 등록하면 모든 '유지보수'에 중복 집계된다.
+    # 사전에 있는 온전한 복합어는 위에서 이미 확인했다. NFKC는 …을 ...으로 바꾼다.
+    visible = title.rstrip()
+    if visible.endswith('...'):
+        visible = _CLIPPED_TAIL.sub('', visible)
+    for word in _WORDS.findall(visible):
         if len(word) >= 5:
             word = word.removesuffix('용역')
         if word in _GENERIC or _BOILERPLATE.search(word) or _COMPOUND.search(word):
@@ -54,7 +60,7 @@ def extract_terms(title: str) -> set[str]:
     return terms
 
 
-def _agency(row):
+def agency_key(row):
     name = normalize_agency(row.get('agency'))
     return '' if name in ('미상', '미확인', '알수없음', '-', '기타') else name
 
@@ -106,7 +112,7 @@ def _details(name, indices, current, terms, agencies):
                 samples=[current[i] for i in chosen], maintenance=maintenance)
 
 
-def rank_topics(current, previous, mode):
+def rank_topics(current, previous, mode, *, hidden_topics=()):
     """비중 비교의 분모는 낱말이 없는 공고도 포함한 각 기간의 전체 공고 수다."""
     if mode not in ('popular', 'rising', 'new', 'legacy'):
         raise ValueError('지원하지 않는 공고명 분석 방식입니다.')
@@ -116,10 +122,12 @@ def rank_topics(current, previous, mode):
 
     terms = [extract_terms(row['title']) for row in current]
     prefixes = _candidate_prefixes(terms)
-    agencies = [_agency(row) for row in current]
+    agencies = [agency_key(row) for row in current]
     index = defaultdict(list)
     for i, words in enumerate(terms):
         _include_compounds(words, current[i]['title'], prefixes)
+        # 순위와 함께 나온 표현에서만 숨긴다. 전체 공고 수와 다른 표현의 건수는 유지한다.
+        words.difference_update(hidden_topics)
         for word in words:
             index[word].append(i)
     old_counts, old_agencies = Counter(), defaultdict(set)
@@ -130,7 +138,7 @@ def rank_topics(current, previous, mode):
         matching = [word for word in words if word in index]
         if matching:
             old_counts.update(matching)
-            agency = _agency(row)
+            agency = agency_key(row)
             if agency:
                 for word in matching:
                     old_agencies[word].add(agency)

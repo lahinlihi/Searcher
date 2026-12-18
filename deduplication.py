@@ -54,8 +54,8 @@ def _bid_edition(tender):
     return _REVISION.sub('', number), int(order[1]) if order else 0
 
 
-def linked_alio_inactive(tenders, now=None):
-    """원문에 연결된 입찰이 취소·대체되면 출처 필터 밖의 후속 차수도 확인한다."""
+def linked_alio_inactive(tenders, now=None, *, confirmed=None):
+    """취소·대체된 입찰과, 동향에서 요청한 경우 같은 번호·차수·제목의 대표 ID를 찾는다."""
     from sqlalchemy import String, column, values
     from database import Tender
 
@@ -67,8 +67,9 @@ def linked_alio_inactive(tenders, now=None):
     roots = list(by_number)
     for start in range(0, len(roots), 2000):
         keys = values(column('root', String)).data([(n,) for n in roots[start:start + 2000]]).cte('linked')
+        evidence = (Tender.id, Tender.title, Tender.announced_date, Tender.is_duplicate) if confirmed is not None else ()
         rows = Tender.query.with_entities(Tender.tender_number, Tender.url, Tender.status,
-                                          Tender.deadline_date).select_from(keys).join(
+                                          Tender.deadline_date, *evidence).select_from(keys).join(
             Tender, Tender.tender_number.between(keys.c.root, keys.c.root + '-999')
         ).filter(Tender.source_site.in_(_G2B), Tender.status != '사전규격')
         latest = {}
@@ -76,6 +77,11 @@ def linked_alio_inactive(tenders, now=None):
             number, order = _bid_edition(row)
             if number not in latest or order > latest[number][0]:
                 latest[number] = order, row.status in ('취소', '취소공고'), row.deadline_date
+            if confirmed is not None and not row.is_duplicate and row.announced_date:
+                title = normalize_title(row.title)
+                for edition, original in by_number.get(number, ()):
+                    if edition == order and title and title == normalize_title(original.title):
+                        confirmed[original.id] = row.id
         for number, (order, cancelled, deadline) in latest.items():
             for edition, original in by_number[number]:
                 if edition < order or (edition == order and cancelled):

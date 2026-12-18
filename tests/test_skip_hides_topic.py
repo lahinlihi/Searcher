@@ -184,3 +184,93 @@ def test_api_generate_without_focus_fills_only_missing(api, monkeypatch):
     finally:
         c.close()
     assert got == ['X 다음 토픽 하나', 'Y 다음 토픽 둘']
+
+
+def test_skipped_cannot_be_approved_directly(conn):
+    _seed(conn, '기존 제외', 'skipped')
+    conn.execute('UPDATE daily_insights SET lint_ok=1')
+    assert 'error' in insight.set_status(conn, 1, 'approved')
+    assert conn.execute('SELECT status FROM daily_insights').fetchone()[0] == 'skipped'
+
+
+def test_hidden_uses_original_headline_even_after_rewrite(conn, settings):
+    _seed(conn, '입사 전형', 'skipped')
+    conn.execute('UPDATE daily_insights SET material=?',
+                 ('[{"title":"상반기 청년 일자리 박람회 개최"}]',))
+    tf.hide_topic(conn, '입사 전형', '취업 기회 확대')
+    hidden = tf.hidden_for_ranking(conn)
+    assert tf.is_hidden('채용 행사', hidden, '청년 일자리 박람회 상반기 개최 예정')
+    assert not tf.is_hidden('청년 주거', hidden, '청년 일자리 연계 주택 공급')
+
+
+def test_candidates_off_refresh_and_add_once(api, monkeypatch):
+    client, iid = api
+    _fake_pipeline(monkeypatch, ['회장 DL이앤씨 이해욱', '직무교육 확대'])
+    monkeypatch.setattr(tf, '_today', lambda: '2026-12-04')
+    calls = []
+    monkeypatch.setattr(tf, 'collect', lambda conn, f: calls.append(f['queries']))
+    url = '/api/newsletter/candidates'
+    pool = client.post(url, json={'refresh': True}).get_json()
+    assert calls == [None] and not pool['active']
+    assert [t['topic'] for t in pool['items']] == ['직무교육 확대']
+    pick = dict(pool['items'][0], date=pool['date'])
+    assert client.post(url, json=pick).get_json()['saved'] == 1
+    assert client.post(url, json=pick).status_code == 409
+    rows = client.get('/api/newsletter/run?date=2026-12-04').get_json()['items']
+    assert len(rows) == 2 and rows[0]['id'] == iid and rows[1]['status'] == 'pending'
+
+
+@pytest.mark.parametrize('status,signal,expected,hidden', [
+    ('approved', 'like', 8, False), ('approved', None, 0, False),
+    ('skipped', 'dislike', -8, True), ('skipped', 'duplicate', 0, True),
+    ('skipped', 'once', 0, False), ('skipped', None, 0, True)])
+def test_preferences_and_undo(conn, settings, status, signal, expected, hidden):
+    _seed(conn, '청년 채용 행사', 'pending')
+    conn.execute('UPDATE daily_insights SET lint_ok=1')
+    insight.set_status(conn, 1, status, signal)
+    assert bool(tf.list_hidden(conn)) == hidden
+    def rank():
+        items = [_topic('청년 채용 확대'), _topic('임금 단체 교섭')]
+        for t in items:
+            t['metrics']['score'] = 100
+        tf.apply_preferences(conn, items)
+        return [(t['query'], t.get('preference', 0)) for t in items]
+    assert dict(rank())['청년 채용 확대'] == expected
+    if expected < 0:
+        assert rank()[0][0] == '임금 단체 교섭'
+    if signal == 'duplicate':
+        assert not tf.is_hidden('청년 채용 확대', tf.hidden_for_ranking(conn), '신규 채용 발표')
+        assert tf.is_hidden('청년 채용 행사', tf.hidden_for_ranking(conn))
+    insight.set_status(conn, 1, 'pending')
+    assert not tf.list_hidden(conn)
+    assert dict(rank())['청년 채용 확대'] == 0
+
+
+def test_preference_cap_expiry_and_rank(api, monkeypatch):
+    client, iid = api
+    url = f'/api/newsletter/insight/{iid}/status'
+    assert client.post(url, json={'status':'approved', 'signal':'dislike'}).status_code == 400
+    assert client.post(url, json={'status':'skipped', 'signal':'dislike'}).status_code == 200
+    c = hr_news.connect()
+    try:
+        for n in range(3):
+            _seed(c, '회장 이해욱 기사' + str(n), 'pending')
+            insight.set_status(c, iid + n + 1, 'skipped', 'dislike')
+        items = [_topic('이해욱 회장 발언'), _topic('근로시간 단축')]
+        for t in items:
+            t['metrics']['score'] = 100
+        monkeypatch.setattr(hr_news, 'rank_topics', lambda *a, **kw: (items, 2))
+        pool = client.post('/api/newsletter/candidates', json={}).get_json()['items']
+        assert [t['preference'] for t in pool] == [0, -24]
+        fresh = [_topic('이해욱 회장 발언')]
+        tf.apply_preferences(c, fresh, now=tf._now()+tf.timedelta(days=91))
+        assert not fresh[0].get('preference')
+    finally:
+        c.close()
+
+
+def test_add_interpretation_requires_new_approval(conn):
+    _seed(conn, '고용 동향', 'approved')
+    res = insight.update_insight(conn, 1, points=['채용 인원 증가함 [1]'], synthesis='채용 규모가 확대됨 [1]')
+    assert res['mode'] == 'interpretation' and res['status'] == 'pending'
+    assert insight.update_insight(conn, 1, synthesis='')['mode'] == 'fact'

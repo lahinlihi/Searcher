@@ -121,8 +121,6 @@
 .td-head > :first-child, .td-row > :first-child { text-align: left; }
 .td-row:hover { background: var(--hs-surface); }
 .td-row[aria-pressed=true] { background: var(--hs-brand-soft); box-shadow: inset 3px 0 var(--hs-brand); }
-.td-meter { display: block; width: 90%; height: 4px; margin-top: 5px; background: var(--hs-surface2); }
-.td-meter i { display: block; height: 100%; background: var(--td-blue); }
 .td-evidence { padding: 14px; background: var(--hs-bg); border: 1px solid var(--hs-line); border-radius: var(--hs-r-m); }
 .td-evidence h3 { margin-top: 15px; }
 .td-evidence p { margin: 5px 0; }
@@ -173,4 +171,57 @@
 @media (min-width: 1200px) {
     .td, .td-row, #td-sources, #td-topics { scroll-margin-top: 84px; }
     .td-evidence { top: 84px; }
+}
+
+/* 업무별 두 기간 비교 */
+.tw-panel { margin-bottom: 12px; scroll-margin-top: 110px; }
+.tw-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tw-controls h2 { flex-basis: 100%; }
+.tw-controls select { flex: 1 1 auto; }
+.tw-panel p { margin-top: 9px; }
+.tw-matrix .td-head, .tw-matrix .td-row { grid-template-columns: minmax(0, 1fr) 15% 15% 19%; }
+.tw-matrix .td-row > :nth-child(3) { font-weight: 700; }
+.td .tw-rate { display: block; font-size: 11px; }
+.td .tw-path { display: block; font-size: 12px; font-weight: 400; }
+.tw-issuer { padding: 10px 12px; margin: 10px 0; font-size: 13px; background: var(--hs-surface); border-radius: var(--hs-r-s); }
+.tw-issuer > div { display: flex; justify-content: space-between; gap: 6px; margin-top: 4px; }
+.tw-issuer > div > :last-child { flex: none; font-weight: 600; }
+.tw-children { margin: 14px 0 8px; }
+.tw-children button {
+    display: grid; grid-template-columns: 1fr auto minmax(52px, auto); align-items: center;
+    padding-block: 9px; text-align: right; gap: 6px; width: 100%; min-height: 42px;
+    font-size: 13px; border-bottom: 1px solid var(--hs-line);
+}
+.tw-children b { color: var(--td-blue); text-align: left; font-weight: 600; }
+.tw-children button:hover b { text-decoration: underline; text-underline-offset: 3px; }
+.tw-children details { border: 0; padding-block: 9px; font-size: 13px; }
+.tw-clear { margin-left: 10px; font-size: 13px; }
+@media (min-width: 700px) {
+    .tw-controls h2 { flex: 0 0 auto; margin-right: 8px; }
+    .tw-controls select { flex: 0 1 auto; max-width: 230px; }
+    .tw-controls select[data-work=sort] { margin-left: auto; }
+}
+
+/* 같은 조건 비교. 두 수치는 직전에서 이번 순으로 표시한다. */
+.td-compare { margin: 4px 0 16px; }
+.td-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.td-choices button {
+    text-align: left; color: var(--hs-ink); padding: 10px 14px; min-width: 0;
+    border: 1px solid var(--hs-line); border-radius: 8px; background: var(--hs-bg);
+}
+.td-choices button[aria-pressed=true] {
+    border-color: var(--td-accent); box-shadow: inset 3px 0 var(--td-accent);
+    background: color-mix(in srgb,var(--td-accent) 5%,var(--hs-bg));
+}
+.td-choices button:disabled { color: var(--hs-muted); cursor: default; }
+.td-choices span { display: block; font-size: 13px; }
+.td-choices strong { font-size: 19px; letter-spacing: -.03em; }
+.td-choices em { color: var(--td-blue); font-size: 15px; font-style: normal; font-weight: 700; }
+.td-compare > p { margin: 7px 0; }
+.td .td-compare details { border: none; padding: 0; margin: 0; }
+.td .td-compare summary { font-size: 13px; color: var(--td-blue); }
+@media (max-width: 580px) {
+    .td-choices { grid-template-columns: minmax(0,1fr); gap: 6px; }
+    .td-choices button { padding: 8px 12px; }
+    .td-choices strong { font-size: 16px; }
 }

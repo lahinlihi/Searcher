@@ -578,6 +578,28 @@ def generate(material, api_key=None, max_attempts=2):
     return result
 
 
+def ranked_candidates(conn, days=3, focus=None, skip_topics=()):
+    import hr_news as _h
+    import topic_focus
+    if focus and topic_focus.is_active(focus):
+        topics, total = topic_focus.focus_rank(conn, focus, days=days)
+    else:
+        topics, total = _h.rank_topics(conn, days=days, top_n=None)
+        hidden = topic_focus.hidden_for_ranking(conn)
+        topics = [t for t in topics if not t["metrics"]["excluded"]
+                  and not t["metrics"].get("off_domain")
+                  and not topic_focus.is_hidden(t["query"], hidden, t["rep"]["title"])]
+    seen = set(skip_topics)
+    out = []
+    for t in topics:
+        if t["query"] in seen:
+            continue
+        seen.add(t["query"])
+        out.append(t)
+    topic_focus.apply_preferences(conn, out)
+    return out, total
+
+
 def generate_daily(conn, days=3, top_n=3, api_key=None, quiet=False, focus=None, skip_topics=()):
     """오늘의 토픽 상위 N개에 대해 시사점 생성.
 
@@ -585,23 +607,11 @@ def generate_daily(conn, days=3, top_n=3, api_key=None, quiet=False, focus=None,
     '점수 × 주제와의 가까움' 순으로 고른다. skip_topics 는 이미 만든 토픽(제외분 포함)이다.
     focus 가 없으면 예전 그대로 자동 선정이다.
     """
-    import hr_news as _h
-    if focus and focus.get('enabled') and focus.get('queries'):
-        import topic_focus
-        topics, total = topic_focus.focus_rank(conn, focus, days=days)
-        targets = [t for t in topics if t['query'] not in skip_topics][:top_n]
-    else:
-        topics, total = _h.rank_topics(conn, days=days, top_n=max(top_n * 3, 10))
-        # 운영자가 제외한 토픽과 같은 이슈는 숨김 기간 동안 다시 만들지 않는다 (주제 설정을 쓰지 않아도 — 2026-12-04)
-        import topic_focus
-        hidden = topic_focus.list_hidden(conn)
-        # off_domain: 질의는 HR 이지만 클러스터가 우리 주제를 벗어난 것.
-        # 홍보(excluded)와 달리 점수는 높을 수 있어 따로 거른다.
-        targets = [t for t in topics
-                   if not t['metrics']['excluded']
-                   and not t['metrics'].get('off_domain')
-                   and t['query'] not in skip_topics
-                   and not topic_focus.is_hidden(t['query'], hidden)][:top_n]
+    topics, total = ranked_candidates(conn, days, focus, skip_topics)
+    return generate_selected(conn, topics[:top_n], api_key, quiet), total
+
+
+def generate_selected(conn, targets, api_key=None, quiet=True):
     out = []
     for t in targets:
         material = build_material(conn, t['query'], t['cluster']['rows'])
@@ -625,7 +635,7 @@ def generate_daily(conn, days=3, top_n=3, api_key=None, quiet=False, focus=None,
             print(f"    {res['model']} | {o.get('mode')} | 시도 {res['attempts']} | "
                   f"{'통과' if v['ok'] else '차단 ' + str(len(v['blocking']))}"
                   f" / 경고 {len(v['warning'])}")
-    return out, total
+    return out
 
 
 # ════════════════════════════════════════════════════════════ 저장
@@ -660,12 +670,16 @@ def ensure_schema(conn):
     # 기존 테이블에는 material 이 없다. 재료를 저장하지 않으면 발송 전
     # 근거 대조를 할 수 없으므로 뒤늦게라도 컬럼을 붙인다.
     cols = {r[1] for r in conn.execute('PRAGMA table_info(daily_insights)')}
+    if 'editor_signal' not in cols:
+        conn.execute('ALTER TABLE daily_insights ADD COLUMN editor_signal TEXT')
+    if 'decision_at' not in cols:
+        conn.execute('ALTER TABLE daily_insights ADD COLUMN decision_at TEXT')
     if 'material' not in cols:
         conn.execute('ALTER TABLE daily_insights ADD COLUMN material TEXT')
     conn.commit()
 
 
-def save_daily(conn, results, run_date=None):
+def save_daily(conn, results, run_date=None, *, insert_only=False):
     """
     생성 결과 저장. 같은 날짜·토픽은 **검수 전(pending)일 때만** 덮어쓴다.
 
@@ -694,7 +708,7 @@ def save_daily(conn, results, run_date=None):
                  model=excluded.model,
                  attempts=excluded.attempts, lint_ok=excluded.lint_ok,
                  lint_detail=excluded.lint_detail
-               WHERE daily_insights.status='pending'""",
+               WHERE daily_insights.status='pending' AND ?=0""",
             (run_date, r['topic'], r.get('category'), o.get('headline'),
              o.get('mode'), json.dumps(o.get('points') or [], ensure_ascii=False),
              o.get('synthesis'), o.get('closing_material'),
@@ -705,7 +719,7 @@ def save_daily(conn, results, run_date=None):
              r.get('attempts'), int(v['ok']),
              json.dumps({'blocking': v['blocking'], 'warning': v['warning']},
                         ensure_ascii=False),
-             'pending', now.isoformat(timespec='seconds')))
+             'pending', now.isoformat(timespec='seconds'), int(insert_only)))
         saved += cur.rowcount      # 승인·제외분을 건너뛰면 0
     conn.commit()
     return saved, run_date
@@ -840,7 +854,7 @@ def update_insight(conn, insight_id, headline=None, points=None,
     d = _row_to_dict(cur)
     new = {
         'headline': headline if headline is not None else d['headline'],
-        'mode': d['mode'],
+        'mode': ('interpretation' if synthesis.strip() else 'fact') if synthesis is not None else d['mode'],
         'points': points if points is not None else d['points'],
         'synthesis': synthesis if synthesis is not None else d['synthesis'],
         'closing_material': closing if closing is not None else d['closing'],
@@ -850,22 +864,24 @@ def update_insight(conn, insight_id, headline=None, points=None,
     # '검사에 걸린 항목은 승인 불가' 를 지키는데, 승인 뒤 편집으로는 그 규칙을
     # 우회할 수 있었다.
     status = d['status']
-    if status == 'approved' and not v['ok']:
+    if status == 'approved' and (not v['ok'] or (new['synthesis'] or '') != (d['synthesis'] or '')):
         status = 'pending'
     conn.execute(
         """UPDATE daily_insights
            SET headline=?, points=?, synthesis=?, closing=?,
-               lint_ok=?, lint_detail=?, status=?
+               lint_ok=?, lint_detail=?, status=?, mode=?
            WHERE id=?""",
         (new['headline'], json.dumps(new['points'], ensure_ascii=False),
          new['synthesis'], new['closing_material'], int(v['ok']),
          json.dumps({'blocking': v['blocking'], 'warning': v['warning']},
-                    ensure_ascii=False), status, insight_id))
+                    ensure_ascii=False), status, new['mode'], insight_id))
+    if status == 'pending':
+        conn.execute('UPDATE daily_insights SET editor_signal=NULL, decision_at=NULL WHERE id=?', (insight_id,))
     conn.commit()
     return {'id': insight_id, **new, 'lint': v, 'status': status}
 
 
-def set_status(conn, insight_id, status):
+def set_status(conn, insight_id, status, signal=None):
     """
     상태 전이. 검사에 걸린 항목은 승인할 수 없다.
 
@@ -874,17 +890,40 @@ def set_status(conn, insight_id, status):
     """
     if status not in ('pending', 'approved', 'skipped'):
         raise ValueError(f'허용되지 않는 상태: {status}')
+    import topic_focus
+    allowed = {'approved': (None, 'like'), 'skipped': (None, 'duplicate', 'dislike', 'once'),
+               'pending': (None,)}
+    if signal not in allowed[status]:
+        raise ValueError('상태와 맞지 않는 편집 사유입니다.')
     ensure_schema(conn)
-    cur = conn.execute('SELECT lint_ok FROM daily_insights WHERE id=?',
+    topic_focus.ensure_schema(conn)
+    conn.execute('BEGIN IMMEDIATE')
+    cur = conn.execute('SELECT lint_ok, status, topic, headline, editor_signal FROM daily_insights WHERE id=?',
                        (insight_id,)).fetchone()
     if cur is None:
+        conn.rollback()
         return None
+    if status == 'approved' and cur['status'] == 'skipped':
+        conn.rollback()
+        return {'error': '제외한 기사는 먼저 되돌려 주세요.'}
     if status == 'approved' and not cur['lint_ok']:
+        conn.rollback()
         return {'error': '검사에 걸린 항목은 승인할 수 없습니다. 먼저 수정하세요.'}
-    conn.execute('UPDATE daily_insights SET status=? WHERE id=?',
-                 (status, insight_id))
+    changed = conn.execute(
+        "UPDATE daily_insights SET status=?, editor_signal=?, decision_at=? WHERE id=? AND (? != 'approved' OR (status != 'skipped' AND lint_ok=1))",
+        (status, signal, topic_focus._now().isoformat(timespec='seconds') if signal else None,
+         insight_id, status))
+    if not changed.rowcount:
+        conn.rollback()
+        return {'error': '상태가 변경되었습니다. 목록을 다시 확인하세요.'}
+    conn.execute('DELETE FROM hr_topic_hidden WHERE insight_id=?', (insight_id,))
+    if cur['status'] == 'skipped' and not cur['editor_signal']:
+        conn.execute('DELETE FROM hr_topic_hidden WHERE insight_id IS NULL AND topic=?', (cur['topic'],))
+    hide = status == 'skipped' and signal != 'once'
+    if hide:
+        topic_focus.insert_hidden(conn, cur['topic'], cur['headline'], insight_id=insight_id)
     conn.commit()
-    return {'id': insight_id, 'status': status}
+    return {'id': insight_id, 'status': status, 'editor_signal': signal, 'hidden': hide}
 
 
 

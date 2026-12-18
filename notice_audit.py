@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 import requests
 import notice_queue
 import notice_quality
+from notice_titles import candidate, verified_title, with_title
 
 from crawlers.base_crawler import listing_session
 from crawlers.official_notices import compare_official, official_status
@@ -415,8 +416,13 @@ def verify(row):
                     content, location = read_public(url, client, 6_000_000, with_location=True,
                                                     prefix_reader=lambda data: gbtp_header(row, data))
                 else:
-                    content, location = read_public(url, client, with_location=True)
-                page = inspect_html(row['title'], location, as_html(content))
+                    from notice_intake import consume
+                    content, location = consume(row) or read_public(url, client, with_location=True)
+                html = as_html(content)
+                page = inspect_html(row['title'], location, html)
+                if page['match'] and (title := verified_title(row, location, html)):
+                    checked = with_title(row, title)
+                    return dict(assess_page(checked, page, client), verified_title=title)
                 if tp and content.startswith(b'<table data-highsearch-gbtp="header-only">'):
                     page['file_error'] = '공식 접수표만 확인 · 이미지 본문과 첨부 미확인'
             return assess_page(row, page, client)
@@ -664,6 +670,10 @@ def store(conn, reviews, *, round_at=None):
                 if original['agency'] != current.get('agency'):
                     continue
             row = _restore_verified_url(conn, row, result)
+            if result.get('matched') and result.get('verified_title'):
+                row = with_title(row, result['verified_title'])
+                conn.execute('UPDATE tenders SET title=?,status=?,extra_data=? WHERE id=?',
+                             (row['title'], row['status'], row['extra_data'], row['id']))
             proof = _save_proof(conn, row, result) if result.get('matched') else {}
             retry = bool(old and (old['state'] == 'retry' or _temporary_failure(old) or _bad_request(old) or (old['state'] == 'deferred'
                                   and old['reason'] in ('HTTP 429','첨부 HTTP 429'))))
@@ -704,7 +714,7 @@ def store(conn, reviews, *, round_at=None):
 
 
 def waiting(row):
-    if _ineligible(row):
+    if _ineligible(row) and not candidate(row):
         return dict(state='skip', reason='취소·결과·행정 통지')
     if ('extra_data' in row.keys()
             and (_extra(row['extra_data']) or {}).get('deadline_note') == '예산소진시까지'):

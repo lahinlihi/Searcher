@@ -262,6 +262,14 @@ class RecommendationOverride(db.Model):
     tender = db.relationship('Tender', backref=db.backref('recommendation_overrides', cascade='all, delete-orphan'))
 
 
+class HiddenTrendTopic(db.Model):
+    """공고 수를 바꾸지 않고 내 트렌드 목록에서만 숨기는 표현."""
+    __tablename__ = 'hidden_trend_topics'
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), primary_key=True)
+    topic = db.Column(db.String(40), primary_key=True)
+    user = db.relationship('User', backref=db.backref('hidden_trend_topics', cascade='all, delete-orphan'))
+
+
 class TrendPreference(db.Model):
     """사용자가 동향에서만 숨기는 조건. 상세검색 필터 및 추천 설정과 독립이다."""
     __tablename__ = 'trend_preferences'
