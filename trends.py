@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from functools import lru_cache
 import json
 import re
-from time import monotonic
+import unicodedata
 
 from flask import current_app
 
@@ -56,6 +56,17 @@ def _window(days, start, end, today):
         return start - span, start, end + timedelta(days=1)
     except OverflowError:
         raise TrendInputError('비교 기간을 계산할 수 없는 날짜입니다.') from None
+
+
+_DELIVERY_WORK = re.compile(r'용역|발송대행|입찰공고|견적서?제출|시스템(?:구축|유지|운영|고도화)')
+
+
+def _delivery_notice(title):
+    # '입찰참가자격 제한 처분 공시송달'도 행정 통지다. 발송 대행 등 실제 발주는 남긴다.
+    if '송' not in title:
+        return False
+    compact = re.sub(r'[\s·.\-]+', '', unicodedata.normalize('NFKC', title))
+    return '공시송달' in compact and not _DELIVERY_WORK.search(compact)
 
 
 def _stage(row):
@@ -110,9 +121,14 @@ def _editions(q, originals, versions, previous_start, stop):
     return updates, related, official
 
 
-def _read_window(previous_start, start, stop, scope, *, confirmed=None):
+def _read_window(previous_start, start, stop, scope, *, confirmed=None, received=False):
     """기간 밖의 변경도 확인한다. 원본이 앞 기간보다 오래된 수정 건은 새 발주가 아니다."""
-    q = db.session.query(*_WINDOW_COLUMNS).filter(Tender.is_duplicate.isnot(True))
+    columns = _WINDOW_COLUMNS
+    if received:
+        # 저장 시각만 UTC이다. 이 조회 안에서만 날짜 축을 한국 시각 최초 저장일로 바꾼다.
+        local_time = db.func.datetime(Tender.created_at, '+9 hours', type_=db.DateTime)
+        columns = tuple(local_time if col is Tender.announced_date else col for col in columns)
+    q = db.session.query(*columns).filter(Tender.is_duplicate.isnot(True))
     if scope == 'direct':
         q = q.filter(~Tender.source_site.startswith('나라장터'))
     elif scope == 'g2b':
@@ -120,10 +136,13 @@ def _read_window(previous_start, start, stop, scope, *, confirmed=None):
     within = db.and_(Tender.announced_date >= previous_start, Tender.announced_date < stop)
     # 구형 자료는 원번호에 최신 상태만 있다. 신형 자료의 별도 차수는 조회 종료일 뒤라도
     # 취소나 변경을 반영해야 하므로 별도 차수 행도 가져온다.
-    if scope != 'direct':
+    if received:
+        midnight = datetime.combine(start, datetime.min.time()) - timedelta(hours=9)
+        within = db.and_(Tender.created_at >= midnight, Tender.created_at < midnight + timedelta(days=1))
+    elif scope != 'direct':
         suffix = Tender.tender_number.op('GLOB')('*-[0-9][0-9][0-9]')
         within = db.or_(within, db.and_(Tender.source_site.startswith('나라장터 API'), suffix))
-    if scope != 'g2b':
+    if not received and scope != 'g2b':
         within = db.or_(within, *(Tender.tender_number.op('GLOB')(f'FEED:{key}:*')
                                    for key in ('lh_service', 'ex_service', 'korail_bid')))
         within = db.or_(within, db.and_(Tender.source_site == '서울특별시 입찰공고',
@@ -134,7 +153,7 @@ def _read_window(previous_start, start, stop, scope, *, confirmed=None):
         day = row.announced_date.date() if row.announced_date else None
         if day and previous_start <= day < stop:
             stage = _stage(row)
-            if stage:
+            if stage and not _delivery_notice(row.title):
                 events[int(day < start)][stage] += 1
         version = procurement_version(row)
         if version and version[0] != row.tender_number:
@@ -148,6 +167,16 @@ def _read_window(previous_start, start, stop, scope, *, confirmed=None):
     eligible, removed = [], set()
     for row in originals.values():
         latest = updates.get(row.id, row)
+        if _delivery_notice(latest.title):
+            continue
+        if received:
+            version = procurement_version(row)
+            # 도로공사의 첫 차수는 1이다. 원번호와 같으면 최초 발주로 인정한다.
+            # 구형 나라장터는 원번호에 URL의 정정 차수만 남아 있는 경우도 있다.
+            revision = version and version[1] and (
+                version[0] != row.tender_number or row.source_site.startswith('나라장터'))
+            if _stage(row) or revision:
+                continue
         if _stage(latest) not in (None, '변경공고') or row.tender_number in cancelled:
             # 취소된 원본과 함께 게시된 같은 글도 전체 목록에서 되살아나지 않게 한다.
             if latest is not row or row.tender_number in cancelled:
@@ -257,11 +286,11 @@ class _Entry:
     alternate: dict | None
 
 
-def _catalog(previous_start, start, stop, scope, common_only, _version):
+def _catalog(previous_start, start, stop, scope, common_only, _version, *, received=False):
     """공개 자료만 준비한다. 계정별 정보와 개인 조건을 적용한 결과는 재사용하지 않는다."""
     confirmed = {}
     rows, updates, related, official, stages = _read_window(
-        previous_start, start, stop, scope, confirmed=confirmed if scope == 'all' else None)
+        previous_start, start, stop, scope, confirmed=confirmed if scope == 'all' else None, received=received)
     sources = [Counter(), Counter()]
     for r in rows:
         sources[int(r.announced_date.date() < start)][r.source_site] += 1
@@ -334,15 +363,46 @@ def _catalog(previous_start, start, stop, scope, common_only, _version):
     return entries, sources, stages, all_sources, common, included
 
 
-def _public_window(previous_start, start, stop, scope, common_only):
-    # 같은 기간에서 순위나 개인 조건만 바꿀 때 수만 건의 분류를 다시 수행하지 않는다.
-    # 앱별 두 기간까지만 보관하며 저장 수집 회차 변경 또는 새 공고 발생 즉시 무효화한다.
+def _version():
+    # 새 공고·수집 완료·원문 보정 때만 갱신한다. 개인 설정과 관심은 매 요청에 반영한다.
+    import notice_audit
+    last = db.session.query(CrawlLog.id, CrawlLog.status).order_by(CrawlLog.id.desc()).first()
+    return db.session.query(db.func.max(Tender.id)).scalar(), last, notice_audit.tender_revision
+
+
+def _public_window(previous_start, start, stop, scope, common_only, version):
     cache = current_app.extensions.get('trend_catalog')
     if cache is None:
-        cache = current_app.extensions.setdefault('trend_catalog', lru_cache(maxsize=2)(_catalog))
-    last = db.session.query(CrawlLog.id, CrawlLog.status).order_by(CrawlLog.id.desc()).first()
-    key = (int(monotonic() // 120), db.session.query(db.func.max(Tender.id)).scalar(), last)
-    return cache(previous_start, start, stop, scope, common_only, key)
+        cache = current_app.extensions.setdefault('trend_catalog', lru_cache(maxsize=3)(_catalog))
+    return cache(previous_start, start, stop, scope, common_only, version)
+
+
+def _arrival_catalog(today, scope, version):
+    entries, *_ = _catalog(today, today, today + timedelta(days=1), scope, False, version, received=True)
+    return tuple((entry.item['field'], entry.item['title']) for entry in entries)
+
+
+def _arrivals(today, scope, version):
+    cache = current_app.extensions.get('trend_arrivals')
+    if cache is None:
+        cache = current_app.extensions.setdefault('trend_arrivals', lru_cache(maxsize=3)(_arrival_catalog))
+    return cache(today, scope, version)
+
+
+def prepare_defaults(app, today=None):
+    """서버 시작과 자료 변경 뒤에만 기본 두 기간을 준비한다. 개인 자료는 읽지 않는다."""
+    with app.app_context():
+        day = today or date.today()
+        version = _version()
+        if app.extensions.get('trend_ready') == (day, version):
+            return
+        last = version[1]
+        if last and last.status == 'running':
+            return
+        _arrivals(day, 'all', version)
+        for days in (7, 30):
+            _public_window(*_window(days, None, None, day), 'all', False, version)
+        app.extensions['trend_ready'] = (day, version)
 
 
 def _compare_visible(entries, hidden, visibility, show_hidden, periods, matched):
@@ -361,6 +421,8 @@ def _compare_visible(entries, hidden, visibility, show_hidden, periods, matched)
         visible.append(entry)
         by_source.add(item['source_site'])
         counts[earlier] += 1
+    if not matched:
+        return visible, None
     info = comparison(prev, start, stop, today, by_source)
     sources = set(info['sources'])
     available = bool(sources and info['dates'] and not info['reason'])
@@ -389,11 +451,14 @@ def build_trends(user_id, days=7, common_only=True, today=None, *, start=None, e
     today = today.date() if isinstance(today, datetime) else today or date.today()
     previous_start, start, stop = _window(days, start, end, today)
     span = stop - start
+    version = _version()
     entries, sources, stages, all_sources, common, included = _public_window(
-        previous_start, start, stop, scope, common_only)
+        previous_start, start, stop, scope, common_only, version)
     saved = {r.tender_id for r in db.session.query(Bookmark.tender_id).filter_by(user_id=user_id)}
     visibility = visibility_settings(user_id, show_hidden)
     hidden = visibility_rule(visibility)
+    arrivals = sum(1 for field_name, title in _arrivals(today, scope, version)
+                   if show_hidden or not hidden(field_name, title))
     entries, coverage = _compare_visible(
         entries, hidden, visibility, show_hidden, (previous_start, start, stop, today), matched)
     fields = [defaultdict(list), defaultdict(list)]
@@ -425,14 +490,14 @@ def build_trends(user_id, days=7, common_only=True, today=None, *, start=None, e
         selection = [[r for r in rows if r.get('middle') == middle and (not detail or r.get('detail') == detail)]
                      for rows in selection]
     hidden_topics = set() if show_hidden else set(visibility['hidden_topics'])
-    if coverage['applied']:
+    if coverage and coverage['applied']:
         pairs = zip(map(date.fromisoformat, coverage['dates']), map(date.fromisoformat, coverage['previous_dates']))
     else:
         pairs = ((start + timedelta(days=i), previous_start + timedelta(days=i)) for i in range(span.days))
     series = [dict(date=d.isoformat(), previous_date=p.isoformat(), count=daily[d], previous=daily[p])
               for d, p in pairs]
     return dict(
-        coverage=coverage,
+        coverage=coverage, arrivals=arrivals,
         days=span.days, common_only=common_only, start=start.isoformat(), end=(stop - timedelta(days=1)).isoformat(),
         previous_start=previous_start.isoformat(), previous_end=(start - timedelta(days=1)).isoformat(),
         partial_today=stop > today, empty_days=sum(r['count'] == 0 for r in series),

@@ -651,6 +651,16 @@ def init_db(app):
             except Exception:
                 db.session.rollback()
 
+        # 최초 저장일과 알리오의 마감일 대조가 전체 공고를 순회하지 않도록 한다.
+        try:
+            db.session.execute(text('CREATE INDEX IF NOT EXISTS ix_tenders_created ON tenders(created_at)'))
+            db.session.execute(text('CREATE INDEX IF NOT EXISTS ix_tenders_site_deadline ON tenders(source_site, deadline_date)'))
+            db.session.execute(text('CREATE INDEX IF NOT EXISTS ix_tenders_deadline ON tenders(deadline_date)'))
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            app.logger.exception('공고 조회용 색인 준비 실패')
+
         for sql, msg in data_fixes:
             try:
                 result = db.session.execute(text(sql))

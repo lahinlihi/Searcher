@@ -226,3 +226,14 @@ def test_browser_or_list_only_does_not_report_false_failure(url,conn):
     conn.execute('update tenders set url=?',(url,))
     assert audit.waiting(row(url=url))['state']=='manual'
     assert not audit.pick(conn,None)
+
+
+def test_repeat_check_with_same_deadline_keeps_trend_cache(conn):
+    result = dict(audit.assess(row(), page()), checked_at='2026-12-18 11:00:00')
+    start = audit.tender_revision
+    audit.store(conn, [(row(), result)])
+    assert audit.tender_revision > start
+    current = dict(conn.execute('SELECT * FROM tenders').fetchone())
+    revised = audit.tender_revision
+    assert audit.store(conn, [(current, dict(result, checked_at='2026-12-18 12:00:00'))]) == 1
+    assert audit.tender_revision == revised

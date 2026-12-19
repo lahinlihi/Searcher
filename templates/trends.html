@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block title %}사업동향 - HIGH-SEARCH{% endblock %}
 {% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/trends.css', v='20261218-2') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/trend-visibility.css', v='20261218-2') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/trends.css', v='20261218-3') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/trend-visibility.css', v='20261218-3') }}">
 {% endblock %}
 {% block content %}
 <section id="trends" class="td" aria-labelledby="td-title">
@@ -19,9 +19,13 @@
                 <option value="direct">나라장터 외</option>
                 <option value="g2b">나라장터</option>
             </select>
-            <label><input type="checkbox" id="td-common"> 두 기간 모두 공고가 있는 출처만</label>
         </div>
+        <button id="td-option-toggle" type="button" aria-expanded="false" aria-controls="td-aggregation">집계 옵션</button>
     </header>
+    <div id="td-aggregation" hidden>
+        <label><input type="checkbox" id="td-common"> 두 기간 모두 공고가 있는 출처만</label>
+        <label><input type="checkbox" id="td-matched"> 같은 조건 비교 <span>수집을 확인한 평일끼리 요일을 맞춰 비교</span></label>
+    </div>
     <form id="td-range-form" hidden>
         <label>시작일<input type="date" id="td-start" required></label>
         <label>종료일<input type="date" id="td-end" required></label>
@@ -52,7 +56,7 @@
 </section>
 {% endblock %}
 {% block extra_js %}
-<script src="{{ url_for('static', filename='js/trend-visibility.js', v='20261218-2') }}"></script>
-<script src="{{ url_for('static', filename='js/trend-work.js', v='20261218-2') }}"></script>
-<script src="{{ url_for('static', filename='js/trends.js', v='20261218-2') }}"></script>
+<script src="{{ url_for('static', filename='js/trend-visibility.js', v='20261218-3') }}"></script>
+<script src="{{ url_for('static', filename='js/trend-work.js', v='20261218-3') }}"></script>
+<script src="{{ url_for('static', filename='js/trends.js', v='20261218-3') }}"></script>
 {% endblock %}

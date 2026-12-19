@@ -362,6 +362,23 @@ if __name__ == '__main__':
             print(f"[임베딩] 사전 로딩 실패 (규칙 점수로 폴백): {_e}")
     _t.Thread(target=_preload_embed, daemon=True).start()
 
+    # 초기 화면에서 분류 작업을 기다리지 않도록 한다. 수집이 끝난 뒤에는 변경분이 있을 때만 준비한다.
+    def _prepare_trends():
+        try:
+            from trends import prepare_defaults
+            prepare_defaults(app)
+        except Exception:
+            app.logger.exception('사업동향 사전 집계 실패')
+
+    _t.Thread(target=_prepare_trends, daemon=True).start()
+    if app.crawler_scheduler:
+        try:
+            app.crawler_scheduler.scheduler.add_job(
+                _prepare_trends, 'interval', minutes=1, id='prepare_trends', coalesce=True, max_instances=1)
+        except Exception:
+            app.logger.exception('사업동향 사전 집계 예약 실패')
+
+
     try:
         from waitress import serve
         print(f"[서버] waitress WSGI 서버로 시작합니다 (port {Config.PORT})")

@@ -26,7 +26,7 @@ def api_trends():
     """비교에 쓸 관심공고는 로그인한 본인의 목록으로 제한한다."""
     from trends import build_trends, TrendInputError
     args = request.args
-    days, common = args.get('days', '7'), args.get('common', '1')
+    days, common = args.get('days', '7'), args.get('common', '0')
     hidden = args.get('show_hidden', '0')
     topics = args.get('topics', '1')
     matched = args.get('matched', '0')
@@ -81,15 +81,20 @@ def api_hidden_trend_topic():
 _TITLE_SEARCH_STRIP_CHARS = [' ', '·', '/', '-', '~', '(', ')', '[', ']']
 
 
-def _title_contains(keyword):
+def _normalized_title():
+    title = Tender.title
+    for ch in _TITLE_SEARCH_STRIP_CHARS:
+        title = sql_func.replace(title, ch, '')
+    return title
+
+
+def _title_contains(keyword, normalized=None):
     """제목과 검색어 양쪽에서 공백·가운뎃점 등 구두점을 제거한 뒤 부분일치 비교하는
     SQLAlchemy 필터 조건을 반환한다."""
-    norm_title = Tender.title
-    norm_kw = keyword
+    title = _normalized_title() if normalized is None else normalized
     for ch in _TITLE_SEARCH_STRIP_CHARS:
-        norm_title = sql_func.replace(norm_title, ch, '')
-        norm_kw = norm_kw.replace(ch, '')
-    return norm_title.contains(norm_kw)
+        keyword = keyword.replace(ch, '')
+    return title.contains(keyword)
 
 
 @bp.route('/api/tender/<int:tender_id>/related')
@@ -174,15 +179,16 @@ def api_tender_related(tender_id):
     return jsonify(result)
 
 
-def _apply_interest_filters(query, prefs):
+def _apply_interest_filters(query, prefs, *, normalized=None, similar=False):
     """
     사용자 관심 설정으로 거른다: 제외 키워드 → 관심 키워드(하나라도 포함) → 금액 범위.
     금액이 비어 있는 공고는 금액 조건을 통과시킨다.
     """
     for keyword in prefs['exclude_keywords']:
-        query = query.filter(~_title_contains(keyword))
+        query = query.filter(~_title_contains(keyword, normalized))
     if prefs['interest_keywords']:
-        query = query.filter(db.or_(*[_title_contains(kw) for kw in prefs['interest_keywords']]))
+        includes = db.or_(*(_title_contains(kw, normalized) for kw in prefs['interest_keywords']))
+        query = query.filter(~includes if similar else includes)
     budget = prefs['budget_range']
     if budget.get('min'):
         query = query.filter(
@@ -258,10 +264,45 @@ def recommendation_rows(rows, skip_ids, aliases=None, *, now=None):
     return [t for t in display if t.id not in skipped]
 
 
+def _dashboard_rows(now, prefs, *, similar=False):
+    """서로 겹치지 않는 세 구역의 후보를 한 번에 읽고 원래 순서로 나눈다."""
+    from sqlalchemy import case
+
+    sections = {key: db.and_(*(expr for _, expr, _ in rules))
+                for key, rules in dashboard_section_conditions(now).items()}
+    section = case(*((condition, key) for key, condition in sections.items())).label('section')
+    # 수십 개의 포함·제외어마다 같은 제목의 공백과 구두점을 다시 지우지 않는다.
+    # 마감 전 후보의 번호·구역·제목만 먼저 만들고, 통과한 공고에만 본문을 붙인다.
+    candidates = (db.session.query(Tender.id, section, _normalized_title().label('normalized'))
+                  .filter(Tender.deadline_date >= now, db.or_(*sections.values()))
+                  .cte('candidates').prefix_with('MATERIALIZED', dialect='sqlite'))
+    query = (Tender.query.add_columns(candidates.c.section)
+             .join(candidates, Tender.id == candidates.c.id))
+    query = _apply_interest_filters(query, prefs, normalized=candidates.c.normalized, similar=similar)
+    rows = {key: [] for key in sections}
+    for tender, key in query.order_by(Tender.id):
+        if not tender.is_duplicate:
+            rows[key].append(tender)
+    return rows
+
+
+def _dashboard_summary(now):
+    """관심 설정과 무관한 요약 수치 네 가지를 같은 시점의 한 조회로 계산한다."""
+    yesterday = (now - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    not_private = ~Tender.bid_method.contains('수의계약')
+    row = db.session.query(
+        sql_func.count().filter(Tender.announced_date.between(yesterday, now), not_private).label('new_today'),
+        sql_func.count().filter(Tender.status == '사전규격', Tender.deadline_date >= now).label('pre_announcement'),
+        sql_func.count().filter(Tender.deadline_date.between(now, now + timedelta(days=3)),
+                                not_private).label('deadline_soon'),
+        sql_func.count().label('total'),
+    ).select_from(Tender).one()
+    return dict(row._mapping)
+
+
 def dashboard_candidates(now, prefs, skip_ids):
     """대시보드와 놓친 공고 진단에 같은 선별·묶음 규칙을 적용한다."""
-    filtered = {name: [t for t in _apply_interest_filters(query, prefs).all() if not t.is_duplicate]
-                for name, query in dashboard_section_queries(now).items()}
+    filtered = _dashboard_rows(now, prefs)
     filtered['pre_tenders'] = [t for t in filtered['pre_tenders'] if t.id not in skip_ids]
     aliases = {}
     candidates = filtered['urgent_tenders'] + filtered['recent_tenders']
@@ -277,9 +318,6 @@ def api_dashboard():
     """대시보드 데이터 조회"""
     try:
         now = datetime.now()
-        # 어제 자정(00:00:00) 기준 — timedelta(1)은 현재 시각 기준이므로 00:00 공고가 탈락하는 버그 방지
-        yesterday = (now - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-
         uid = g.user.id if g.user else None
         fresh_only = request.args.get('fresh') == '1'
         prefs = load_user_prefs(uid)
@@ -288,22 +326,7 @@ def api_dashboard():
         # 관심없음 처리된 공고
         dismissed = {d.tender_id for d in DismissedTender.query.filter_by(user_id=uid).all()} if uid else set()
 
-        not_private = ~Tender.bid_method.contains('수의계약')
-
-        # ── 상단 요약 숫자 (전체 공고 기준, 관심 설정과 무관) ────────────────────
-        summary = {
-            # 신규공고: 공고일이 어제~오늘 (수의계약 제외)
-            'new_today': Tender.query.filter(
-                Tender.announced_date >= yesterday, Tender.announced_date <= now, not_private).count(),
-            # 사전규격: 마감일이 지나지 않은 것
-            'pre_announcement': Tender.query.filter(
-                Tender.status == '사전규격', Tender.deadline_date >= now).count(),
-            # 마감 임박: 3일 이내 (수의계약 제외)
-            'deadline_soon': Tender.query.filter(
-                Tender.deadline_date >= now, Tender.deadline_date <= now + timedelta(days=3),
-                not_private).count(),
-            'total': Tender.query.count(),
-        }
+        summary = _dashboard_summary(now)
 
         # ── 목록 3개: 조건만 다르고, 관심 설정 필터와 정렬은 같다 ──────────────
         response_data = {'summary': summary}
@@ -656,7 +679,8 @@ def api_tenders():
         prefs = load_user_prefs(uid)
         interest_keywords = prefs['interest_keywords']
         scorer = Scorer(uid)
-        found = query.all()
+        # 마감일 색인 사용 여부로 동점 공고 순서가 바뀌지 않도록 기존 등록 순서를 맞춘다.
+        found = sorted(query, key=lambda tender: tender.id)
         if not kind and not show_results:
             # 예전 게시판은 발표도 일반으로 저장했으므로 DB를 덮어쓰지 않고 표시만 구분한다.
             found = [t for t in found if classify_notice(t.title, t.status) != '결과']

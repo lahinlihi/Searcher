@@ -21,8 +21,19 @@
 .td-top, .td-range, .td-options { justify-content: space-between; }
 .td-top { margin-bottom: 12px; }
 .td-options { width: 100%; gap: 4px 8px; }
-.td-options label { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; font-size: 13px; }
-.td-options input { width: 16px; height: 16px; accent-color: var(--td-accent); }
+#td-option-toggle { color: var(--td-blue); min-height: 42px; font-size: 13px; font-weight: 600; }
+#td-option-toggle::after { content: ' ▾'; }
+#td-option-toggle[aria-expanded=true]::after { content: ' ▴'; }
+#td-aggregation:not([hidden]) {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; margin-bottom: 10px;
+    padding: 4px 12px; background: var(--hs-surface); border-radius: var(--hs-r-s);
+}
+#td-aggregation label { display: flex; align-items: center; gap: 7px; min-height: 44px; font-size: 13px; }
+#td-aggregation label span { color: var(--hs-muted); font-size: 12px; flex: 1; }
+#td-aggregation input { flex: none; width: 17px; height: 17px; accent-color: var(--td-accent); }
+.td-applied { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.td-applied button { color: var(--td-blue); font-weight: 600; min-height: 40px; }
+.td-applied button:hover, #td-option-toggle:hover { text-decoration: underline; }
 .td-period { display: inline-flex; align-items: stretch; max-width: 100%; padding: 3px; border-radius: 8px; background: var(--hs-surface2); }
 .td-period button { padding: 6px 9px; border-radius: var(--hs-r-s); font-size: 13px; min-height: 36px; }
 .td-period [aria-pressed=true] { color: white; background: var(--hs-ink); font-weight: 600; }
@@ -45,11 +56,14 @@
 #td-status:not(:empty) { padding-block: 36px; text-align: center; }
 .td-range { padding: 14px 0; font-size: 13px; color: var(--hs-muted); }
 .td-range b { color: var(--hs-ink); }
-.td-scope { display: flex; flex-wrap: wrap; gap: 4px 14px; }
-.td-scope button { color: var(--td-blue); text-decoration: underline; text-underline-offset: 3px; }
 .td-dates > * { white-space: nowrap; }
 .td, .td-row, #td-sources, #td-topics { scroll-margin-top: 110px; }
 .td-summary { display: grid; gap: 14px; padding-block: 6px 20px; }
+.td-totals { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.td-totals section + section { border-left: 1px solid var(--hs-line); padding-left: 16px; }
+.td-totals section:first-child .td-value { color: var(--td-accent); }
+.td-totals h2 { font-size: 15px; }
+.td-totals p span { white-space: nowrap; font-weight: 600; }
 .td-value { font-size: 32px; font-weight: 700; letter-spacing: -.04em; }
 .td-value span { font-size: 17px; margin-left: 3px; }
 .td-up { color: var(--td-accent); }
@@ -139,6 +153,18 @@
 .td :is(th,td) { padding: 6px 3px; border-bottom: 1px solid var(--hs-line); }
 .td :is(th,td):first-child { text-align: left; width: 45%; }
 .td-note { color: var(--hs-warn); background: var(--hs-warn-soft); padding: 10px 12px; margin-bottom: 12px; }
+@media (max-width: 699px) {
+    .td-top { gap: 4px 8px; margin-bottom: 6px; }
+    .td-options { order: 1; }
+    .td-period button { min-height: 38px; }
+    .td-range { padding: 10px 0 6px; gap: 0; }
+    .td-dates { gap: 0 10px; font-size: 12px; }
+    .td-totals { gap: 8px; }
+    .td-totals section + section { padding-left: 10px; }
+    .td-totals h2 { font-size: 14px; }
+    .td-totals p { font-size: 12px; }
+    .td-chart { height: 84px; }
+}
 @media (max-width: 370px) {
     .td-options { gap: 4px; }
     .td-period button { padding-inline: 5px; }
@@ -146,12 +172,12 @@
     .td-head, .td-row { padding-inline: 4px; gap: 2px; font-size: 12px; }
 }
 @media (min-width: 700px) {
-    .td-options { width: auto; gap: 6px 14px; }
+    .td-options { width: auto; margin-left: auto; gap: 6px 14px; }
     .td-period button { padding-inline: 14px; font-size: 14px; }
     #td-range-form label { flex: 0 0 160px; }
     #td-range-form small { padding-top: 20px; }
     .td .hs-tab { flex: none; padding-inline: 20px; font-size: 15px; }
-    .td-summary { grid-template-columns: 1fr 2fr; align-items: center; gap: 26px; padding-block: 14px 26px; }
+    .td-summary { grid-template-columns: minmax(340px, 1fr) 1.2fr; align-items: center; gap: 26px; padding-block: 14px 26px; }
     .td-summary:not(:has(.td-chart)) { grid-template-columns: 1fr; }
     .td-mix { grid-column: 1 / -1; grid-template-columns: 108px 1fr; }
     .td-mix-key { display: grid; grid-template-columns: 1fr 1fr; column-gap: 24px; }
@@ -164,7 +190,7 @@
     .td-evidence { position: sticky; top: 110px; padding: 20px; }
 }
 @media (min-width: 1024px) {
-    .td-summary:has(.td-mix) { grid-template-columns: 0.9fr 1.45fr 1.35fr; }
+    .td-summary:has(.td-mix) { grid-template-columns: minmax(342px, 1.25fr) 1.3fr 1.1fr; }
     .td-mix { grid-column: auto; grid-template-columns: 32% minmax(0, 1fr); }
     .td-mix-key { display: block; }
 }
@@ -200,28 +226,4 @@
     .tw-controls h2 { flex: 0 0 auto; margin-right: 8px; }
     .tw-controls select { flex: 0 1 auto; max-width: 230px; }
     .tw-controls select[data-work=sort] { margin-left: auto; }
-}
-
-/* 같은 조건 비교. 두 수치는 직전에서 이번 순으로 표시한다. */
-.td-compare { margin: 4px 0 16px; }
-.td-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.td-choices button {
-    text-align: left; color: var(--hs-ink); padding: 10px 14px; min-width: 0;
-    border: 1px solid var(--hs-line); border-radius: 8px; background: var(--hs-bg);
-}
-.td-choices button[aria-pressed=true] {
-    border-color: var(--td-accent); box-shadow: inset 3px 0 var(--td-accent);
-    background: color-mix(in srgb,var(--td-accent) 5%,var(--hs-bg));
-}
-.td-choices button:disabled { color: var(--hs-muted); cursor: default; }
-.td-choices span { display: block; font-size: 13px; }
-.td-choices strong { font-size: 19px; letter-spacing: -.03em; }
-.td-choices em { color: var(--td-blue); font-size: 15px; font-style: normal; font-weight: 700; }
-.td-compare > p { margin: 7px 0; }
-.td .td-compare details { border: none; padding: 0; margin: 0; }
-.td .td-compare summary { font-size: 13px; color: var(--td-blue); }
-@media (max-width: 580px) {
-    .td-choices { grid-template-columns: minmax(0,1fr); gap: 6px; }
-    .td-choices button { padding: 8px 12px; }
-    .td-choices strong { font-size: 16px; }
 }

@@ -29,7 +29,7 @@ def test_same_days_scope_uses_same_records_for_fields_samples_and_bookmarks(
     assert (raw['total'],raw['previous']) == (4,2)
     assert (panel['total'],panel['previous']) == (2,1)
     assert panel['coverage']['raw_total'] == raw['total']
-    assert raw['coverage']['total'] == panel['total']
+    assert raw['coverage'] is None
     assert [r['count'] for r in panel['daily']] == [1,1]
     assert sum(r['previous'] for r in panel['daily']) == 1
     assert panel['bookmarked'] == panel['topic_total'] == sum(f['count'] for f in panel['fields']) == 2

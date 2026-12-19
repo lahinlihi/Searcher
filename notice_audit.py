@@ -642,8 +642,22 @@ def followup_notice(conn, tender_id):
             return dict(id=other['id'], title=other['title'], reason=link['reason'])
 
 
+# 사업동향은 원문 보완이 실제로 공고를 바꾼 회차만 다시 읽는다.
+tender_revision = 0
+
+
+def _trend_values(row):
+    """재확인 시각이나 예산 근거만 바뀌면 통계를 다시 계산할 필요가 없다."""
+    proof = (_extra(row['extra_data']) or {}).get('notice_verification')
+    keys = ('g2b_ref', 'incubator_verified', 'deadline_source', 'date_only', 'deadline')
+    linkage = tuple(proof.get(key) for key in keys) if isinstance(proof, dict) else ()
+    return row['title'], row['status'], row['deadline_date'], row['url'], linkage
+
+
 def store(conn, reviews, *, round_at=None):
     """네트워크 대기가 모두 끝난 후에만 쓰기 잠금을 잡고 식별 정보를 재대조한다."""
+    global tender_revision
+    changed = False
     accepted, followups = 0, []
     with conn:
         if not conn.in_transaction:
@@ -669,12 +683,16 @@ def store(conn, reviews, *, round_at=None):
                 current = _load(conn, row['id'])
                 if original['agency'] != current.get('agency'):
                     continue
+            saved, before = row, conn.total_changes
             row = _restore_verified_url(conn, row, result)
             if result.get('matched') and result.get('verified_title'):
                 row = with_title(row, result['verified_title'])
                 conn.execute('UPDATE tenders SET title=?,status=?,extra_data=? WHERE id=?',
                              (row['title'], row['status'], row['extra_data'], row['id']))
             proof = _save_proof(conn, row, result) if result.get('matched') else {}
+            if not changed and conn.total_changes != before:
+                current = conn.execute(f'SELECT {_COLUMNS} FROM tenders WHERE id=?', (row['id'],)).fetchone()
+                changed = _trend_values(saved) != _trend_values(current)
             retry = bool(old and (old['state'] == 'retry' or _temporary_failure(old) or _bad_request(old) or (old['state'] == 'deferred'
                                   and old['reason'] in ('HTTP 429','첨부 HTTP 429'))))
             if retry and result['state'] in ('retry', 'deferred'):
@@ -710,6 +728,8 @@ def store(conn, reviews, *, round_at=None):
         # 같은 묶음에서 후속 공고의 점검 결과가 먼저 오든 나중에 오든 같은 기준으로 대조한다.
         for row, result in followups:
             _save_followup(conn, row, result)
+    if changed:
+        tender_revision += 1
     return accepted
 
 

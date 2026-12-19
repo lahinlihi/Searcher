@@ -10,7 +10,7 @@ import missed_diagnosis
 from database import db, Tender, DismissedTender
 from decorators import login_required
 from relevance import Scorer
-from routes.tenders import _handled, _apply_interest_filters, _scored_dict, dashboard_section_queries, recommendation_rows
+from routes.tenders import _handled, _dashboard_rows, _scored_dict, recommendation_rows
 from recommendation_feedback import split_recommendations
 from scoring import load_user_prefs
 
@@ -110,17 +110,11 @@ def api_similar():
             return jsonify({'enabled': False, 'cases': len(good),
                             'min_cases': case_scoring.MIN_CASES, 'items': []})
         prefs = load_user_prefs(uid)
-        without_interest = dict(prefs, interest_keywords=[])
         dismissed = {d.tender_id for d in DismissedTender.query.filter_by(user_id=uid).all()}
         now = datetime.now()
         cands, section_of = [], {}
-        for name, query in dashboard_section_queries(now).items():
-            passing = set()
-            if prefs['interest_keywords']:
-                passing = {r[0] for r in _apply_interest_filters(query, prefs).with_entities(Tender.id).all()}
-            for t in _apply_interest_filters(query, without_interest).all():
-                if t.is_duplicate or t.id in passing or t.id in section_of:
-                    continue
+        for name, rows in _dashboard_rows(now, prefs, similar=True).items():
+            for t in rows:
                 section_of[t.id] = name
                 cands.append(t)
         cands = recommendation_rows(cands, dismissed | good | _handled(uid), now=now)

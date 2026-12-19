@@ -5,6 +5,9 @@
     const content = root.querySelector('#td-content');
     const status = root.querySelector('#td-status');
     const common = root.querySelector('#td-common');
+    const matched = root.querySelector('#td-matched');
+    const toggle = root.querySelector('#td-option-toggle');
+    const aggregation = root.querySelector('#td-aggregation');
     const scope = root.querySelector('#td-scope');
     const modePanel = root.querySelector('#td-topics');
     const field = root.querySelector('#td-field');
@@ -34,8 +37,8 @@
     }
     range.hidden = days !== 'custom';
     scope.value = ['direct', 'g2b'].includes(query.get('scope')) ? query.get('scope') : 'all';
-    common.checked = query.get('common') !== '0';
-    let matched = query.get('matched') === '1';
+    common.checked = query.get('common') === '1';
+    matched.checked = query.get('matched') === '1';
     let report, pending;
     const basisLabels = {official: '나라장터 공식', agency: '기관 분류', inferred: '제목 추정', unknown: '미분류'};
     const num = value => Number(value || 0).toLocaleString('ko-KR');
@@ -50,7 +53,7 @@
         const q = new URLSearchParams(period || {days});
         q.set('common', common.checked ? '1' : '0');
         q.set('scope', scope.value);
-        if (matched) q.set('matched', '1');
+        q.set('matched', matched.checked ? '1' : '0');
         q.set('mode', mode);
         if (window.trendVisibility?.showAll) q.set('show_hidden', '1');
         if (selectedField) q.set('field', selectedField);
@@ -147,10 +150,14 @@
                 <p>직전 ${num(d.previous_bookmarked)}건에서 ${delta(d.bookmarked, d.previous_bookmarked)} · 전체 ${num(d.total)}건과 비교</p>
                 <p>담은 날짜와 관계없이 공고일로 비교합니다. <a class="hs-link" href="/bookmarks">관심공고 보기</a></p></div>`;
         }
-        return `<div><h2>${d.coverage.applied ? '같은 조건의 공고' : '이 기간에 나온 공고'}</h2>
-            <div class="td-value">${num(d.total)}<span>건</span></div>
-            <p>직전 ${num(d.previous)}건 대비 ${delta(d.total, d.previous)}</p>
-            <p>변경 반영 ${num(d.changed)}건 · 마감일 미확인 ${num(d.unknown_deadline)}건</p></div>${dailyChart(d.daily)}${fieldMix(d)}`;
+        return `<div class="td-totals">
+            <section><h2>오늘 새로 들어온 공고</h2>
+                <div class="td-value">${d.arrivals == null ? '—' : num(d.arrivals)}<span>건</span></div>
+                <p>오늘 0시부터 수집</p></section>
+            <section><h2>선택 기간 공고</h2>
+                <div class="td-value">${num(d.total)}<span>건</span></div>
+                <p>직전 ${num(d.previous)}건 대비 ${delta(d.total, d.previous)}</p></section>
+        </div>${dailyChart(d.daily)}${fieldMix(d)}`;
     }
 
     function basisLine(counts) {
@@ -261,71 +268,54 @@
             <td>${num(r.count)}건</td><td>${num(r.previous)}건</td></tr>`).join('')}</tbody></table></details>`;
     }
 
-    function comparisonPanel(c) {
-        const ready = c.total != null;
-        const active = c.applied;
-        const growth = ready && c.previous > 0
-            ? ' · ' + (c.total > c.previous ? '+' : '') + percent((c.total - c.previous) * 100 / c.previous)
-            : '';
-        const line = (a, b) => `<strong>${num(a)} → ${num(b)}건</strong>`;
-        const sources = c.sources.map(safeHtml).join(', ');
+    function comparisonDetails(d) {
+        const c = d.coverage;
+        const totals = `<p>선택한 수집 범위에 출처가 ${num(d.all_sources)}곳 있습니다. 이 중 양쪽 기간에 모두 공고가 있는 출처는 ${num(d.common_sources)}곳입니다.</p>
+            <p>오늘 새로 들어온 공고는 한국 시간 오늘 0시부터 처음 저장한 공고입니다. 수집 범위와 숨김 설정을 반영합니다. 오늘 저장분의 중복과 확인된 취소·정정, 공시송달 통지는 제외합니다.</p>
+            <p>선택 기간은 공고일로 집계합니다. 변경 반영 ${num(d.changed)}건 · 마감일 미확인 ${num(d.unknown_deadline)}건</p>
+            <p>같은 조건 비교는 오늘과 주말을 빼고, 양쪽에서 수집을 확인한 같은 요일을 같은 일수만큼 비교합니다. 나중에 다시 조회해 확인한 날도 포함합니다.</p>`;
+        if (!c) return totals;
         const list = rows => rows.map(shortDate).join(' · ');
         const reasons = new Map();
-        for (const [site, why] of Object.entries(c.reasons)) {
+        for (const [site, why] of Object.entries(c.reasons || {})) {
             if (!reasons.has(why)) reasons.set(why, []);
             reasons.get(why).push(site);
         }
-        const evidence = ready ? `<p><b>직전</b> ${list(c.previous_dates)}<br><b>이번</b> ${list(c.dates)}</p>
-            <p><b>비교한 출처 ${c.sources.length}곳</b>　${sources}</p>
-            ${c.recovered.length ? `<p>나중에 다시 조회해 수집을 확인한 출처　${c.recovered.map(safeHtml).join(', ')}</p>` : ''}` : '';
-        return `<section class="td-compare" aria-label="집계 기준 선택">
-            <div class="td-choices">
-                <button type="button" aria-pressed="${!active}" data-matched="0">
-                    <span>수집 공고 · ${num(c.raw_sources)}곳</span>
-                    ${line(c.raw_previous, c.raw_total)}
-                </button>
-                <button type="button" aria-pressed="${active}" data-matched="1" ${ready ? '' : 'disabled'}>
-                    <span>같은 조건 비교${ready ? ` · ${num(c.sources.length)}곳 · 평일 ${c.dates.length}일씩` : ''}</span>
-                    ${ready ? line(c.previous, c.total) + `<em>${growth}</em>` : '<strong>비교 불가</strong>'}
-                </button>
-            </div>
-            <p>${!ready ? safeHtml(c.reason) + ' 수집된 공고 기준으로 표시합니다.' : active
-                ? '아래 분야와 순위는 두 기간 모두 수집을 확인한 출처의 같은 요일만 비교합니다.'
-                : '직전 → 이번 순입니다. 수집처가 늘면 건수도 늘 수 있습니다. 같은 조건 비교를 선택하면 아래 분석도 바뀝니다.'}</p>
-            <details><summary>비교 날짜와 출처 확인</summary>
-                <p>선택한 범위와 숨김 설정을 적용한 뒤 오늘과 주말은 빼고, 양쪽의 월~금 중 같은 요일을 같은 일수만큼 비교합니다.
-                정상 수집 또는 이후 재조회 기록을 확인합니다. 전체 시장의 증감률과 다를 수 있습니다.</p>
-                ${evidence}
-                ${[...reasons].map(([why, group]) => `<p><b>${safeHtml(why)} · ${group.length}곳</b>　${group.map(safeHtml).join(', ')}</p>`).join('')}
-            </details>
-        </section>`;
+        const evidence = c.applied ? `<p><b>직전</b> ${list(c.previous_dates)}<br><b>이번</b> ${list(c.dates)}</p>
+            <p><b>비교한 출처 ${c.sources.length}곳</b>　${c.sources.map(safeHtml).join(', ')}</p>
+            ${c.recovered?.length ? `<p>나중에 다시 조회해 수집을 확인한 출처　${c.recovered.map(safeHtml).join(', ')}</p>` : ''}` : '';
+        return totals + evidence + [...reasons].map(([why, group]) =>
+            `<p><b>${safeHtml(why)} · ${group.length}곳</b>　${group.map(safeHtml).join(', ')}</p>`).join('');
     }
 
     function render() {
         if (!report) return;
         const d = report;
         if (view === 'overview') workTable = work.table(d);
-        const sourceText = d.common_only ? `공통 출처 ${num(d.common_sources)}곳 / 전체 ${num(d.all_sources)}곳`
-            : `전체 출처 ${num(d.all_sources)}곳`;
-        const excluded = d.common_only && d.all_sources > d.common_sources ?
-            '<button type="button" class="hs-link" data-show-all>한 기간에만 공고가 있는 출처도 포함</button>' : '';
-        const dates = `<div class="td-range"><div class="td-dates"><b>${safeHtml(d.start)} ~ ${safeHtml(d.end)}</b>
+        const active = [];
+        if (d.common_only) active.push('<button type="button" data-reset="common">공통 출처만 · 해제</button>');
+        if (d.coverage?.applied) active.push(`<button type="button" data-reset="matched">같은 조건 · ${num(d.coverage.sources.length)}곳 · 평일 ${d.coverage.dates.length}일씩 · 해제</button>`);
+        const dates = `<div class="td-range"><div class="td-dates"><b>공고일 ${safeHtml(d.start)} ~ ${safeHtml(d.end)}</b>
             <span>직전 ${safeHtml(d.previous_start)} ~ ${safeHtml(d.previous_end)}</span></div>
-            <div class="td-scope"><a class="hs-link" href="#td-sources">${sourceText}</a>${excluded}</div></div>`;
+            ${active.length ? '<div class="td-applied">' + active.join('') + '</div>' : ''}</div>`;
         const notes = [];
+        if (d.coverage?.reason && !d.coverage.applied) {
+            notes.push(`같은 조건 비교 불가 · ${safeHtml(d.coverage.reason)} 비교를 해제하고 선택 기간 공고를 표시합니다.`);
+        }
         if (d.partial_today) notes.push('오늘은 수집 중이라 공고 수가 더 늘 수 있습니다.');
         if (view === 'interest' && !d.bookmarked) notes.push('이 기간에 나온 공고 중 담아둔 공고가 없어 관심 비중은 표시하지 않습니다.');
         const gaps = d.empty_days || d.previous_empty_days ?
             `<p>집계된 공고가 없는 날은 이번 ${num(d.empty_days)}일, 직전 ${num(d.previous_empty_days)}일입니다. 휴일 또는 수집 공백이 포함될 수 있습니다.</p>` : '';
         const basis = view === 'overview' ? `<div class="td-provenance"><b>분류 근거</b>${basisLine(d.basis)}</div>` : '';
-        content.innerHTML = dates + comparisonPanel(d.coverage) + (notes.length ? `<div class="td-note">${notes.join(' ')}</div>` : '') +
+        content.innerHTML = dates + (notes.length ? `<div class="td-note">${notes.join(' ')}</div>` : '') +
             `<div class="td-summary">${summary(d)}</div>` + basis + (view === 'overview' ? workTable.html : '') + matrix() +
             `<div id="td-sources"><p>수집한 공고를 공고일 기준으로 셉니다. 실제 사업 수와 다를 수 있습니다.</p>${gaps}</div>` +
+            `<details><summary>집계 기준과 비교 출처</summary>${comparisonDetails(d)}</details>` +
             breakdown('출처별 수집 범위', '출처', '선택 기간 전체의 원자료입니다. 교차 게시 통합, 개인 숨김, 같은 조건 비교를 적용하기 전 수입니다. ' +
                 (d.common_only ? `두 기간 중 한쪽에만 공고가 있는 출처를 빼면서 이번 기간 ${num(d.excluded)}건이 제외됐습니다.` :
                     '수집처를 추가하거나 복구하면 공고 수가 늘 수 있습니다.'), d.sources) +
             breakdown('공고 상태별 원문 수', '종류', '확인된 변경은 최신 내용으로 한 번 반영합니다. 사전규격·취소·재공고·결과공고는 본 집계에서 제외합니다.', d.stages) +
-            breakdown('날짜별 상세 내역', '이번 / 직전', d.coverage.applied ? '같은 요일끼리 짝지어 비교합니다.' : '두 기간을 시작일부터 하루씩 짝지어 비교합니다.', d.daily.map(r => ({
+            breakdown('날짜별 상세 내역', '이번 / 직전', d.coverage?.applied ? '같은 요일끼리 짝지어 비교합니다.' : '두 기간을 시작일부터 하루씩 짝지어 비교합니다.', d.daily.map(r => ({
                 ...r, name: shortDate(r.date) + ' / ' + shortDate(r.previous_date)
             })));
         const selected = view === 'interest' ? d.fields.findIndex(r => r.bookmarked) :
@@ -361,8 +351,9 @@
                 return;
             }
             report = data;
-            if (matched && !data.coverage.applied) {
-                matched = false;
+            if (matched.checked && !data.coverage?.applied) {
+                if (!data.coverage?.reason) data.coverage = {reason: '비교할 수집 기록이 부족합니다.'};
+                matched.checked = false;
                 setControls();
             }
             window.trendVisibility?.render(report);
@@ -401,12 +392,11 @@
     root.addEventListener('click', event => {
         const button = event.target.closest('button, a');
         if (!button || button.closest('#td-visibility')) return;
-        if (button.dataset.matched !== undefined) {
-            const next = button.dataset.matched === '1';
-            if (matched !== next) {
-                matched = next;
-                load();
-            }
+        if (button.dataset.reset) {
+            const option = button.dataset.reset === 'common' ? common : matched;
+            option.checked = false;
+            toggle.focus({preventScroll: true});
+            load();
             return;
         }
         if (button.dataset.view && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
@@ -458,10 +448,6 @@
             load();
             modePanel.scrollIntoView({block: 'start'});
             field.focus({preventScroll: true});
-        } else if (button.hasAttribute('data-show-all')) {
-            common.checked = false;
-            load();
-            root.scrollIntoView({block: 'start'});
         } else if (button.hasAttribute('data-field-index')) {
             updateWork(button, [report.fields[Number(button.dataset.fieldIndex)].name]);
         } else if (button.hasAttribute('data-index')) {
@@ -474,8 +460,6 @@
             if (!wide.matches) button.scrollIntoView({block: 'start'});
         } else if (button.hasAttribute('data-retry')) {
             load();
-        } else if (button.hash === '#td-sources') {
-            content.querySelector('#td-sources + details').open = true;
         }
     });
     from.max = until.max = new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Seoul'});
@@ -506,7 +490,12 @@
         middle = detail = '';
         load();
     });
+    toggle.addEventListener('click', () => {
+        aggregation.hidden = !aggregation.hidden;
+        toggle.setAttribute('aria-expanded', !aggregation.hidden);
+    });
     common.addEventListener('change', load);
+    matched.addEventListener('change', load);
     wide.addEventListener('change', () => {
         const current = content.querySelector('[data-index][aria-pressed=true]');
         if (current) choose(Number(current.dataset.index));
