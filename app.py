@@ -201,11 +201,6 @@ def format_price_filter(price):
         return f'{price:,}원'
 
 
-@app.errorhandler(404)
-def not_found(error):
-    return jsonify({'error': 'Not found'}), 404
-
-
 @app.errorhandler(500)
 def internal_error(error):
     db.session.rollback()

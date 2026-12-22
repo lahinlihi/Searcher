@@ -8,6 +8,14 @@ from scoring import load_interest_keywords
 bp = Blueprint('pages', __name__)
 
 
+@bp.app_errorhandler(404)
+def not_found(error):
+    from flask import jsonify
+    if request.path.startswith('/api/'):
+        return jsonify({'error': 'Not found'}), 404
+    return render_template('404.html'), 404
+
+
 @bp.route('/test')
 def test():
     return 'Server is working!'

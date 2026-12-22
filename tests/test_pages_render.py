@@ -404,3 +404,16 @@ def test_trends_access_revoked_without_new_login(full_app, client, make_user, lo
     assert client.get('/api/trends').status_code == 403
     assert client.get('/trends').status_code == 403
     assert client.get('/search').status_code == 200
+
+
+def test_missing_page_and_api_have_different_404_responses(full_app, client, login, make_user):
+    for user in (None, make_user()):
+        if user:
+            login(user)
+        page = client.get('/없는-화면')
+        assert page.status_code == 404 and page.mimetype == 'text/html'
+        html = page.get_data(as_text=True)
+        assert '페이지를 찾을 수 없습니다' in html and 'class="hs-topbar' in html
+        assert 'href="/"' in html and '홈으로 돌아가기' in html
+        api = client.get('/api/no-such-endpoint')
+        assert api.status_code == 404 and api.json == {'error': 'Not found'}
