@@ -39,6 +39,29 @@
 
 설계와 근거: `docs/product-contract.md` (1부 사례 점수, 3부 적합도 재정리). 구현 계획: `docs/superpowers/plans/`
 
+### 회사 계정 이관 준비 (구조 개편 7단계)
+
+앱 시작 시 회사·입금 표와 회원의 소속·운영자 열만 준비한다. 기존 회원의 소속과 운영 권한은 아래 도구로만 이관한다.
+화면·라우트·메일에는 아직 회사별 격리를 적용하지 않았다. 두 번째 회사의 가입은 열지 않는다.
+
+백업 사본으로 먼저 검증한다. `--db`에는 기존 SQLite 파일, `--name`과 `--slug`에는 최초 회사 정보,
+`--plan-code`에는 지정받은 코드(`basic`, `pro`, `enterprise`)를 넣는다. 별도 계약 좌석 수는 `--seat-limit`으로 지정한다.
+생략하면 초안의 좌석 수를 쓰며 활성 회원이 더 많으면 중단한다.
+
+```text
+python tools/company_migrate.py --db <사본> --name "<회사명>" --slug <slug> --plan-code <코드>
+python tools/company_migrate.py --db <사본> --name "<회사명>" --slug <slug> --plan-code <코드> --apply --backup <새_백업_경로>
+```
+
+기본 실행은 임시 사본에서 전후 건수와 소유자 없는 행을 확인한다. 적용할 때마다 새 백업 경로가 필요하다.
+최초 이관 때만 활성 admin을 운영자로 지정하며 기존 역할은 유지한다.
+8단계 전까지 서비스는 `company_id`를 읽지 않으므로 신규 가입자의 소속이 `NULL`이어도 이용에 영향이 없다.
+다음 단계부터 가입 시 소속을 명시한다.
+
+최초 회사만 있을 때 같은 회사명과 슬러그로 재실행하면 미배정 회원만 연결하고 해당 회원 표와 `assigned=N`을 출력한다.
+대상이 없으면 `No changes.`를 표시한다. 기존 역할·운영 권한·계약은 유지하며 배정 후 활성 회원이 계약 좌석 수를 넘으면 변경을 취소한다.
+회사가 둘 이상이면 미배정 회원을 나열하고 소속을 변경하지 않은 채 오류로 종료한다.
+
 ---
 
 ## 팀원 배포 가이드
@@ -116,6 +139,10 @@ docker_update.bat 더블클릭
 
 ```
 Searcher/
+├── database.py             ← SQLAlchemy 모델과 앱 시작 시 기존 DB의 열 준비
+├── company_schema.py       ← 요금제 초안과 회사 이관용 SQLite 스키마·제약
+├── access.py               ← 회사 접근 범위, 활성 좌석과 입금 연장 처리
+├── tools/company_migrate.py ← 최초 회사 이관 예행연습·백업·적용
 ├── node_modules/           ← 선택 설치하는 개별 문서 분석 도구 (Git 제외)
 ├── data/                   ← Git 제외 (개인 데이터)
 │   ├── settings.json       ← API 키 + 개인 설정 (관리자에게 받기)

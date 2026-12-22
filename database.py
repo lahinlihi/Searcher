@@ -1,6 +1,9 @@
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy.orm import validates
 from datetime import datetime
 import json
+
+from company_schema import COMPANY_CHECKS, PAYMENT_CHECKS, PLAN_CATALOG, ensure_user_columns
 
 db = SQLAlchemy()
 
@@ -415,6 +418,30 @@ class Bookmark(db.Model):
         }
 
 
+class Company(db.Model):
+    """회사별 계약과 좌석. 최초 회사는 이용 기간을 비워 둘 수 있다."""
+    __tablename__ = 'companies'
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(200), nullable=False, unique=True)
+    slug = db.Column(db.String(100), nullable=False, unique=True)
+    status = db.Column(db.String(20), nullable=False, default='active', server_default='active')
+    plan_code = db.Column(db.String(30), nullable=False)
+    seat_limit = db.Column(db.Integer, nullable=False)
+    period_start = db.Column(db.Date)
+    period_end = db.Column(db.Date)
+    created_at = db.Column(db.DateTime, nullable=False, server_default=db.func.current_timestamp())
+    updated_at = db.Column(db.DateTime, nullable=False, server_default=db.func.current_timestamp(),
+                           onupdate=db.func.current_timestamp())
+    __table_args__ = tuple(db.CheckConstraint(expr) for expr in COMPANY_CHECKS)
+
+    @validates('plan_code')
+    def _validate_plan_code(self, key, value):
+        if value not in PLAN_CATALOG:
+            raise ValueError(f'Unknown plan_code: {value}')
+        return value
+
+
 class User(db.Model):
     """사용자 테이블"""
     __tablename__ = 'users'
@@ -424,6 +451,9 @@ class User(db.Model):
     username       = db.Column(db.String(80), unique=True, nullable=False)
     password_hash  = db.Column(db.String(200), nullable=True)   # 소셜 전용 계정은 NULL
     role           = db.Column(db.String(20), default='user')   # 'admin'|'moderator'|'user'
+    company_id     = db.Column(db.Integer, db.ForeignKey('companies.id'), nullable=True)  # 이관 전 호환
+    is_operator    = db.Column(db.Boolean(create_constraint=True), nullable=False, default=False,
+                               server_default=db.text('0'))
     nickname       = db.Column(db.String(80), nullable=True)
     created_at     = db.Column(db.DateTime, default=datetime.utcnow)
 
@@ -466,6 +496,25 @@ class User(db.Model):
             'has_naver': self.naver_id is not None,
             'created_at': self.created_at.isoformat() if self.created_at else None,
         }
+
+
+class CompanyPayment(db.Model):
+    """운영자가 기록한 입금과 그 입금으로 연장한 기간."""
+    __tablename__ = 'company_payments'
+
+    id = db.Column(db.Integer, primary_key=True)
+    company_id = db.Column(db.Integer, db.ForeignKey('companies.id'), nullable=False)
+    amount = db.Column(db.Integer, nullable=False)
+    paid_on = db.Column(db.Date, nullable=False)
+    period_start = db.Column(db.Date, nullable=False)
+    period_end = db.Column(db.Date, nullable=False)
+    method = db.Column(db.String(20), nullable=False)
+    reference = db.Column(db.Text)
+    note = db.Column(db.Text)
+    recorded_by = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    request_key = db.Column(db.Text, nullable=False, unique=True)
+    created_at = db.Column(db.DateTime, nullable=False, server_default=db.func.current_timestamp())
+    __table_args__ = tuple(db.CheckConstraint(expr) for expr in PAYMENT_CHECKS)
 
 
 class TenderAnalysis(db.Model):
@@ -630,6 +679,12 @@ def init_db(app):
 
     with app.app_context():
         db.create_all()
+
+        # create_all은 기존 users를 바꾸지 않는다. 첫 User 조회 전에 열만 준비한다.
+        # 아래 구버전 이관의 예외 처리와 분리한다. 소속과 운영 권한은 전용 명령에서만 지정한다.
+        with db.engine.begin() as conn:
+            conn.exec_driver_sql('BEGIN IMMEDIATE')
+            ensure_user_columns(conn.connection.driver_connection)
 
         # 스키마 마이그레이션
         from sqlalchemy import text
