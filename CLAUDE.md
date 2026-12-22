@@ -86,6 +86,9 @@ Flask 서버는 코드 변경 사항을 실시간 반영하지 않으므로, 아
 - HTTP 응답 확인만으로 "코드 적용 완료" 선언 — 구버전 서버도 HTTP 응답을 반환함
 - `nohup python app.py &` 로 띄우기 — 세션이 끝나면 서버도 함께 내려간다(2026-11-05: 서버가 죽어 07:30 작업이 돌지 않음)
 - 크롤링이 진행 중일 때 재시작 — 수집 중이던 결과를 잃고 Selenium 브라우저가 주인 없이 남는다
+- **코드 반영(`git merge`·`git pull` 등)과 서버 종료를 한 명령에 묶기** — 반영이 실패해도 다음 줄이 그대로 실행돼 서버만 내려간다.
+  반영이 성공한 것을 확인한 뒤, 별도 명령으로 서버를 내린다 (2026-12-22: ff 병합 실패 뒤 서버가 꺼져 약 4분 중단)
+- 종료 직후 곧바로 새 서버 시작 — 직전 프로세스가 `server_restart.log` 를 아직 잡고 있으면 `Start-Process` 가 실패한다 (2026-12-22 확인)
 
 #### 서버 재시작 절차 — 6단계 필수
 
@@ -102,11 +105,19 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force; "PID $($_.ProcessId) 종료" }
 ```
 
-**Step 2: 프로세스가 0개인지 확인 (최대 10초 대기)**
+**Step 2: 프로세스가 0개이고 로그 잠금이 풀렸는지 확인**
 ```powershell
 for ($i=1; $i -le 10; $i++) {
   if (-not (Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -match 'app\.py' })) { "app.py 프로세스 0개 확인"; break }
   Start-Sleep 1
+}
+```
+
+로그 파일 잠금도 풀렸는지 확인한다 (최대 20초). 풀리지 않으면 Step 3 으로 가지 않는다.
+```powershell
+for ($i=1; $i -le 20; $i++) {
+  try { $fs=[IO.File]::Open("C:\Users\USER\Searcher\server_restart.log",'Open','ReadWrite','None'); $fs.Close(); "로그 잠금 해제 확인"; break }
+  catch { Start-Sleep 1 }
 }
 ```
 
