@@ -184,7 +184,7 @@ def test_nav_has_one_entry_per_hub(full_app, client, login, make_user):
 
     _, html = _get(client, login, make_user(role='user'), '/')
     links = _menu_links(html)
-    assert base <= links and '/newsletter/review' in links and '/filters' in links
+    assert base <= links and '/newsletter/review' not in links and '/filters' in links
     assert not (({'/admin/users'} | inner) & links)
 
     _, html = _get(client, login, make_user(role='moderator'), '/')
@@ -199,9 +199,20 @@ def test_nav_has_one_entry_per_hub(full_app, client, login, make_user):
 
 
 @pytest.mark.parametrize('path', NEWSLETTER)
-def test_newsletter_rooms_are_tabs_in_one_hub(full_app, client, login, make_user, path):
+def test_member_denied_newsletter_has_no_menu_or_steps(full_app, client, login, make_user, path):
+    code, html = _get(client, login, make_user(), path)
+    assert code == 403 and '팀장 또는 총괄 관리자만 볼 수 있습니다.' in html
+    assert '/newsletter/review' not in _menu_links(html)
+    assert _room_tabs(html) == (None, [])
+    if path == '/newsletter/review':
+        assert '편집실은 팀장 또는 총괄 관리자만 볼 수 있습니다.' in html
+
+
+@pytest.mark.parametrize('path', NEWSLETTER)
+@pytest.mark.parametrize('role', ['admin', 'moderator'])
+def test_newsletter_rooms_are_tabs_in_one_hub(full_app, client, login, make_user, path, role):
     """편집실 안의 방 네 개: 편집실 → 입찰동향 조건 → 발송 설정 → 발송. 어느 방에서나 같은 탭이 보인다."""
-    _, html = _get(client, login, make_user(role='admin'), path)
+    _, html = _get(client, login, make_user(role=role), path)
     name, tabs = _room_tabs(html)
     assert name == '편집실'
     assert [(href, label) for href, label, _ in tabs] == [
@@ -231,10 +242,12 @@ def test_role_labels_actions_and_denials(full_app, client, login, make_user):
         code, html = _get(client, login, user, '/me')
         assert code == 200 and f'>{label}</span>' in html
     code, html = _get(client, login, member, '/admin/users')
-    assert code == 403 and '팀장 또는 총괄 관리자' in html
-    assert '팀장 또는 총괄 관리자' in client.get('/api/admin/users').json['error']
+    message = '회원관리는 팀장 또는 총괄 관리자만 볼 수 있습니다.'
+    assert code == 403 and message in html
+    assert client.get('/api/admin/users').json['error'] == message
+    assert client.get('/api/newsletter/runs').json['error'] == '팀장 또는 총괄 관리자만 볼 수 있습니다.'
     code, html = _get(client, login, lead, '/settings')
-    assert code == 403 and '총괄 관리자만 접근' in html
+    assert code == 403 and '설정은 총괄 관리자만 볼 수 있습니다.' in html
     path = f'/api/admin/users/{member.id}/role'
     denied = client.post(path, json={'role': 'admin'})
     assert denied.status_code == 403 and '총괄 관리자만' in denied.json['error']
@@ -246,6 +259,19 @@ def test_role_labels_actions_and_denials(full_app, client, login, make_user):
         changed = client.post(path, json={'role': role})
         assert changed.status_code == 200 and changed.json['role'] == role
         assert label in changed.json['message']
+
+
+def test_admin_reports_use_the_same_denial_on_page_and_api(full_app, client, login, make_user):
+    from routes import digest
+    import usage_monitor
+    full_app.register_blueprint(digest.bp)
+    full_app.register_blueprint(usage_monitor.bp)
+    login(make_user('moderator'))
+    for path, name in [('/admin/usage', '서비스 이용 현황'), ('/admin/digest', '개인 메일 현황')]:
+        page, api = client.get(path), client.get('/api' + path)
+        assert page.status_code == api.status_code == 403
+        assert api.json['error'] == f'{name}은 총괄 관리자만 볼 수 있습니다.'
+        assert api.json['error'] in page.get_data(as_text=True)
 
 
 def test_ops_tabs_show_only_rooms_the_role_can_open(full_app, client, login, make_user):
@@ -404,8 +430,10 @@ def test_trends_not_exposed_through_direct_requests(full_app, client, login, mak
     response = client.get('/trends?view=topics')
     assert response.status_code == 403
     assert '추천공고' in response.get_data(as_text=True)
-    assert '총괄 관리자만 열람' in response.get_data(as_text=True)
-    assert client.get('/api/trends?role=admin').status_code == 403
+    message = '사업동향은 총괄 관리자만 볼 수 있습니다.'
+    assert message in response.get_data(as_text=True)
+    api = client.get('/api/trends?role=admin')
+    assert api.status_code == 403 and api.json['error'] == message
     assert client.put('/api/trends/preferences', json=dict(fields=[], keywords=['교육'])).status_code == 403
     assert client.put('/api/trends/hidden-topics', json=dict(topic='운영', hidden=True)).status_code == 403
     settings = visibility_settings(user.id, False)
