@@ -1,13 +1,17 @@
 """공기업 자체 전자조달과 지방공공기관 경영공시의 입찰공고."""
+from contextlib import suppress
 from datetime import date, datetime, time, timedelta
 import json
+from pathlib import Path
 import re
+from tempfile import NamedTemporaryFile
 from urllib.parse import urlencode
 from uuid import UUID
 
 import requests
 from bs4 import BeautifulSoup
 
+from config import BASE_DIR
 from .notice_feed import Feed, Notice, Page
 
 
@@ -16,6 +20,8 @@ _KWATER = 'https://ebid.kwater.or.kr'
 _KORAIL = 'https://ebid.korail.com'
 _LH = 'https://ebid.lh.or.kr/ebid.et.tp.cmd'
 _LH_DETAILS = 10
+_LH_CACHE_LIMIT = 128
+_LH_CACHE_PATH = Path(BASE_DIR) / 'data' / 'cache' / 'lh_posted.json'
 _EX = 'https://ebid.ex.co.kr'
 
 
@@ -203,13 +209,53 @@ def _lh_posted(crawler, url, uid, title):
     return datetime.strptime(field('tndrbidregdt').get_text(strip=True), '%Y/%m/%d')
 
 
+def _load_lh_dates():
+    try:
+        entries = json.loads(_LH_CACHE_PATH.read_text(encoding='utf-8'))
+        if not isinstance(entries, list):
+            return {}
+        dates = {}
+        for entry in entries[-_LH_CACHE_LIMIT:]:
+            if not isinstance(entry, list) or not all(isinstance(v, str) for v in entry):
+                return {}
+            uid, title, deadline, status, posted = entry
+            key = uid, title, datetime.fromisoformat(deadline), status
+            dates[key] = datetime.fromisoformat(posted)
+        return dates
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def _save_lh_dates(dates):
+    path = _LH_CACHE_PATH
+    temp = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile('w', dir=path.parent, encoding='utf-8', delete=False) as out:
+            temp = Path(out.name)
+            json.dump([[uid, title, deadline.isoformat(), status, posted.isoformat()]
+                       for (uid, title, deadline, status), posted in dates.items()], out, ensure_ascii=False)
+        temp.replace(path)
+    except (OSError, UnicodeError):
+        # 쓰기 실패 시에도 직전 파일과 이번 실행의 메모리 캐시를 유지한다.
+        if temp is not None:
+            with suppress(OSError):
+                temp.unlink()
+
+
 def _lh_service(crawler, page):
     # 공고일 검증은 매 실행 최대 10건. 미확인 건은 다음 회차에 이어 본다.
     if page == 1 or not hasattr(crawler, '_lh_remaining'):
         crawler._lh_remaining = _LH_DETAILS
-    if not hasattr(crawler, '_lh_dates'):
-        crawler._lh_dates = {}
+    if not getattr(crawler, '_lh_cache_loaded', False):
+        # 스케줄러가 먼저 복원한 공고 외에 아직 저장되지 않은 상세 확인 결과도 이어 쓴다.
+        saved = _load_lh_dates()
+        dates = {k: v for k, v in getattr(crawler, '_lh_dates', {}).items() if k not in saved}
+        dates.update(saved)
+        crawler._lh_dates = dict(list(dates.items())[-_LH_CACHE_LIMIT:])
+        crawler._lh_cache_loaded = True
     cache = crawler._lh_dates
+    changed = False
     start = (page - 1) * 10 + 1
     response = crawler.fetch(params={'s_cstrtnJobGbCd': '20', 'targetRow': start})
     form = BeautifulSoup(response.text, 'html.parser').select_one('form[name=pform]')
@@ -238,10 +284,12 @@ def _lh_service(crawler, page):
             if key not in cache:
                 if not crawler._lh_remaining:
                     crawler.errors.append(f'LH 상세 조회 {_LH_DETAILS}건 상한, 남은 공고 미확인')
-                    return Page(items, last=True, skipped=skipped)
+                    last = True
+                    break
                 crawler._lh_remaining -= 1
                 cache[key] = _lh_posted(crawler, url, uid, title)
-                if len(cache) > 128:
+                changed = True
+                if len(cache) > _LH_CACHE_LIMIT:
                     del cache[next(iter(cache))]
             items.append(Notice(
                 uid, title, url, cache[key], '한국토지주택공사', deadline,
@@ -250,9 +298,12 @@ def _lh_service(crawler, page):
             ))
         except requests.RequestException:
             crawler.errors.append('LH 용역 상세 요청 실패, 남은 공고 미확인')
-            return Page(items, last=True, skipped=skipped)
+            last = True
+            break
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             skipped += 1
+    if changed:
+        _save_lh_dates(cache)
     cutoff = getattr(crawler, 'checked_since', date.min)
     if not last and not crawler._lh_remaining and (
             skipped or any(item.posted.date() >= cutoff or item.deadline.date() >= date.today()

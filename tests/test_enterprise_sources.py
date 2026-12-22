@@ -1,8 +1,11 @@
 """실제 전자조달 목록의 열·차수·게시일·페이지 경계에 대한 오프라인 회귀 검사."""
 from datetime import date, datetime
 import json
+import os
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
 import requests
 
 from crawlers.notice_feed import NoticeCrawler
@@ -148,7 +151,81 @@ def _lh_detail(number, revision='00'):
     <td>2026/12/11</td></tr></tbody></table>"""
 
 
-def test_lh_stops_after_ten_details_then_resumes_using_only_confirmed_post_dates():
+@pytest.fixture
+def lh_cache(tmp_path, monkeypatch):
+    path = tmp_path / 'cache' / 'lh_posted.json'
+    monkeypatch.setattr('crawlers.enterprise_sources._LH_CACHE_PATH', path)
+    return path
+
+
+@pytest.mark.parametrize('corrupt', [None, b'{', b'[[1,2,3,4,5]]', b'\xff'])
+def test_lh_loads_verified_date_after_restart_and_does_not_rewrite_hits(lh_cache, corrupt):
+    fixtures = Path(__file__).parent / 'fixtures' / 'collectors_20261222'
+    listing = (fixtures / 'lh_service_1.html').read_text(encoding='utf-8')
+    detail = (fixtures / 'lh_service_2604715.html').read_text(encoding='utf-8')
+    if corrupt is not None:
+        lh_cache.parent.mkdir()
+        lh_cache.write_bytes(corrupt)
+
+    def serve(request):
+        if 'BidMasterListCmd' in request.url:
+            return listing
+        assert request.url.endswith('bidNum=2604715&bidDegree=00')
+        return detail
+
+    first = _crawler('lh_service', serve)
+    item, = first.feed.fetch(first, 1).rows
+    assert item.posted == datetime(2026, 12, 22) and lh_cache.is_file()
+    os.utime(lh_cache, (1, 1))
+    modified = lh_cache.stat().st_mtime_ns
+
+    def listing_only(request):
+        assert 'BidMasterListCmd' in request.url
+        return listing
+
+    restarted = _crawler('lh_service', listing_only)
+    # 스케줄러가 저장된 공고만으로 딕셔너리를 먼저 채운 경우에도 파일을 읽는다.
+    restarted._lh_dates = {}
+    assert restarted.feed.fetch(restarted, 1).rows == [item]
+    assert lh_cache.stat().st_mtime_ns == modified
+
+
+def test_lh_cache_keeps_last_128_and_preserves_old_file_if_replace_fails(lh_cache, monkeypatch):
+    def serve(request):
+        if 'BidMasterListCmd' in request.url:
+            return _lh_list(1, 1)
+        return _lh_detail('2604519')
+
+    crawler = _crawler('lh_service', serve)
+    crawler._lh_dates = {
+        (f'{i}-00', '용역', datetime(2026, 12, 22), ''): datetime(2026, 12, 11)
+        for i in range(128)
+    }
+    assert len(crawler.feed.fetch(crawler, 1).rows) == 1
+    saved = lh_cache.read_bytes()
+    assert len(json.loads(saved)) == 128
+    restarted = _crawler('lh_service', serve)
+    assert len(restarted.feed.fetch(restarted, 1).rows) == 1
+    assert len(restarted._lh_dates) == 128 and next(iter(restarted._lh_dates))[0] == '1-00'
+
+    def fail_replace(src, dst):
+        assert Path(src).parent == lh_cache.parent and Path(dst) == lh_cache
+        raise PermissionError
+
+    def cancelled(request):
+        if 'BidMasterListCmd' in request.url:
+            return _lh_list(1, 1, '취소처리')
+        return _lh_detail('2604519')
+
+    monkeypatch.setattr(os, 'replace', fail_replace)
+    changed = _crawler('lh_service', cancelled)
+    row, = changed.feed.fetch(changed, 1).rows
+    assert row.status == '취소공고' and changed._lh_remaining == 9
+    assert lh_cache.read_bytes() == saved and list(lh_cache.parent.iterdir()) == [lh_cache]
+
+
+@pytest.mark.parametrize('restart', [False, True])
+def test_lh_stops_after_ten_details_then_resumes_using_only_confirmed_post_dates(lh_cache, restart):
     details = []
 
     def serve(request):
@@ -167,7 +244,9 @@ def test_lh_stops_after_ten_details_then_resumes_using_only_confirmed_post_dates
     crawler = _crawler('lh_service', serve)
     first = crawler.crawl(since=date(2026, 12, 10))
     assert first['count'] == 10 and len(details) == 10
-    assert not first['success'] and any('상한' in message for message in first['errors'])
+    assert not first['success'] and 'LH 상세 조회 10건 상한, 다음 쪽 미확인' in first['errors']
+    if restart:
+        crawler = _crawler('lh_service', serve)
     second = crawler.crawl(since=date(2026, 12, 10))
     assert second['success'] and second['count'] == 11
     assert len(details) == 11 and len(set(details)) == 11
@@ -180,7 +259,7 @@ def test_lh_stops_after_ten_details_then_resumes_using_only_confirmed_post_dates
                            '?bidNum=2604519&bidDegree=00')
 
 
-def test_lh_rechecks_bad_detail_then_cancel_and_revision():
+def test_lh_rechecks_bad_detail_then_cancel_and_revision(lh_cache):
     editions = iter([('입찰진행중', '00'), ('입찰진행중', '00'), ('취소처리', '00'), ('정정처리', '01')])
     details = iter([_lh_detail('9999999'), _lh_detail('2604519'),
                     _lh_detail('2604519'), _lh_detail('2604519', '01')])
@@ -202,7 +281,7 @@ def test_lh_rechecks_bad_detail_then_cancel_and_revision():
     assert correction['url'].endswith('bidDegree=01')
 
 
-def test_lh_direct_page_read_reports_full_budget_without_crawl_state():
+def test_lh_direct_page_read_reports_full_budget_without_crawl_state(lh_cache):
     def serve(request):
         if 'BidMasterListCmd' in request.url:
             return _lh_list(1, 10)
