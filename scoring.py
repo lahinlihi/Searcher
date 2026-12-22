@@ -534,6 +534,10 @@ def _detect_business_type(title):
         for pattern in patterns:
             if pattern in title:
                 return type_name, score
+    # 기존 유형이 모두 빗나간 제목만 교육운영으로 보완한다 (제품 계약서 21절).
+    if ('직무교육기관 운영' in title or '교육과정 위탁운영' in title
+            or ('교육훈련' in title and '위탁운영' in title)):
+        return next((name, score) for name, score, _ in _BUSINESS_TYPE_CATEGORIES if name == '교육운영')
     return '기타', 0
 
 
