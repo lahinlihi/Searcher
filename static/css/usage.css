@@ -1,0 +1,129 @@
+/* 서비스 이용 현황. 공용 머리글과 색상, 입력 요소는 hs-theme.css에서 가져온다. */
+.hs-topbar .hidden, #memo-toast.hidden, .usage [hidden] { display: none !important; }
+.usage {
+    color: var(--hs-ink);
+    font-size: 14px;
+    line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+}
+.usage :is(h1, h2, p, dl, dd, ul, ol) { padding: 0; margin: 0; }
+.usage h1, .usage h2 { margin-right: auto; font-weight: 700; }
+.usage h1 { font-size: 23px; }
+.usage h2 { font-size: 17px; }
+.usage :is(input, select, button) { min-height: 42px; max-width: 100%; box-sizing: border-box; }
+.usage :is(input, select) { min-width: 0; }
+.usage-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.usage-muted, .usage-stats dt { color: var(--hs-muted); line-height: 1.55; font-size: 13px; font-weight: 400; }
+.usage-error { color: var(--hs-bad); }
+.usage .hs-link { font-size: 14px; font-weight: 600; cursor: pointer; }
+.usage button.hs-link { border: 0; background: none; padding: 0; }
+.usage .hs-card { padding: 16px; min-width: 0; }
+.usage p:not(:empty) { margin-top: 6px; }
+#usage-custom label { display: inline-flex; gap: 5px; align-items: center; }
+.usage .usage-stats {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 8px;
+    padding-block: 14px;
+}
+#usage-summary {
+    background: var(--hs-surface);
+    border-radius: var(--hs-r-m);
+    margin-top: 14px;
+    padding-inline: 16px;
+}
+.usage-stats dd { font-size: 20px; font-weight: 700; line-height: 1.4; }
+#usage-summary div:first-child dd { color: var(--hs-brand-ink); }
+.usage-split { display: grid; gap: 14px; margin: 14px 0; grid-template-columns: minmax(0, 1fr); align-items: start; }
+
+/* 긴 기간은 아래 날짜 선택 막대와 방향키로도 살필 수 있다. */
+.usage-bars, .usage-axis { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.usage-bars {
+    align-items: end;
+    height: 138px;
+    margin-top: 30px;
+    background: repeating-linear-gradient(to top, var(--hs-surface2) 0 1px, transparent 1px 25%);
+    border-bottom: 1px solid var(--hs-line);
+    cursor: pointer;
+}
+.usage-bars span {
+    background: var(--hs-mirae);
+    border-radius: 3px 3px 0 0;
+    justify-self: center;
+    width: 62%;
+    max-width: 44px;
+    min-height: 2px;
+    font-weight: 600;
+    line-height: 1;
+    text-indent: 0;
+    text-align: center;
+    font-size: 12px;
+    color: var(--hs-mirae);
+    white-space: nowrap;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+}
+.usage-bars span::before { content: attr(data-value); transform: translateY(calc(-100% - 5px)); }
+.usage-bars span.selected { background: var(--hs-brand); color: var(--hs-brand-ink); }
+.usage-bars.dense span { width: 80%; border-radius: 1px 1px 0 0; }
+.usage-axis { font-size: 11px; text-align: center; color: var(--hs-muted); margin-top: 6px; }
+.dense + .usage-axis { display: flex; justify-content: space-between; }
+.dense + .usage-axis :empty { display: none; }
+#usage-chart input { display: block; width: 100%; margin: 0; min-height: 30px; accent-color: var(--hs-mirae); }
+#usage-chart input.usage-keyboard:not(:focus) { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+#usage-chart-info { font-weight: 600; color: var(--hs-brand-ink); font-size: 14px; }
+.usage #usage-menus { margin-top: 12px; list-style: none; }
+#usage-menus li { display: grid; grid-template-columns: 1fr auto; column-gap: 8px; align-items: center; margin-top: 10px; }
+#usage-menus meter {
+    display: block; grid-column: 1 / -1; width: 100%; height: 5px; margin-top: 3px;
+    appearance: none; background: var(--hs-surface2); border: 0; border-radius: 2px;
+}
+#usage-menus meter::-webkit-meter-bar { border: none; border-radius: 2px; background: var(--hs-surface2); }
+#usage-menus meter::-webkit-meter-optimum-value { background: var(--hs-mirae); border-radius: 2px; }
+#usage-menus meter::-moz-meter-bar { background: var(--hs-mirae); border-radius: 2px; }
+.usage-mail .usage-stats { border-bottom: 1px solid var(--hs-line); }
+.usage-members { margin-top: 24px; }
+#usage-name { width: 165px; }
+.usage table { width: 100%; border-collapse: collapse; border-top: 2px solid var(--hs-ink); margin-top: 10px; }
+.usage thead th { background: var(--hs-surface); font-size: 13px; font-weight: 600; }
+.usage th, .usage td { padding: 10px 6px; text-align: right; }
+.usage th:first-child { text-align: left; }
+.usage tbody tr { border-bottom: 1px solid var(--hs-line); }
+.usage-seen { display: block; }
+.usage details { margin-top: 14px; }
+.usage summary { cursor: pointer; padding-block: 6px; font-weight: 600; }
+.usage ul { list-style: disc; padding-left: 16px; }
+.usage aside { padding: 14px 16px; border-radius: var(--hs-r-m); background: var(--hs-surface); margin-top: 16px; }
+.usage aside h2 { font-size: 14px; color: var(--hs-ink); }
+#usage-retained { font-weight: 600; color: var(--hs-mirae); }
+@media (max-width: 600px) {
+    .usage .hs-input { font-size: 16px; }
+    .usage-members h2 { flex-basis: 100%; }
+    #usage-name { width: 100%; flex: 1 1 100px; }
+    #usage-custom { order: 1; flex-basis: 100%; }
+}
+@media (max-width: 969px) {
+    .usage table, .usage tbody { display: block; }
+    .usage thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+    .usage tbody tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding-block: 14px; }
+    .usage tbody th { grid-column: 1 / -1; }
+    .usage tbody th, .usage tbody td { padding: 0; text-align: left; font-size: 15px; }
+    .usage tbody td::before { display: block; content: attr(data-label); color: var(--hs-muted); font-size: 12px; }
+}
+@media (min-width: 520px) {
+    .usage .usage-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .usage-axis, .usage-bars span { font-size: 13px; }
+}
+@media (min-width: 850px) {
+    .usage-split { grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); }
+    .usage .hs-card { padding: 18px 20px; }
+    #usage-summary { grid-template-columns: 1.3fr repeat(5, minmax(0, 1fr)); padding: 18px 20px; }
+}
+@media (min-width: 970px) {
+    .usage th:first-child { width: 20%; }
+    .usage tbody tr:hover { background: var(--hs-surface); }
+    .usage-stats dd { font-size: 22px; }
+}

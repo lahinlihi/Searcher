@@ -1,6 +1,6 @@
-from flask import Blueprint, render_template, g
+from flask import Blueprint, render_template, g, redirect, request
 from database import db, Tender, UserPreference, AgencyWeight, TenderView
-from decorators import login_required, admin_required, moderator_required
+from decorators import login_required, admin_required, moderator_required, trends_required
 from datetime import datetime
 from scoring import load_interest_keywords
 
@@ -12,18 +12,21 @@ def test():
     return 'Server is working!'
 
 
-@bp.route('/trends')
 @bp.route('/')
-@login_required
-def index():
-    """사업동향이 첫 화면이다. 저장된 /trends 주소와 조회 조건도 유지한다."""
-    return render_template('trends.html')
-
-
 @bp.route('/recommendations')
 @login_required
 def recommendations():
+    # 예전에 저장한 동향 링크만 별도 화면으로 넘긴다. 일반 접속과 로고는 추천공고다.
+    if (request.path == '/' and g.user.can_view_trends
+            and request.args.get('view') in ('overview', 'topics', 'interest')):
+        return redirect('/trends?' + request.query_string.decode('latin-1'))
     return render_template('dashboard.html')
+
+
+@bp.route('/trends')
+@trends_required
+def trends():
+    return render_template('trends.html')
 
 
 @bp.route('/cases')

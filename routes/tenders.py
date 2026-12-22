@@ -1,7 +1,7 @@
 from flask import Blueprint, request, jsonify, g, current_app
 from database import db, Tender, CrawlLog, TenderMemo, DismissedTender, Filter, RecommendationOverride
 from recommendation_feedback import split_recommendations
-from decorators import login_required, admin_required
+from decorators import login_required, admin_required, trends_required
 from scoring import load_user_prefs, load_interest_keywords
 from relevance import Scorer
 from notice_kinds import NOTICE_KINDS, classify_notice, filter_by_kind
@@ -21,7 +21,7 @@ def notice_kind_context():
 
 
 @bp.route('/api/trends')
-@login_required
+@trends_required
 def api_trends():
     """비교에 쓸 관심공고는 로그인한 본인의 목록으로 제한한다."""
     from trends import build_trends, TrendInputError
@@ -49,7 +49,7 @@ def api_trends():
 
 
 @bp.put('/api/trends/preferences')
-@login_required
+@trends_required
 def api_trend_preferences():
     from trend_visibility import save_visibility
     try:
@@ -61,7 +61,7 @@ def api_trend_preferences():
 
 
 @bp.put('/api/trends/hidden-topics')
-@login_required
+@trends_required
 def api_hidden_trend_topic():
     from trend_visibility import set_topic_hidden
     try:

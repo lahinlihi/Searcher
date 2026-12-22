@@ -39,7 +39,7 @@ def test_same_days_scope_uses_same_records_for_fields_samples_and_bookmarks(
 
 
 def test_unavailable_never_fabricates_zero_growth(tenders_app, make_tender, make_user, login, client, coverage):
-    login(make_user())
+    login(make_user('admin'))
     make_tender(source_site='신규', title='신규 사업', announced_date=datetime(2026,12,11))
     path = '/api/trends?common=0&start=2026-12-11&end=2026-12-17'
     out = client.get(path+'&matched=1').get_json()

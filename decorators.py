@@ -21,6 +21,18 @@ def login_required(f):
     return decorated
 
 
+def trends_required(f):
+    @login_required
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if not g.user.can_view_trends:
+            if request.path.startswith('/api/'):
+                return jsonify({'error': '사업동향은 최고관리자만 열람할 수 있습니다.'}), 403
+            return render_template('403.html', reason='사업동향은 최고관리자만 열람할 수 있습니다.'), 403
+        return f(*args, **kwargs)
+    return decorated
+
+
 def admin_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):

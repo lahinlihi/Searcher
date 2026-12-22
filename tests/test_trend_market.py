@@ -47,7 +47,7 @@ def test_arrival_uses_korean_first_save_date_and_user_selection(make_tender, mak
 
 
 def test_normal_view_does_not_fetch_source_history(tenders_app, client, login, make_user, make_tender, monkeypatch):
-    login(make_user())
+    login(make_user('admin'))
     make_tender(title='단일 출처 사업',announced_date=datetime(2026,12,12))
     compare = Mock(side_effect=AssertionError('옵션을 선택하지 않았음'))
     monkeypatch.setattr(trends, 'comparison', compare)

@@ -17,7 +17,7 @@ def run_search(checks):
     const js = ['common', 'tender-row', 'search'].map(name =>
         fs.readFileSync('static/js/' + name + '.js', 'utf8')).join('\n');
     async function openSearch(search = '') {
-        const fields = {}, ready = [], requests = [];
+        const fields = {}, ready = [], requests = [], searchActions = [];
         for (const [, tag, id] of html.matchAll(/(<[^>]*?\bid="([^"]+)"[^>]*>)/g)) {
             fields[id] = {value:'', checked:/\bchecked\b/.test(tag), disabled:false,
                 scrollIntoView(){ this.scrolls = (this.scrolls || 0) + 1; }, classList:{add(){}, remove(){}},
@@ -31,15 +31,18 @@ def run_search(checks):
         const document = {getElementById:id => fields[id], querySelectorAll:() => [],
             addEventListener(type, fn) { if (type === 'DOMContentLoaded') ready.push(fn); }};
         const window = {innerWidth:1100, location:{search}, addEventListener(){}};
-        async function fetch(path) {
-            if (path.startsWith('/api/tenders?')) requests.push(new URL(path, 'http://test').searchParams);
+        async function fetch(path, options) {
+            if (path.startsWith('/api/tenders?')) {
+                requests.push(new URL(path, 'http://test').searchParams);
+                searchActions.push(options?.headers?.['X-Usage-Search'] === '1');
+            }
             return {json:async () => path === '/api/bookmarks/ids' ? [] : {pages:1, total:0}};
         }
         const api = new Function('document','window','fetch', js +
             ';return {searchTenders, removeFilter, resetFilters, renderResults}')(document, window, fetch);
         ready.forEach(fn => fn());
         await new Promise(setImmediate);
-        return {...api, fields, set, last:() => requests.at(-1), chips:() => fields['active-filters'].innerHTML};
+        return {...api, fields, set, searchActions, last:() => requests.at(-1), chips:() => fields['active-filters'].innerHTML};
     }
     """
     result = subprocess.run([node, '-e', script + '\n(async () => {' + checks + '})();'],
@@ -126,4 +129,15 @@ def test_page_turn_scrolls_the_document_to_results():
     assert.equal(page.fields['search-results'].scrolls, 1);
     await page.searchTenders(1);
     assert.equal(page.fields['search-results'].scrolls, 2);
+    """)
+
+
+def test_usage_marks_executions_but_not_paging_back_to_first_page():
+    run_search("""
+    const page = await openSearch();
+    await page.searchTenders();
+    await page.searchTenders(2, true);
+    await page.searchTenders(1, true);
+    await page.searchTenders(1);
+    assert.deepEqual(page.searchActions, [true, false, false, true]);
     """)

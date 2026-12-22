@@ -1364,4 +1364,21 @@ const DETAIL = {
 };
 </script>
 <script src="{{ url_for('static', filename='js/detail.js') }}"></script>
+<script>
+(() => {
+    const ref = /^#digest=([A-Za-z0-9_-]{20,100})$/.exec(location.hash);
+    if (!ref || !document.getElementById('detail-title-text')) return;
+    history.replaceState(history.state, '', location.pathname + location.search);
+    // 검사기의 GET 요청과 백그라운드 미리보기는 확인으로 세지 않는다.
+    function recordVisible() {
+        if (document.visibilityState !== 'visible') return;
+        document.removeEventListener('visibilitychange', recordVisible);
+        fetch('/digest/read/' + ref[1] + '/tender/{{ tender.id }}', {
+            method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}', keepalive: true
+        }).catch(() => {});
+    }
+    document.addEventListener('visibilitychange', recordVisible);
+    recordVisible();
+})();
+</script>
 {% endblock %}

@@ -1,7 +1,6 @@
 import os
-import random
-import string
-from datetime import datetime, timedelta
+import re
+from datetime import datetime
 
 from flask import (Blueprint, render_template, request, jsonify,
                    session, redirect, g, url_for, current_app)
@@ -62,6 +61,13 @@ def login_page():
     if g.user:
         return redirect('/')
     error = None
+    # 소셜 로그인은 로그인 폼의 next를 전달하지 않으므로 본 사이트의 메일 경로만 보존한다.
+    target = request.args.get('next', '').rstrip('?')
+    if request.method == 'GET':
+        if re.fullmatch(r'/digest/read/[a-zA-Z0-9_-]{20,100}(?:/tender/[0-9]+)?', target):
+            session['digest_next'] = target
+        else:
+            session.pop('digest_next', None)
     if request.method == 'POST':
         username = request.form.get('username', '').strip()
         password = request.form.get('password', '')
@@ -90,6 +96,10 @@ def login_page():
                 session['user_id'] = user.id
                 session['role'] = user.role
                 next_url = request.form.get('next') or request.args.get('next') or '/'
+                session.pop('digest_next', None)
+                if (not next_url.startswith('/') or next_url.startswith('//')
+                        or chr(92) in next_url or not next_url.isprintable()):
+                    next_url = '/'
                 return redirect(next_url)
         else:
             error = '아이디 또는 비밀번호가 올바르지 않습니다.'
@@ -255,7 +265,7 @@ def auth_kakao_callback():
         session.permanent = True
         session['user_id'] = existing.id
         session['role'] = existing.role
-        return redirect('/')
+        return redirect(session.pop('digest_next', '/'))
 
     # ── 연결 계정 없음 → 중간 선택 페이지로 ────────────────────────
     session['pending_social'] = {
@@ -319,7 +329,7 @@ def auth_google_callback():
         session.permanent = True
         session['user_id'] = existing.id
         session['role'] = existing.role
-        return redirect('/')
+        return redirect(session.pop('digest_next', '/'))
 
     # ── 연결 계정 없음 → 중간 선택 페이지로 ────────────────────────
     session['pending_social'] = {
@@ -390,7 +400,7 @@ def auth_naver_callback():
         session.permanent = True
         session['user_id'] = existing.id
         session['role'] = existing.role
-        return redirect('/')
+        return redirect(session.pop('digest_next', '/'))
 
     # ── 연결 계정 없음 → 중간 선택 페이지로 ────────────────────────
     session['pending_social'] = {
@@ -442,67 +452,17 @@ def auth_social_link():
 
 # ── 이메일 변경 인증 ──────────────────────────────────────────────────────────
 
+# 기존 설정 화면과 내 메일은 같은 공용 발신자와 인증 횟수 제한을 사용한다.
 @bp.route('/api/me/email/request-verify', methods=['POST'])
-@login_required
 def api_email_request_verify():
-    """새 이메일로 6자리 인증 코드 발송"""
-    mail = current_app.extensions.get('mail')
-    if not mail or not current_app.config.get('MAIL_SERVER'):
-        return jsonify({'error': '이메일 인증 기능이 비활성 상태입니다. 관리자에게 문의하세요.'}), 503
-
-    data = request.json or {}
-    new_email = (data.get('email') or '').strip().lower()
-    if not new_email or '@' not in new_email:
-        return jsonify({'error': '유효한 이메일을 입력하세요.'}), 400
-    if User.query.filter(User.email == new_email, User.id != g.user.id).first():
-        return jsonify({'error': '이미 사용 중인 이메일입니다.'}), 409
-
-    code = ''.join(random.choices(string.digits, k=6))
-    g.user.email_verify_code = code
-    g.user.email_verify_expiry = datetime.utcnow() + timedelta(minutes=10)
-    session['pending_email'] = new_email
-    db.session.commit()
-
-    try:
-        from flask_mail import Message
-        msg = Message(
-            subject='[HIGH-SEARCH] 이메일 인증 코드',
-            recipients=[new_email],
-            body=f'인증 코드: {code}\n\n10분 내에 입력해주세요.'
-        )
-        mail.send(msg)
-    except Exception as e:
-        return jsonify({'error': f'메일 발송 실패: {str(e)}'}), 500
-
-    return jsonify({'message': f'{new_email}로 인증 코드를 발송했습니다.'})
+    from routes.digest import verify
+    return verify()
 
 
 @bp.route('/api/me/email/confirm', methods=['POST'])
-@login_required
 def api_email_confirm():
-    """인증 코드 확인 후 이메일 확정"""
-    data = request.json or {}
-    code = (data.get('code') or '').strip()
-    new_email = session.get('pending_email', '')
-
-    if not new_email:
-        return jsonify({'error': '인증 요청을 먼저 해주세요.'}), 400
-    if not g.user.email_verify_code or not g.user.email_verify_expiry:
-        return jsonify({'error': '인증 코드가 없습니다. 다시 요청해주세요.'}), 400
-    if datetime.utcnow() > g.user.email_verify_expiry:
-        g.user.email_verify_code = None
-        g.user.email_verify_expiry = None
-        db.session.commit()
-        return jsonify({'error': '인증 코드가 만료되었습니다. 다시 요청해주세요.'}), 400
-    if g.user.email_verify_code != code:
-        return jsonify({'error': '인증 코드가 올바르지 않습니다.'}), 400
-
-    g.user.email = new_email
-    g.user.email_verify_code = None
-    g.user.email_verify_expiry = None
-    session.pop('pending_email', None)
-    db.session.commit()
-    return jsonify({'message': f'이메일이 {new_email}로 변경되었습니다.'})
+    from routes.digest import confirm
+    return confirm()
 
 
 # ── 소셜 연결 해제 ─────────────────────────────────────────────────────────────

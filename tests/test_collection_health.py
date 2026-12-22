@@ -213,7 +213,7 @@ def test_missing_report_follows_representative(tenders_app, make_user, make_pref
 
 def test_trends_api_is_scoped(tenders_app, make_tender, make_user, bookmark, login, client):
     assert client.get('/api/trends').status_code in (401,403)
-    owner, other = make_user(), make_user()
+    owner, other = make_user('admin'), make_user('admin')
     bookmark(owner, make_tender(announced_date=datetime.now() - timedelta(days=1)))
     for user, n in [(owner,1), (other,0)]:
         login(user)

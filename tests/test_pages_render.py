@@ -314,22 +314,70 @@ def test_source_card_warns_on_two_recorded_hours(full_app, make_user, make_tende
     assert status == 200 and '출처별 마감 시각이 다릅니다' in html
 
 
-def test_trends_home_and_recommendations_nav(full_app, client, login, make_user):
+@pytest.mark.parametrize('role', ['user', 'moderator', 'admin'])
+def test_recommendations_home_and_trends_nav(full_app, client, login, make_user, role):
     from bs4 import BeautifulSoup
 
-    user = make_user()
-    labels = [('사업동향', '/'), ('추천공고', '/recommendations'), ('상세검색', '/search')]
+    user = make_user(role)
+    labels = [('추천공고', '/recommendations'), ('상세검색', '/search')]
     for path, active, content in [
-        ('/', '/', '#trends'), ('/trends?view=topics&days=30', '/', '#trends'),
+        ('/', '/recommendations', '.hs-dash'),
         ('/recommendations', '/recommendations', '.hs-dash'), ('/search', '/search', '#search-results'),
     ]:
         code, html = _get(client, login, user, path)
         doc = BeautifulSoup(html, 'html.parser')
         assert code == 200 and doc.select_one(content)
         nav = doc.select_one('.hs-nav')
-        assert [(a.get_text(strip=True), a['href']) for a in nav.select('a')[:3]] == labels
+        assert [(a.get_text(strip=True), a['href']) for a in nav.select('a')[:2]] == labels
+        assert bool(doc.select_one('a[href="/trends"]')) == (role == 'admin')
         assert [a['href'] for a in nav.select('.active[aria-current="page"]')] == [active]
         assert doc.select_one('.hs-logo')['href'] == '/'
     assert not doc.select('.scrollable-results, #pagination.sticky')
     assert doc.select_one('#search-results #results-container')
     assert "window.location.href = '/recommendations'" in _get(client, login, user, '/filters')[1]
+
+
+def test_trend_link_keeps_options_for_admin(full_app, client, make_user, login):
+    from bs4 import BeautifulSoup
+    login(make_user('admin'))
+    response = client.get('/?view=topics&days=30', follow_redirects=True)
+    assert response.request.path == '/trends'
+    assert response.request.args.to_dict() == {'view': 'topics', 'days': '30'}
+    doc = BeautifulSoup(response.data, 'html.parser')
+    assert doc.select_one('#trends')
+    assert doc.select_one('a[href="/trends"][aria-current="page"]')
+    assert client.get('/api/trends').status_code == 200
+
+
+@pytest.mark.parametrize('role,status', [
+    ('user', 'active'), ('moderator', 'active'), ('admin', 'suspended'), ('admin', 'pending')
+])
+def test_trends_not_exposed_through_direct_requests(full_app, client, login, make_user, role, status):
+    from database import db
+    from trend_visibility import visibility_settings
+    user = make_user(role)
+    user.status = status
+    db.session.commit()
+    login(user)
+    assert '사업동향' not in client.get('/?view=topics&days=7', follow_redirects=True).get_data(as_text=True)
+    response = client.get('/trends?view=topics')
+    assert response.status_code == 403
+    assert '추천공고' in response.get_data(as_text=True)
+    assert '최고관리자' in response.get_data(as_text=True)
+    assert client.get('/api/trends?role=admin').status_code == 403
+    assert client.put('/api/trends/preferences', json=dict(fields=[], keywords=['교육'])).status_code == 403
+    assert client.put('/api/trends/hidden-topics', json=dict(topic='운영', hidden=True)).status_code == 403
+    settings = visibility_settings(user.id, False)
+    assert settings['keywords'] == settings['hidden_topics'] == []
+
+
+def test_trends_access_revoked_without_new_login(full_app, client, make_user, login):
+    from database import db
+    user = make_user('admin')
+    login(user)
+    assert client.get('/api/trends').status_code == 200
+    user.role = 'moderator'
+    db.session.commit()
+    assert client.get('/api/trends').status_code == 403
+    assert client.get('/trends').status_code == 403
+    assert client.get('/search').status_code == 200

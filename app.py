@@ -141,6 +141,8 @@ def _load_user():
         if last and (now - last).total_seconds() >= 3600:
             session.clear()
             g.user = None
+            if request.path.startswith('/digest/'):
+                return  # 공개 수신 중단은 허용하고 메일 상세는 로그인 후 돌아온다.
             if not request.path.startswith('/api/'):
                 return redirect('/login?error=session_expired')
             return
@@ -293,6 +295,13 @@ app.register_blueprint(analysis_bp)
 app.register_blueprint(newsletter_bp)
 app.register_blueprint(cases_bp)
 app.register_blueprint(reasons_bp)
+from routes.digest import bp as digest_bp
+from digest_jobs import initialize_mail, schedule_mail
+
+initialize_mail(app)
+app.register_blueprint(digest_bp)
+import usage_monitor
+usage_monitor.install(app)
 
 
 def _free_port(port: int) -> None:
@@ -372,6 +381,10 @@ if __name__ == '__main__':
 
     _t.Thread(target=_prepare_trends, daemon=True).start()
     if app.crawler_scheduler:
+        try:
+            schedule_mail(app, app.crawler_scheduler.scheduler)
+        except Exception:
+            app.logger.exception('개인 메일 자동 발송 예약 실패')
         try:
             app.crawler_scheduler.scheduler.add_job(
                 _prepare_trends, 'interval', minutes=1, id='prepare_trends', coalesce=True, max_instances=1)

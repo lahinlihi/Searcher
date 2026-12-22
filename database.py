@@ -441,6 +441,10 @@ class User(db.Model):
     email_verify_expiry = db.Column(db.DateTime, nullable=True)
 
     @property
+    def can_view_trends(self):
+        return self.status == 'active' and self.role == 'admin'
+
+    @property
     def display_name(self):
         """닉네임이 있으면 닉네임, 없으면 아이디"""
         return self.nickname or self.username

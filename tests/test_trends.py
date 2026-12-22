@@ -133,7 +133,7 @@ def test_custom_dates_include_both_days_and_today(app, make_tender):
     'field=' + 'a' * 100, 'start=20261105&end=20261125',
 ])
 def test_bad_trend_request_is_rejected(bad, tenders_app, login, make_user, client):
-    login(make_user())
+    login(make_user('admin'))
     res = client.get('/api/trends?' + bad)
     assert res.status_code == 400 and res.get_json()['error']
 
@@ -201,7 +201,7 @@ def test_cancelled_alio_and_reposted_go_to_history(app, make_tender):
 def test_personal_visibility_across_periods_and_search_suggestions(
         tenders_app, client, make_user, login, make_tender, make_prefs, bookmark):
     from database import Tender, Filter, db
-    me, other = make_user(), make_user()
+    me, other = make_user('admin'), make_user('admin')
     pref = make_prefs(me, exclude=['청소'])
     make_prefs(other, exclude=['다른사람전용'])
     db.session.add(Filter(name='개인', user_id=me.id, exclude_keywords='["시설업무"]'))
@@ -238,7 +238,7 @@ def test_personal_visibility_across_periods_and_search_suggestions(
 
 
 def test_invalid_visibility_cannot_clear_an_existing_setting(tenders_app, client, login, make_user):
-    login(make_user())
+    login(make_user('admin'))
     path = '/api/trends/preferences'
     assert client.put(path, json=dict(fields=[], keywords=['기존'])).status_code == 200
     for payload in [None, {}, {'fields':[]}, {'user_id':4, 'fields':[], 'keywords':[]},
@@ -279,7 +279,7 @@ def test_linked_seoul_revision_uses_number_not_title(app, make_tender):
 def test_overview_skips_keyword_ranking_and_respects_new_records(tenders_app, make_tender, login,
                                                                    make_user, client, monkeypatch):
     import trends
-    login(make_user())
+    login(make_user('admin'))
     calls = []
     original = trends.rank_topics
 
@@ -354,7 +354,7 @@ def test_topics_requested_once_and_failure_does_not_block_other_tabs():
 
 def test_hide_one_trend_topic_is_personal_and_reversible(
         tenders_app, client, make_user, login, make_tender, bookmark):
-    me, other = make_user(), make_user()
+    me, other = make_user('admin'), make_user('admin')
     row = make_tender(title='정보시스템 유지보수', announced_date=datetime.now() - timedelta(days=1))
     bookmark(me, row)
     url = '/api/trends/hidden-topics'
@@ -433,7 +433,7 @@ def test_market_work_groups_preserve_full_paths_basis_and_periods(app, make_tend
 
 
 def test_work_group_selection_requires_valid_parent(tenders_app, client, login, make_user):
-    login(make_user())
+    login(make_user('admin'))
     for args in ('middle=abc', 'detail=abc', 'field=abc&middle=' + 'a'*101):
         assert client.get('/api/trends?' + args).status_code == 400
 

@@ -500,6 +500,7 @@ class CrawlScheduler:
                     delay = 600 if hr_scheduled else 120
                     self.scheduler.add_job(
                         func=self.run_crawl_job, trigger='date',
+                        kwargs={'scheduled_slot': last_due.strftime('%H:%M')},
                         run_date=now + timedelta(seconds=delay),
                         id='crawl_catchup', name='크롤링 (보충)',
                         replace_existing=True, misfire_grace_time=3600)
@@ -549,6 +550,7 @@ class CrawlScheduler:
                 continue
             self.scheduler.add_job(
                 func=self.run_crawl_job,
+                kwargs={'scheduled_slot': f'{hour:02d}:{minute:02d}'},
                 trigger=CronTrigger(hour=hour, minute=minute),
                 id=f'crawl_{idx}',
                 name=f'크롤링 {idx + 1} ({t})',
@@ -891,14 +893,14 @@ class CrawlScheduler:
                     'errors': [f'타임아웃 {elapsed}초 — {hint}'],
                 }, 'timeout'
 
-    def run_crawl_job(self):
+    def run_crawl_job(self, scheduled_slot=None):
         """예약 크롤 진입점. 이미 크롤이 돌고 있으면 이번 회차는 건너뛴다."""
         if not self._crawl_lock.acquire(blocking=False):
             print(f"[스케줄러] 다른 크롤링이 진행 중 — 이번 예약 실행은 건너뜁니다: {datetime.now()}")
             return
         try:
             git_sync.pull()          # 크롤 전: 최신 코드 받기 (크롤 자체와는 무관)
-            self._run_crawl_job_locked()
+            self._run_crawl_job_locked(scheduled_slot)
         finally:
             self._crawl_lock.release()
         git_sync.push()              # 크롤 후: 코드 변경 자동 커밋·업로드. 크롤 성패와 무관하게 돈다
@@ -983,7 +985,7 @@ class CrawlScheduler:
                 for job in as_completed(jobs):
                     yield *jobs[job], job
 
-    def _crawl_and_save(self, crawlers_to_run, crawl_log, label):
+    def _crawl_and_save(self, crawlers_to_run, crawl_log, label, *, scheduled_slot=None):
         """
         사이트 순회 → 중복 제거 → 저장 → 로그 갱신 → 후처리.
 
@@ -1159,6 +1161,10 @@ class CrawlScheduler:
             crawl_log.status = 'partial'
         else:
             crawl_log.status = 'completed'
+        if scheduled_slot:
+            # 확정된 정기 수집 회차에 한해 이번에 삽입한 공고번호를 동일 트랜잭션으로 남긴다.
+            from digest_freshness import record
+            record(crawl_log, scheduled_slot, unique_numbers)
         db.session.commit()
 
         if self._stop_event.is_set():
@@ -1187,7 +1193,7 @@ class CrawlScheduler:
         }
 
 
-    def _run_crawl_job_locked(self):
+    def _run_crawl_job_locked(self, scheduled_slot=None):
         """
         크롤링 작업 실행
         모든 사이트를 크롤링하고 결과를 DB에 저장
@@ -1213,7 +1219,7 @@ class CrawlScheduler:
                 # 설정에서 활성화된 사이트만 크롤링
                 sites_config = collection_sites(settings_manager.get('crawl', {}))
                 crawlers_to_run = self._enabled_crawlers(sites_config)
-                self._crawl_and_save(crawlers_to_run, crawl_log, '스케줄러')
+                self._crawl_and_save(crawlers_to_run, crawl_log, '스케줄러', scheduled_slot=scheduled_slot)
 
             except Exception as e:
                 # 크롤링 실패

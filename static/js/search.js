@@ -324,7 +324,7 @@ async function loadBookmarkedIds() {
 }
 
 // 검색 실행
-async function searchTenders(page = 1) {
+async function searchTenders(page = 1, paging = false) {
     _hideSearchHero();
 
     const includeKeywords = interestMode
@@ -392,7 +392,10 @@ async function searchTenders(page = 1) {
         if (demandAgencyInclude) params.append('demand_agency_include', demandAgencyInclude);
         if (demandAgencyExclude) params.append('demand_agency_exclude', demandAgencyExclude);
 
-        const response = await fetch(`/api/tenders?${params}`);
+        // 검색 실행만 센다. 결과의 첫 쪽으로 돌아오는 것도 쪽 이동이다.
+        const response = await fetch(`/api/tenders?${params}`, {
+            headers: paging ? {} : {'X-Usage-Search': '1'}
+        });
         const data = await response.json();
 
         if (data.error) {
@@ -563,19 +566,19 @@ function renderPagination(currentPage, totalPages) {
     const disabledCls = btnCls + ' bg-white text-gray-300 border-gray-200 cursor-not-allowed';
 
     const firstBtn  = currentPage > 1
-        ? `<button onclick="searchTenders(1)" class="${normalCls}" title="첫 페이지">«</button>`
+        ? `<button onclick="searchTenders(1, true)" class="${normalCls}" title="첫 페이지">«</button>`
         : `<button class="${disabledCls}" disabled>«</button>`;
 
     const prevBtn   = currentPage > 1
-        ? `<button onclick="searchTenders(${currentPage - 1})" class="${normalCls}" title="이전 페이지">‹</button>`
+        ? `<button onclick="searchTenders(${currentPage - 1}, true)" class="${normalCls}" title="이전 페이지">‹</button>`
         : `<button class="${disabledCls}" disabled>‹</button>`;
 
     const nextBtn   = currentPage < totalPages
-        ? `<button onclick="searchTenders(${currentPage + 1})" class="${normalCls}" title="다음 페이지">›</button>`
+        ? `<button onclick="searchTenders(${currentPage + 1}, true)" class="${normalCls}" title="다음 페이지">›</button>`
         : `<button class="${disabledCls}" disabled>›</button>`;
 
     const lastBtn   = currentPage < totalPages
-        ? `<button onclick="searchTenders(${totalPages})" class="${normalCls}" title="마지막 페이지 (${totalPages})">»</button>`
+        ? `<button onclick="searchTenders(${totalPages}, true)" class="${normalCls}" title="마지막 페이지 (${totalPages})">»</button>`
         : `<button class="${disabledCls}" disabled>»</button>`;
 
     // 현재 페이지 — 직접 입력 가능한 input
@@ -599,7 +602,7 @@ function goToPage(val, totalPages) {
         if (input) input.value = currentPage;
         return;
     }
-    if (page !== currentPage) searchTenders(page);
+    if (page !== currentPage) searchTenders(page, true);
 }
 
 // 적용된 필터 표시
