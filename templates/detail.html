@@ -1351,6 +1351,7 @@ const DETAIL = {
     tenderId: {{ tender.id }},
     userId: {{ g.user.id }},
     role: {{ g.user.role|tojson }},
+    roleNames: {{ roles|tojson }},
     isPreSpecExpired: {{ 'true' if (tender.status == '사전규격' and is_expired) else 'false' }},
     // 투찰금액 기준: asignBdgtAmt(부가세 포함, 확인됨) > presmptPrce*1.1(추정) > estimated_price
     {% if extra.get('asignBdgtAmt') and extra.get('asignBdgtAmt') != '0' %}

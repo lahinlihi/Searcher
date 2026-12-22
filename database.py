@@ -418,6 +418,7 @@ class Bookmark(db.Model):
 class User(db.Model):
     """사용자 테이블"""
     __tablename__ = 'users'
+    ROLE_NAMES = {'user': '일반회원', 'moderator': '팀장', 'admin': '총괄 관리자'}
 
     id             = db.Column(db.Integer, primary_key=True)
     username       = db.Column(db.String(80), unique=True, nullable=False)

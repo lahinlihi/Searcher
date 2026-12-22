@@ -9,7 +9,7 @@ import secrets
 from flask import (Blueprint, abort, current_app, g, jsonify, redirect, render_template,
                    request, session)
 
-from database import db
+from database import db, User
 from decorators import login_required
 import digest_store as store
 import newsletter
@@ -30,9 +30,11 @@ def member(func):
     def protected(*args, **kwargs):
         if g.user.status != 'active' or (
                 request.path.startswith(('/api/admin/', '/admin/')) and g.user.role != 'admin'):
+            reason = (f'{User.ROLE_NAMES["admin"]}만 접근할 수 있습니다.'
+                      if request.path.startswith(('/api/admin/', '/admin/')) else '활성 계정으로 로그인해 주세요.')
             if request.path.startswith('/api/'):
-                return jsonify(error='접근 권한이 없습니다.'), 403
-            return render_template('403.html'), 403
+                return jsonify(error=reason), 403
+            return render_template('403.html', reason=reason), 403
         return func(*args, **kwargs)
     return protected
 

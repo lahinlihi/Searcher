@@ -205,10 +205,10 @@ function renderMemo(m) {
     const displayDt = m.is_edited ? new Date(m.updated_at) : new Date(m.created_at);
     const dateStr = displayDt.toLocaleString('ko-KR', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' });
     const editedBadge = m.is_edited ? '<span class="text-xs text-gray-400 ml-1">(수정됨)</span>' : '';
-    const roleBadge = m.user_role === 'admin'
-        ? '<span class="text-xs bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded font-semibold ml-1">Admin</span>'
-        : m.user_role === 'moderator'
-        ? '<span class="text-xs bg-orange-100 text-orange-700 px-1.5 py-0.5 rounded font-semibold ml-1">관리자</span>'
+    const roleColor = m.user_role === 'admin' ? 'bg-blue-100 text-blue-700'
+        : m.user_role === 'moderator' ? 'bg-orange-100 text-orange-700' : '';
+    const roleBadge = roleColor
+        ? `<span class="text-xs ${roleColor} px-1.5 py-0.5 rounded font-semibold ml-1">${DETAIL.roleNames[m.user_role]}</span>`
         : '';
     const canManage = m.user_id === MY_USER_ID || MY_ROLE === 'admin';
     const actionBtns = canManage ? `

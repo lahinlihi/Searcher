@@ -1,5 +1,5 @@
 from flask import Blueprint, request, jsonify, g, current_app
-from database import db, Tender, CrawlLog, TenderMemo, DismissedTender, Filter, RecommendationOverride
+from database import db, User, Tender, CrawlLog, TenderMemo, DismissedTender, Filter, RecommendationOverride
 from recommendation_feedback import split_recommendations
 from decorators import login_required, admin_required, trends_required
 from scoring import load_user_prefs, load_interest_keywords
@@ -792,7 +792,7 @@ def api_tender_memo_edit_delete(tender_id, memo_id):
         if request.method == 'PUT':
             # 수정: 본인 또는 admin
             if memo.user_id != g.user.id and g.user.role != 'admin':
-                return jsonify({'error': '본인 메모만 수정할 수 있습니다.'}), 403
+                return jsonify({'error': f'작성자 또는 {User.ROLE_NAMES["admin"]}만 메모를 수정할 수 있습니다.'}), 403
             content = (request.json or {}).get('content', '').strip()
             if not content:
                 return jsonify({'error': '내용을 입력하세요.'}), 400
@@ -806,7 +806,7 @@ def api_tender_memo_edit_delete(tender_id, memo_id):
         else:  # DELETE
             # 삭제: 본인 또는 admin
             if memo.user_id != g.user.id and g.user.role != 'admin':
-                return jsonify({'error': '본인 메모만 삭제할 수 있습니다.'}), 403
+                return jsonify({'error': f'작성자 또는 {User.ROLE_NAMES["admin"]}만 메모를 삭제할 수 있습니다.'}), 403
             db.session.delete(memo)
             db.session.commit()
             return jsonify({'message': '삭제되었습니다.'})

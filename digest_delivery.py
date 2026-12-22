@@ -8,6 +8,7 @@ import secrets
 import smtplib
 
 import newsletter
+from database import User
 from digest_selection import safe_link, select_items
 import digest_freshness
 
@@ -112,7 +113,7 @@ def _render(base, token, stop_token, items, day, slot, freshness):
             parts.append(f'<p><a href="{escape(read)}">공고 {len(items[kind])}건 모두 보기</a></p>')
     parts.append(f'<hr><p><a href="{escape(read)}">메일 수신 확인하기</a></p>'
                  '<p>로그인 후 수신 확인을 남기거나 이 메일에서 공고를 열면 '
-                 '최고관리자가 해당 내역을 확인할 수 있습니다.</p>'
+                 f'{User.ROLE_NAMES["admin"]}가 해당 내역을 확인할 수 있습니다.</p>'
                  f'<p><a href="{escape(base)}/digest">받을 내용 변경</a> · '
                  f'<a href="{escape(base)}/digest/stop/{escape(stop_token)}">수신 거부</a></p></div>')
     return subject, ''.join(parts)

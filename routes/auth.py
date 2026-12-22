@@ -11,6 +11,11 @@ from decorators import login_required
 bp = Blueprint('auth', __name__)
 
 
+@bp.context_processor
+def role_context():
+    return {'roles': User.ROLE_NAMES}
+
+
 def _build_callback_url(endpoint: str) -> str:
     """접속한 호스트·스킴에 맞는 OAuth 콜백 URL을 동적 생성.
 
@@ -75,9 +80,9 @@ def login_page():
         # password_hash가 NULL인 경우(소셜 전용 계정)는 비밀번호 로그인 불가
         if user and user.password_hash and check_password_hash(user.password_hash, password):
             if user.status == 'pending':
-                error = '계정 승인 대기 중입니다. 관리자 승인 후 이용하실 수 있습니다.'
+                error = f'계정 승인 대기 중입니다. {User.ROLE_NAMES["moderator"]} 또는 {User.ROLE_NAMES["admin"]}의 승인 후 이용하실 수 있습니다.'
             elif user.status == 'suspended':
-                error = '계정이 정지되었습니다. 관리자에게 문의하세요.'
+                error = f'계정이 정지되었습니다. {User.ROLE_NAMES["moderator"]} 또는 {User.ROLE_NAMES["admin"]}에게 문의하세요.'
             else:
                 user.last_login_at = datetime.utcnow()
                 # 소셜 연동 대기 중이면 자동 연결
@@ -106,7 +111,7 @@ def login_page():
     # URL 파라미터로 오는 오류 메시지 처리
     url_error = request.args.get('error')
     if url_error == 'pending':
-        error = '계정 승인 대기 중입니다. 관리자 승인 후 이용하실 수 있습니다.'
+        error = f'계정 승인 대기 중입니다. {User.ROLE_NAMES["moderator"]} 또는 {User.ROLE_NAMES["admin"]}의 승인 후 이용하실 수 있습니다.'
     elif url_error == 'suspended':
         error = '계정이 정지되었습니다.'
     elif url_error == 'oauth_failed':
@@ -167,7 +172,7 @@ def api_register():
     )
     db.session.add(user)
     db.session.commit()
-    return jsonify({'message': '가입 신청이 완료되었습니다. 관리자 승인 후 로그인하실 수 있습니다.'}), 201
+    return jsonify({'message': f'가입 신청이 완료되었습니다. {User.ROLE_NAMES["moderator"]} 또는 {User.ROLE_NAMES["admin"]}의 승인 후 로그인하실 수 있습니다.'}), 201
 
 
 @bp.route('/api/me/nickname', methods=['POST'])

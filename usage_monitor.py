@@ -5,6 +5,7 @@ import sqlite3
 
 from flask import Blueprint, current_app, g, jsonify, render_template, request, session
 
+from database import User
 from decorators import login_required
 import digest_store as store
 
@@ -129,7 +130,7 @@ def install(app):
 @login_required
 def _require_admin():
     if g.user.status != 'active' or g.user.role != 'admin':
-        message = '서비스 이용 현황은 최고관리자만 볼 수 있습니다.'
+        message = f'서비스 이용 현황은 {User.ROLE_NAMES["admin"]}만 볼 수 있습니다.'
         if request.path.startswith('/api/'):
             return jsonify(error=message), 403
         return render_template('403.html', reason=message), 403

@@ -207,6 +207,29 @@ def test_ops_rooms_are_tabs_in_one_hub(full_app, client, login, make_user, path)
     assert 'href="/admin/users" class="active"' in head
 
 
+def test_role_labels_actions_and_denials(full_app, client, login, make_user):
+    member, lead, owner = [make_user(role) for role in ('user', 'moderator', 'admin')]
+    for user, label in [(member, '일반회원'), (lead, '팀장'), (owner, '총괄 관리자')]:
+        code, html = _get(client, login, user, '/me')
+        assert code == 200 and f'>{label}</span>' in html
+    code, html = _get(client, login, member, '/admin/users')
+    assert code == 403 and '팀장 또는 총괄 관리자' in html
+    assert '팀장 또는 총괄 관리자' in client.get('/api/admin/users').json['error']
+    code, html = _get(client, login, lead, '/settings')
+    assert code == 403 and '총괄 관리자만 접근' in html
+    path = f'/api/admin/users/{member.id}/role'
+    denied = client.post(path, json={'role': 'admin'})
+    assert denied.status_code == 403 and '총괄 관리자만' in denied.json['error']
+    assert member.role == 'user'
+    code, html = _get(client, login, owner, '/admin/users')
+    assert code == 200
+    for role, label in [('moderator', '팀장으로'), ('admin', '총괄 관리자로'), ('user', '일반회원으로')]:
+        assert label + ' 변경' in html
+        changed = client.post(path, json={'role': role})
+        assert changed.status_code == 200 and changed.json['role'] == role
+        assert label in changed.json['message']
+
+
 def test_ops_tabs_show_only_rooms_the_role_can_open(full_app, client, login, make_user):
     _, html = _get(client, login, make_user(role='moderator'), '/admin/users')
     name, tabs = _room_tabs(html)
@@ -363,7 +386,7 @@ def test_trends_not_exposed_through_direct_requests(full_app, client, login, mak
     response = client.get('/trends?view=topics')
     assert response.status_code == 403
     assert '추천공고' in response.get_data(as_text=True)
-    assert '최고관리자' in response.get_data(as_text=True)
+    assert '총괄 관리자만 열람' in response.get_data(as_text=True)
     assert client.get('/api/trends?role=admin').status_code == 403
     assert client.put('/api/trends/preferences', json=dict(fields=[], keywords=['교육'])).status_code == 403
     assert client.put('/api/trends/hidden-topics', json=dict(topic='운영', hidden=True)).status_code == 403

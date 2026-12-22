@@ -60,7 +60,7 @@
         });
         const result = await response.json().catch(() => null);
         if (response.redirected || response.status === 401 || response.status === 403) {
-            throw new Error('관리자 계정으로 다시 로그인해 주세요.');
+            throw new Error(result?.error || '다시 로그인해 주세요.');
         }
         if (!response.ok || !result) {
             throw new Error(result?.error || '요청에 실패했습니다. 새로고침해 주세요.');

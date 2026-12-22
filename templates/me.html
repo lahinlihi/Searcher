@@ -38,13 +38,7 @@
             <div class="flex justify-between items-center py-2 border-b border-gray-50">
                 <span class="text-gray-500">권한</span>
                 <span>
-                    {% if g.user.role == 'admin' %}
-                    <span class="text-xs bg-orange-100 text-orange-700 px-2 py-0.5 rounded font-semibold">Admin</span>
-                    {% elif g.user.role == 'moderator' %}
-                    <span class="text-xs bg-orange-100 text-orange-700 px-2 py-0.5 rounded font-semibold">관리자</span>
-                    {% else %}
-                    <span class="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded font-semibold">일반</span>
-                    {% endif %}
+                    <span class="text-xs {{ 'bg-orange-100 text-orange-700' if is_mod else 'bg-gray-100 text-gray-600' }} px-2 py-0.5 rounded font-semibold">{{ roles[g.user.role] }}</span>
                 </span>
             </div>
             <div class="flex justify-between items-center py-2 border-b border-gray-50">
