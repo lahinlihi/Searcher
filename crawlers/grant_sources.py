@@ -200,16 +200,22 @@ def _chungnam(crawler, page):
 
 
 def _gangwon(crawler, page):
-    soup = _html(crawler, page=page)
+    soup = _html(crawler, cpage=page)
 
     def parse(row):
-        link = row.select_one('td.td_subject a[href*="wr_id="]')
-        uid = _query(link['href'], 'wr_id')
-        return Notice(uid, _text(link), crawler.base_url + '&wr_id=' + uid,
-                      _date(_text(row.select_one('.td_datetime'))))
+        link = row.select_one('td.tit a[href*="subcmd=view"]')
+        uid = _query(link['href'], 'id')
+        if not re.fullmatch(r'[0-9]+', uid):
+            raise ValueError('강원 사업공고 번호 오류')
+        url = f'{crawler.base_url}&cmd=apply&subcmd=view&id={uid}'
+        # 등록일은 공개하지 않는다. 접수기간의 두 날짜만 읽고 잔여일 문구는 제외한다.
+        start, end = (_text(day) for day in row.select('td.period .dt'))
+        return _notice(uid, _text(link), url, _date(start), _text(row.select_one('td.dept')),
+                       end, {'posted_from': 'application_start'})
 
-    return _page(soup.select('tbody tr'), parse,
-                 not soup.select_one(f'.pg_wrap a[href*="page={page + 1}"]'))
+    pages = soup.select('.nav_normal a[href*="cpage="]')
+    last = not any(int(_query(link['href'], 'cpage')) > page for link in pages)
+    return _page(soup.select('table.ox_tbl_list tbody tr'), parse, last)
 
 
 def _gyeongbuk(crawler, page):
@@ -326,7 +332,7 @@ FEEDS = {
                 'https://www.ptp.or.kr/main/board/index.do?menu_idx=116&manage_idx=15', _pohang),
     'ctp': Feed('충남테크노파크 사업공고', 'https://www.ctp.or.kr/business/data.do', _chungnam),
     'ctp_bid': Feed('충남테크노파크 입찰공고', 'https://www.ctp.or.kr/community/bid.do', _chungnam),
-    'gwep': Feed('강원특별자치도경제진흥원', 'https://www.gwep.or.kr/bbs/board.php?bo_table=gw_sub21', _gangwon),
+    'gwep': Feed('강원특별자치도경제진흥원', 'https://pms.gwep.or.kr/index.php?mp=1_1', _gangwon),
     'gepa': Feed('경상북도경제진흥원', 'https://www.gepa.kr/?page_id=51', _gyeongbuk),
     'gipa': Feed('고양산업진흥원', 'https://www.gipa.or.kr/community/01_1.php', _goyang),
     'giba': Feed('경남투자경제진흥원', 'https://www.giba.or.kr/fe/bizinfo/bizannounce/NR_list.do?bbsCd=11',

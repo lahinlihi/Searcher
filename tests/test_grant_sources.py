@@ -1,12 +1,16 @@
 """공개 지원사업 게시판에서 확인한 구조를 줄인 고정 응답."""
 import json
 from datetime import date, datetime
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from requests import Response
 
 from crawlers.notice_feed import NoticeCrawler
+
+
+GWEP_LIST = Path(__file__).parent / 'fixtures' / 'collectors_20261222' / 'gwep_pms_p1.html'
 
 
 def read(key, body, number=1, **expected):
@@ -206,11 +210,31 @@ def test_chungnam_unclosed_table_rows_do_not_borrow_next_deadline(key, path, ext
     assert not batch.last
 
 
+def test_gwep_pms_uses_application_dates_and_stable_detail_ids():
+    from crawlers.grant_sources import FEEDS
+
+    batch = read('gwep', GWEP_LIST.read_text(encoding='utf-8'), cpage=1)
+    assert batch.last and not batch.skipped
+    assert [row.uid for row in batch.rows] == ['16', '15', '14', '13', '12', '11']
+    first = batch.rows[0]
+    assert first.url == 'https://pms.gwep.or.kr/index.php?mp=1_1&cmd=apply&subcmd=view&id=16'
+    assert first.title == '2027년 인제군 캐나다 진출 지원사업 참가기업 모집 공고'
+    assert first.agency == '전략사업부' and first.posted == datetime(2026, 12, 21)
+    assert first.deadline == datetime(2026, 12, 28, 23, 59, 59)
+    assert first.extra == {'posted_from': 'application_start', 'deadline_date_only': True}
+    assert batch.rows[1].deadline == datetime(2026, 12, 23, 23, 59, 59)
+    assert batch.rows[4].deadline == datetime(2026, 12, 16, 23, 59, 59)
+    crawler = NoticeCrawler('gwep', FEEDS['gwep'])
+    assert crawler._row(first)['tender_number'] == 'FEED:gwep:16'
+
+
+def test_gwep_follows_later_page_and_rejects_nonnumeric_id():
+    body = GWEP_LIST.read_text(encoding='utf-8').replace('id=16&', 'id=bad&')
+    batch = read('gwep', body.replace('cpage=1" class="go_last"', 'cpage=3" class="go_last"'), cpage=1)
+    assert not batch.last and batch.skipped == 1 and len(batch.rows) == 5
+
+
 @pytest.mark.parametrize('key,param,record,detail', [
-    ('gwep', 'page', """
-       <td class="td_subject"><a href="?sca=경제">경제</a>
-       <a href="/bbs/board.php?bo_table=gw_sub21&amp;wr_id=3895&amp;page=2">창업 공고</a></td>
-       <td class="td_datetime">2026-12-07</td>""", '/bbs/board.php?bo_table=gw_sub21&wr_id=3895'),
     ('gepa', 'board_page', """
        <td>1</td><td>용역</td><td><a href="/?page_id=51&amp;board_page=2&amp;vid=1020">창업 공고</a></td>
        <td>담당</td><td>전화</td><td>2026-12-07</td><td>1</td><td>3</td>""", '/?page_id=51&vid=1020'),
