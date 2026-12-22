@@ -1,5 +1,5 @@
 """시·군·구 새올 전자민원 공개 고시공고."""
-from datetime import date, datetime
+from datetime import datetime
 import re
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
@@ -97,30 +97,22 @@ def _fetch(crawler, page):
     return Page(rows, last=len(rows) + skipped < _SIZE, skipped=skipped)
 
 
-def _expired_period(cell):
-    period = re.fullmatch(r'(\d{8})\s*~\s*(\d{8})', _text(cell))
-    if not period:
-        return False
-    start, end = (datetime.strptime(value, '%Y%m%d').date() for value in period.groups())
-    return start <= end < date.today()
-
-
 def _portal(selector='table.gosi', page_key='page', uid_key='notAncmtMgtNo'):
     """새올 공고를 자치단체 누리집에서 직접 제공하는 경우."""
     def fetch(crawler, page):
-        if page == 1:
-            crawler.unlinked_expired = 0
+        if page_key == 'cpage' and page == 1:
+            crawler.unlinked = crawler.unlinked_expired = 0
         response = crawler.fetch(params={page_key: page})
         soup = BeautifulSoup(response.content, 'html.parser', from_encoding='utf-8')
         records = soup.select(f'{selector} tbody tr')
-        notices, skipped = [], 0
+        notices, skipped, unlinked = [], 0, 0
         for row in records:
             try:
                 cells = row.find_all('td')
                 anchor = cells[2].find('a')
-                # 창원은 게재 종료 뒤 일부 제목만 남기고 원문 링크와 관리번호를 지운다.
-                if anchor is None and page_key == 'cpage' and _expired_period(cells[5]):
-                    crawler.unlinked_expired = getattr(crawler, 'unlinked_expired', 0) + 1
+                # 창원은 게재기간이 비어 있는 행에서도 원문 링크와 관리번호를 지운다.
+                if anchor is None and page_key == 'cpage':
+                    unlinked += 1
                     continue
                 url = urljoin(crawler.base_url, anchor.get('data-action') or anchor['href'])
                 link = urlsplit(url)
@@ -139,6 +131,11 @@ def _portal(selector='table.gosi', page_key='page', uid_key='notAncmtMgtNo'):
                                       extra={'notice_number': _text(cells[1])}))
             except (AttributeError, KeyError, IndexError, TypeError, ValueError):
                 skipped += 1
+        if page_key == 'cpage':
+            crawler.unlinked = getattr(crawler, 'unlinked', 0) + unlinked
+            crawler.unlinked_expired = crawler.unlinked  # 기존 스케줄러 보고 항목
+            if unlinked == len(records):
+                skipped += unlinked
         return Page(notices, last=len(records) < 10, skipped=skipped)
 
     return fetch

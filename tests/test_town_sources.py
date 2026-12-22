@@ -1,5 +1,6 @@
 """새올 공개 목록의 HTML 구조와 원문 링크를 시험한다."""
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -7,6 +8,9 @@ import requests
 
 from crawlers.notice_feed import NoticeCrawler
 from crawlers.town_sources import FEEDS
+
+
+FIXTURES = Path(__file__).parent / 'fixtures' / 'collectors_20261222'
 
 
 @pytest.mark.parametrize('first,retry', [
@@ -178,17 +182,23 @@ def test_town_portal_detail_and_department(monkeypatch, key, selector, link, dep
     assert page_key not in parse_qs(urlsplit(item.url).query)
 
 
-def test_changwon_expired_no_link_is_not_a_parse_error_but_missing_active_link_is(monkeypatch):
-    expired = """<tr><td>129579</td><td>창원시 공고 제2026-99호</td>
-        <td class="tal">강사 모집 최종합격자 공고</td><td>문화시설사업소</td>
-        <td>2020-12-11</td><td>20201211 ~<br/>20201213</td></tr>"""
-    active = expired.replace('20201213', '20991213')
-    rows = f'<table class="t3"><tbody>{expired}{active}</tbody></table>'
+def test_changwon_counts_unlinked_titles_across_pages_and_resets(monkeypatch):
+    page13 = (FIXTURES / 'changwon_p13.html').read_text(encoding='utf-8')
+    page21 = (FIXTURES / 'changwon_p21.html').read_text(encoding='utf-8')
     key = 'changwon_eminwon'
     worker = NoticeCrawler(key, FEEDS[key])
-    worker.unlinked_expired = 3
-    batch, _ = read_page(monkeypatch, key, rows, page=7, worker=worker)
-    assert worker.unlinked_expired == 4
-    assert not batch.rows and batch.skipped == 1
-    read_page(monkeypatch, key, rows, page=1, worker=worker)
-    assert worker.unlinked_expired == 1
+    batch, _ = read_page(monkeypatch, key, page13, page=13, worker=worker)
+    assert [row.uid for row in batch.rows] == ['215316'] and not batch.skipped
+    assert worker.unlinked == 3
+    batch, _ = read_page(monkeypatch, key, page21, page=21, worker=worker)
+    assert [row.uid for row in batch.rows] == ['215203'] and not batch.skipped
+    assert worker.unlinked == worker.unlinked_expired == 4
+    batch, _ = read_page(monkeypatch, key, page21.replace('20261218', '20991218'), worker=worker)
+    assert worker.unlinked == 1 and not batch.skipped
+
+
+def test_changwon_all_unlinked_is_a_parse_failure(monkeypatch):
+    html = (FIXTURES / 'changwon_p13.html').read_text(encoding='utf-8')
+    html = html.replace('<a href=', '<span data-href=').replace('</a>', '</span>')
+    batch, _ = read_page(monkeypatch, 'changwon_eminwon', html)
+    assert not batch.rows and batch.skipped == 4
