@@ -211,7 +211,16 @@ def _scored_dict(tender, prefs, result):
 
 
 SECTION_NAMES = ('pre_tenders', 'urgent_tenders', 'recent_tenders')
-DASHBOARD_TOP_N = 15   # 대시보드 탭마다 보여 주는 건수 — 한 번에 볼 '진짜 중요한 것'만 (쪽 넘기기 없음)
+DASHBOARD_TOP_N = 15   # 추천 탭의 기본 표시 건수
+
+
+def _recommendation_page(ordered, response, section):
+    # 기존 호출은 응답 형식까지 그대로 둔다. 이미 정렬한 결과에서만 자른다.
+    offset = max(0, request.args.get('offset', 0, type=int))
+    limit = min(150, max(1, request.args.get('limit', DASHBOARD_TOP_N, type=int)))
+    if 'offset' in request.args or 'limit' in request.args:
+        response.setdefault('has_more', {})[section] = offset + limit < len(ordered)
+    return ordered[offset:offset + limit]
 
 
 def dashboard_section_conditions(now):
@@ -345,7 +354,8 @@ def api_dashboard():
             tenders = [t for t in tenders if t.id in visible]
             matched += len(tenders)
             ordered = scorer.sort(tenders, scores)
-            response_data[name] = [_scored_dict(t, prefs, scores[t.id]) for t in ordered[:DASHBOARD_TOP_N]]
+            page = _recommendation_page(ordered, response_data, name)
+            response_data[name] = [_scored_dict(t, prefs, scores[t.id]) for t in page]
 
         summary['keyword_match'] = matched   # 관심 설정에 걸린 전체 건수 (배지용)
         response_data['include_keywords'] = include_keywords
@@ -377,7 +387,7 @@ def api_key_agencies():
 
     중점으로 등록한 발주처의 공고 가운데 아직 처리하지 않은 것을 적합도·관심 키워드와 상관없이 모은다.
     적합도는 일 기준 그대로 붙인다(맞지 않는 사업은 낮게 보인다). 수의계약도 넣는다.
-    마감이 지난 공고와 결과공고는 뺀다. 적합도 높은 순(같으면 수집일이 새로운 순), 최대 DASHBOARD_TOP_N 건.
+    마감이 지난 공고와 결과공고는 뺀다. 적합도 높은 순(같으면 수집일이 새로운 순), 기본 DASHBOARD_TOP_N 건.
     점수가 낮아도 빼지 않는다 — 중점 발주처의 공고는 "무조건" 나온다.
     """
     import relevance
@@ -395,15 +405,16 @@ def api_key_agencies():
         prefs = load_user_prefs(uid)
         scores = Scorer(uid).score(rows)
         # rows 는 수집일이 새로운 순 — 안정 정렬이라 점수가 같으면 그 순서가 남는다
-        picked = sorted(rows, key=lambda t: -scores[t.id]['total'])[:DASHBOARD_TOP_N]
+        ordered = sorted(rows, key=lambda t: -scores[t.id]['total'])
         items = []
-        for t in picked:
+        response = {'agencies': keys, 'items': items, 'feedback_hidden': hidden}
+        for t in _recommendation_page(ordered, response, 'items'):
             d = _scored_dict(t, prefs, scores[t.id])
             d['matched_agency'] = relevance.matched_agency_name(t.agency, t.demand_agency, keys)
             items.append(d)
         import reasons
         reasons.attach_flags(uid, items)
-        return jsonify({'agencies': keys, 'items': items, 'feedback_hidden': hidden})
+        return jsonify(response)
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 

@@ -159,3 +159,28 @@ def test_viewed_ids(tenders_app, client, login, make_user, make_tender):
     db.session.commit()
     login(u)
     assert client.get('/api/viewed/ids').get_json() == [a.id]
+
+
+def test_recommendation_pages_keep_default_and_order(tenders_app, client, login, make_user,
+                                                     make_prefs, make_tender, add_mark, fake_model):
+    user = make_user()
+    make_prefs(user, interest=['교육'])
+    add_mark(user, '테스트기관', 'key')
+    _many(make_tender, 32)
+    login(user)
+    for path, section in [('/api/dashboard?fresh=1', 'urgent_tenders'),
+                          ('/api/dashboard/key-agencies', 'items')]:
+        default = client.get(path).get_json()
+        path += '&' if '?' in path else '?'
+        assert 'has_more' not in default and len(default[section]) == 15
+        first, second, last = [client.get(f'{path}offset={i}&limit=15').get_json()
+                               for i in (0, 15, 30)]
+        assert [page['has_more'][section] for page in (first, second, last)] == [True, True, False]
+
+        def ids(data):
+            return [t['id'] for t in data[section]]
+
+        assert ids(first) == ids(default)
+        combined = ids(first) + ids(second) + ids(last)
+        assert len(set(combined)) == 32
+        assert combined == ids(client.get(path + 'offset=-1&limit=1000').get_json())

@@ -47,7 +47,7 @@ def test_restore_or_dismiss_refreshes_recommendations_without_storing_evidence()
         }
         const hidden = [...items];
         if (items.length && '/api/cases/similar' === url) hidden.push({...items[0], id: 8});
-        if (items.length && '/api/dashboard/key-agencies' === url) hidden.push({...items[0], id: 9});
+        if (items.length && '/api/dashboard/key-agencies?limit=15' === url) hidden.push({...items[0], id: 9});
         return {ok: true, json: async () => ({feedback_hidden: hidden})};
     };
     (async () => {
@@ -77,7 +77,7 @@ def test_restore_or_dismiss_refreshes_recommendations_without_storing_evidence()
         allowed = true;
         calls.length = 0;
         await Promise.all([restoreRecommendation(3, button), restoreRecommendation(3, button), restoreRecommendation(3, {})]);
-        const reload = ['/api/dashboard?fresh=1', '/api/cases/similar', '/api/dashboard/key-agencies'];
+        const reload = ['/api/dashboard?fresh=1&limit=15', '/api/cases/similar', '/api/dashboard/key-agencies?limit=15'];
         assert.deepEqual(calls, ['/api/tenders/3/recommendation-override', ...reload]);
         release({ok: true, json: async () => ({feedback_hidden: initial})});
         await oldRequest;

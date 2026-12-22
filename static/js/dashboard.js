@@ -100,7 +100,7 @@ async function loadDashboardData() {
     } catch (_) { /* 저장소를 못 쓰면 바로 새 응답 */ }
 
     try {
-        const res = await fetch('/api/dashboard?fresh=1', {cache: 'no-store'});
+        const res = await fetch(`/api/dashboard?fresh=1&limit=${listLimit}`, {cache: 'no-store'});
         const data = await res.json();
         if (request !== dashboardRequest) return;
         if (!res.ok || data.error) throw new Error(data.error || res.status);
@@ -120,6 +120,7 @@ async function loadDashboardData() {
 
 function applyDashboardData(data) {
     dashData = data;
+    if (currentTab in SECTION_KEY || currentTab === 'all') listLimit = Math.min(listLimit, 150);
     includeKeywords = data.include_keywords || [];
     const s = data.summary || {};
     const fmt = n => (n === undefined || n === null) ? '-' : Number(n).toLocaleString('ko-KR');
@@ -192,11 +193,12 @@ function renderHiddenRecommendations() {
 async function loadKeyAgencies() {
     const request = ++keyRequest;
     try {
-        const res = await fetch('/api/dashboard/key-agencies', {cache: 'no-store'});
+        const res = await fetch(`/api/dashboard/key-agencies?limit=${listLimit}`, {cache: 'no-store'});
         const data = await res.json();
         if (request !== keyRequest) return;
         if (!res.ok) throw new Error(data.error || res.status);
         keyData = data;
+        if (currentTab === 'key') listLimit = Math.min(listLimit, 150);
     } catch (e) {
         if (request !== keyRequest) return;
         keyData = { error: true, agencies: [], items: [] };
@@ -223,10 +225,56 @@ async function loadSimilar() {
     if (currentTab === 'similar') renderList();
 }
 
-// 한 번에 볼 공고는 탭마다 15건 — '진짜 중요한 것만' (쪽 넘기기 없이 세로로 본다)
 const MAX_ITEMS = 15;
+let listLimit = MAX_ITEMS;
 
-function resetPageAndRender() { renderList(); }
+function resetPageAndRender() {
+    listLimit = MAX_ITEMS;
+    renderList();
+}
+
+function hasMoreRecommendations(data) {
+    if (currentTab === 'all') return Object.values(data?.has_more || {}).some(Boolean);
+    return data?.has_more?.[currentTab === 'key' ? 'items' : SECTION_KEY[currentTab]];
+}
+
+async function showMoreRecommendations() {
+    const button = document.getElementById('recommendations-more');
+    if (button.disabled || button.hidden) return;
+    const tab = currentTab;
+    const key = tab === 'key';
+    const data = key ? keyData : dashData;
+    const sections = key ? ['items'] : Object.values(SECTION_KEY);
+    const offset = Math.max(...sections.map(name => data[name]?.length || 0));
+    button.disabled = true;
+    try {
+        // 전체 탭은 세 구역에서 각각 다음 순위까지 받아 기존 방식으로 합친다.
+        if (hasMoreRecommendations(data) && (offset < listLimit + MAX_ITEMS || _tabItems(tab).length <= listLimit)) {
+            const path = key ? '/api/dashboard/key-agencies?' : '/api/dashboard?fresh=1&';
+            const res = await fetch(`${path}offset=${offset}&limit=${MAX_ITEMS}`, {cache: 'no-store'});
+            const page = await res.json();
+            if (tab !== currentTab || data !== (key ? keyData : dashData)) return;
+            if (!res.ok || page.error) throw new Error(res.status);
+            for (const name of sections) {
+                const seen = new Set((data[name] || []).map(t => t.id));
+                data[name] = [...(data[name] || []), ...(page[name] || []).filter(t => !seen.has(t.id))];
+            }
+            data.has_more = page.has_more;
+        }
+        listLimit += MAX_ITEMS;
+        renderList();
+    } catch (_) {
+        document.getElementById('feedback-status').textContent = '공고를 더 불러오지 못했습니다. 다시 시도해 주세요.';
+    } finally {
+        button.disabled = false;
+    }
+}
+
+function recommendationItems(data) {
+    const items = _sorted(_tabItems(currentTab));
+    document.getElementById('recommendations-more').hidden = items.length <= listLimit && !hasMoreRecommendations(data);
+    return items.slice(0, listLimit);
+}
 
 // ── 읽은 공고 선반 — 열어 본 공고는 목록에서 바로 빠져 여기로 온다 ─────────────
 let justReadId = null;
@@ -301,6 +349,7 @@ function renderKeywords() {
 
 function setTab(tab) {
     currentTab = tab;
+    listLimit = MAX_ITEMS;
     document.querySelectorAll('#dash-tabs .hs-tab').forEach(b => {
         const on = b.dataset.tab === tab;
         b.classList.toggle('active', on);
@@ -358,7 +407,7 @@ function _sorted(items) {
 function updateCounts() {
     if (dashData) {
         ['pre', 'urgent', 'recent'].forEach(s => { document.getElementById('cnt-' + s).textContent = _sectionItems(s).length; });
-        document.getElementById('cnt-all').textContent = Math.min(MAX_ITEMS, _tabItems('all').length);
+        document.getElementById('cnt-all').textContent = Math.min(listLimit, _tabItems('all').length);
     }
     const rc = document.getElementById('cnt-recent_viewed');
     rc.textContent = recentData && recentData.items ? _readItems().length : '';
@@ -402,6 +451,7 @@ function renderList() {
     renderShelf();
     const list = document.getElementById('hs-list');
     const cap = document.getElementById('list-caption');
+    document.getElementById('recommendations-more').hidden = true;
 
     if (currentTab === 'similar') {
         renderToday([]);
@@ -433,7 +483,7 @@ function renderList() {
         }
         // 모든 중점 발주처의 공고를 한데 모아 적합도 높은 순으로 (서버가 준 순서). 점수가 낮아도 빠지지 않는다.
         // 본 목록과 달리 여기서는 발주처 이름이 중요하므로 줄마다 등록한 이름을 칩으로 보여 준다
-        const items = _sorted(_tabItems('key')).slice(0, MAX_ITEMS);
+        const items = recommendationItems(keyData);
         const names = keyData.agencies.slice(0, 4).join(', ') + (keyData.agencies.length > 4 ? ` 외 ${keyData.agencies.length - 4}곳` : '');
         cap.textContent = `${items.length}건 · 중점 발주처(${names})의 아직 안 본 공고 · 관심 키워드와 상관없이 모아 적합도 높은 순으로`;
         list.innerHTML = items.length
@@ -458,10 +508,11 @@ function renderList() {
         return;
     }
 
-    const items = _sorted(_tabItems(currentTab)).slice(0, MAX_ITEMS);
+    const items = recommendationItems(dashData);
     const total = items.length;
     renderToday(items);
     if (!includeKeywords.length && currentTab !== 'recent') {
+        document.getElementById('recommendations-more').hidden = true;
         cap.textContent = '';
         list.innerHTML = '<li class="hs-empty">관심 키워드를 <a href="/filters" class="hs-link">설정</a>하면 맞는 공고를 보여 드립니다.</li>';
         return;
