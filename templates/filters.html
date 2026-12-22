@@ -144,6 +144,7 @@
             </div>
 
             <button type="button" onclick="saveKeywordFilters()" class="btn-primary">필터 저장</button>
+            <span id="filter-dirty" role="status" class="ml-2 text-sm font-medium text-orange-800" hidden>저장하지 않은 변경이 있습니다</span>
             <span id="filter-save-msg" class="text-xs text-green-600 ml-2 hidden">저장되었습니다.</span>
         </div>
     </div>
@@ -223,6 +224,34 @@ const WEIGHT_OPTIONS = [
 ];
 
 let currentTypeWeights = {};
+let savedFilterState = filterState();
+
+// 필터 저장 대상만 비교한다. 설정이 없는 유형은 화면의 기본값(보통)과 같다.
+function filterState() {
+    return JSON.stringify([
+        currentKeywords, currentExcludeKeywords, [...currentCoreKeywords].sort(),
+        BUSINESS_TYPES.map(bt => Number(currentTypeWeights[bt.name] ?? 25)),
+        readBudgetAmount('budget-min', 'budget-min-unit'),
+        readBudgetAmount('budget-max', 'budget-max-unit'),
+    ]);
+}
+
+function warnUnsavedFilters(event) {
+    event.preventDefault();
+    event.returnValue = true;
+}
+
+function updateFilterDirty() {
+    const dirty = filterState() !== savedFilterState;
+    document.getElementById('filter-dirty').hidden = !dirty;
+    if (dirty) {
+        document.getElementById('filter-save-msg').classList.add('hidden');
+        window.addEventListener('beforeunload', warnUnsavedFilters);
+    } else {
+        window.removeEventListener('beforeunload', warnUnsavedFilters);
+    }
+    return dirty;
+}
 
 function _scoreBadgeCls(weight) {
     if (weight >= 45) return 'bg-blue-700 text-white';
@@ -233,6 +262,7 @@ function _scoreBadgeCls(weight) {
 }
 
 function renderTypeWeightsGrid() {
+    updateFilterDirty();
     const grid = document.getElementById('type-weights-grid');
     if (!grid) return;
     grid.innerHTML = BUSINESS_TYPES.map(bt => {
@@ -274,9 +304,10 @@ async function loadInterestKeywords() {
         currentExcludeKeywords = data.exclude_keywords || [];
         currentCoreKeywords = data.core_keywords || [];
         currentTypeWeights = data.type_weights || {};
+        loadBudgetRangeInputs(data.budget_range || {});
+        savedFilterState = filterState();
         renderKeywordTags();
         renderExcludeKeywordTags();
-        loadBudgetRangeInputs(data.budget_range || {});
         renderTypeWeightsGrid();
     } catch (e) { console.error(e); }
 }
@@ -287,6 +318,7 @@ function escHtml(s) {
 }
 
 function renderKeywordTags() {
+    updateFilterDirty();
     const c = document.getElementById('keywords-tags');
     if (!c) return;
     if (currentKeywords.length === 0) {
@@ -312,6 +344,7 @@ function renderKeywordTags() {
 }
 
 function renderExcludeKeywordTags() {
+    updateFilterDirty();
     const c = document.getElementById('exclude-keywords-tags');
     if (!c) return;
     if (currentExcludeKeywords.length === 0) {
@@ -399,6 +432,7 @@ function formatPrice(p) {
 }
 
 function updateBudgetPreview() {
+    updateFilterDirty();
     const minAmt = readBudgetAmount('budget-min', 'budget-min-unit');
     const maxAmt = readBudgetAmount('budget-max', 'budget-max-unit');
     const preview = document.getElementById('budget-range-preview');
@@ -420,6 +454,7 @@ function clearBudgetRange() {
 }
 
 async function saveKeywordFilters() {
+    const submitted = filterState();
     const minAmt = readBudgetAmount('budget-min', 'budget-min-unit');
     const maxAmt = readBudgetAmount('budget-max', 'budget-max-unit');
     const res = await fetch('/api/interest-keywords', {
@@ -434,10 +469,12 @@ async function saveKeywordFilters() {
         }),
     });
     if (res.ok) {
+        savedFilterState = submitted;
+        if (updateFilterDirty()) return;  // 응답을 기다리는 동안 다시 수정했다.
         const msg = document.getElementById('filter-save-msg');
         msg.classList.remove('hidden');
         // 1.2초 후 추천공고로 이동 → 변경된 가중치가 즉시 반영된 결과 확인
-        setTimeout(() => { window.location.href = '/recommendations'; }, 1200);
+        setTimeout(() => { if (!updateFilterDirty()) window.location.href = '/recommendations'; }, 1200);
     } else {
         const d = await res.json();
         alert('저장 실패: ' + (d.error || '오류'));
