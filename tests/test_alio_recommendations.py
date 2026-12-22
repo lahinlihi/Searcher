@@ -6,7 +6,7 @@ import pytest
 from database import Tender
 from deduplication import current_notices, detail_partner, unique_cross_posts
 from routes.tenders import dashboard_candidates
-from trends import build_trends
+from market.trends import build_trends
 
 
 @pytest.fixture

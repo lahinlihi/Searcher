@@ -1,14 +1,14 @@
 """공공조달 분류와 기관 분류의 출처를 잃지 않는지 검증한다."""
 import pytest
 
-from trend_fields import classify
+from market.fields import classify
 
 
 G2B = '나라장터 API (용역)'
 
 
 def test_field_options_include_supported_labels_without_duplicates():
-    from trend_fields import FIELD_NAMES
+    from market.fields import FIELD_NAMES
     assert len(FIELD_NAMES) == len(set(FIELD_NAMES))
     assert {'미분류', '정보화·디지털', '창업·기업지원', '시설관리·청소', '폐기물·재활용'} <= set(FIELD_NAMES)
 

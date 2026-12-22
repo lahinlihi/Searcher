@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import event
 
 from database import CrawlLog, db
-from trend_coverage import comparison
+from market.coverage import comparison
 
 
 BEGIN, MID, END = date(2026, 12, 4), date(2026, 12, 11), date(2026, 12, 18)

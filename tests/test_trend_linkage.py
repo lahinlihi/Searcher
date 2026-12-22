@@ -5,8 +5,8 @@ import json
 import pytest
 
 from database import Tender
-from trend_visibility import save_visibility
-from trends import build_trends
+from market.visibility import save_visibility
+from market.trends import build_trends
 
 
 ROOT = 'R26BK01906772'

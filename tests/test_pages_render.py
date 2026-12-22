@@ -83,7 +83,7 @@ def test_notice_audit_links_only_for_admin(full_app, client, login, make_user):
 
 
 def test_feed_does_not_advertise_closed_or_replaced_as_open(full_app, client, login, make_user, make_tender):
-    from trends import _stage
+    from market.trends import _stage
     t = make_tender(tender_number='FEED:ptp:1', source_site='포항테크노파크',
                     title='[취소공고 후 신규공고] 테스트 사업', extra_data='{"application_status":"접수마감"}')
     code, html = _get(client, login, make_user(), f'/tender/{t.id}')
@@ -354,7 +354,7 @@ def test_trend_link_keeps_options_for_admin(full_app, client, make_user, login):
 ])
 def test_trends_not_exposed_through_direct_requests(full_app, client, login, make_user, role, status):
     from database import db
-    from trend_visibility import visibility_settings
+    from market.visibility import visibility_settings
     user = make_user(role)
     user.status = status
     db.session.commit()

@@ -374,7 +374,7 @@ if __name__ == '__main__':
     # 초기 화면에서 분류 작업을 기다리지 않도록 한다. 수집이 끝난 뒤에는 변경분이 있을 때만 준비한다.
     def _prepare_trends():
         try:
-            from trends import prepare_defaults
+            from market.trends import prepare_defaults
             prepare_defaults(app)
         except Exception:
             app.logger.exception('사업동향 사전 집계 실패')

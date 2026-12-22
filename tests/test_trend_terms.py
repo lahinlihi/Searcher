@@ -1,7 +1,7 @@
 """공고명 추출과 순위는 저장된 공고를 추가 요청 없이 비교한다."""
 import pytest
 
-from trend_terms import extract_terms, rank_topics
+from market.terms import extract_terms, rank_topics
 
 
 def notices(title, n, agencies=('서울시', '한전', '경상북도')):

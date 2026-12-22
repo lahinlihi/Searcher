@@ -148,11 +148,11 @@ Searcher/
 ├── notice_audit.py         ← 기관별 대상 선정, 보완 근거 저장과 재수집 보호
 ├── notice_queue.py         ← 기존·신규 대기 이력, 기관별 분배와 동시 점검 제한, 판독 변경 기관 1회 재검토와 유휴 기관 최대 4곳 분산
 ├── notice_quality.py       ← 기관별 수집 품질, 첨부 판독 근거와 충돌 검토 이력
-├── trends.py               ← 오늘 최초 유입과 공고일·출처·차수를 반영한 사업 동향, 공식 업무 분류 경로별 증감과 관심공고 비교
-├── trend_fields.py         ← 공공조달·기관 자체 분류와 제목 추정의 구분
+├── market/trends.py        ← 오늘 최초 유입과 공고일·출처·차수를 반영한 사업 동향, 공식 업무 분류 경로별 증감과 관심공고 비교
+├── market/fields.py        ← 공공조달·기관 자체 분류와 제목 추정의 구분
 ├── static/js/trend-work.js ← 사업동향에서 업무 분류 단계와 증가 폭 비교, 하위 업무 선택
-├── trend_terms.py          ← 제목에서 자주 나온 표현, 급상승과 새로 관측된 표현 분석 및 잘린 낱말 제외
-├── trend_visibility.py     ← 동향에서만 쓰는 개인별 분야·제목 조건과 주제별 숨김 및 복원
+├── market/terms.py         ← 제목에서 자주 나온 표현, 급상승과 새로 관측된 표현 분석 및 잘린 낱말 제외
+├── market/visibility.py    ← 동향에서만 쓰는 개인별 분야·제목 조건과 주제별 숨김 및 복원
 ├── tools/alio_compare.py   ← 알리오 공개 목록과 저장 자료의 읽기 전용 대조
 ├── tools/check_notice_pages.py ← 공공 게시판 82개 경로 점검. 기본은 기록만 확인. --recheck bizinfo kstartup 으로 지정한 공개 게시판의 실제 두 쪽 비교
 ├── routes/                 ← API·페이지 (cases.py = 놓친 공고·사례·채점, reasons.py = 이유 칩·자격 확인 규칙)

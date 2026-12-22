@@ -1,7 +1,7 @@
 from datetime import date, datetime
 import pytest
-import trends
-from trend_visibility import save_visibility
+from market import trends
+from market.visibility import save_visibility
 
 
 @pytest.fixture()

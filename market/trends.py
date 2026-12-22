@@ -11,10 +11,10 @@ from flask import current_app
 
 from database import Bookmark, CrawlLog, Tender, db
 from deduplication import alio_cancellations, linked_alio_inactive, procurement_version, unique_cross_posts
-from trend_coverage import comparison
-from trend_fields import classify
-from trend_terms import agency_key, rank_topics
-from trend_visibility import visibility_rule, visibility_settings
+from market.coverage import comparison
+from market.fields import classify
+from market.terms import agency_key, rank_topics
+from market.visibility import visibility_rule, visibility_settings
 
 
 _STAGES = ('사전규격', '재공고', '변경공고', '취소공고', '결과공고')

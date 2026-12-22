@@ -1,8 +1,8 @@
 from datetime import date, datetime
 from unittest.mock import Mock
 
-import trends
-from trend_visibility import save_visibility
+from market import trends
+from market.visibility import save_visibility
 
 TODAY = date(2026, 12, 18)
 

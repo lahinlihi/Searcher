@@ -24,7 +24,7 @@ def notice_kind_context():
 @trends_required
 def api_trends():
     """비교에 쓸 관심공고는 로그인한 본인의 목록으로 제한한다."""
-    from trends import build_trends, TrendInputError
+    from market.trends import build_trends, TrendInputError
     args = request.args
     days, common = args.get('days', '7'), args.get('common', '0')
     hidden = args.get('show_hidden', '0')
@@ -51,7 +51,7 @@ def api_trends():
 @bp.put('/api/trends/preferences')
 @trends_required
 def api_trend_preferences():
-    from trend_visibility import save_visibility
+    from market.visibility import save_visibility
     try:
         response = jsonify(save_visibility(g.user.id, request.get_json(silent=True)))
     except ValueError as exc:
@@ -63,7 +63,7 @@ def api_trend_preferences():
 @bp.put('/api/trends/hidden-topics')
 @trends_required
 def api_hidden_trend_topic():
-    from trend_visibility import set_topic_hidden
+    from market.visibility import set_topic_hidden
     try:
         response = jsonify(set_topic_hidden(g.user.id, request.get_json(silent=True)))
     except ValueError as exc:

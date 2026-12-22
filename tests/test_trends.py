@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from trends import build_trends
+from market.trends import build_trends
 
 
 TODAY = date(2026, 12, 14)
@@ -254,8 +254,8 @@ def test_invalid_visibility_cannot_clear_an_existing_setting(tenders_app, client
     ('청소년수련원 청소용역', True), ('청 소사업', True), ('공공청사 청소 업무', True)
 ])
 def test_cleaning_keyword_is_not_youth(title, hidden):
-    from trend_visibility import visibility_rule
-    from trend_fields import classify
+    from market.visibility import visibility_rule
+    from market.fields import classify
     match = visibility_rule(dict(fields=[], keywords=['청소']))
     assert match('기타', title) == hidden
     if '소방시설점검' not in title:
@@ -278,7 +278,7 @@ def test_linked_seoul_revision_uses_number_not_title(app, make_tender):
 
 def test_overview_skips_keyword_ranking_and_respects_new_records(tenders_app, make_tender, login,
                                                                    make_user, client, monkeypatch):
-    import trends
+    from market import trends
     login(make_user('admin'))
     calls = []
     original = trends.rank_topics
@@ -483,7 +483,7 @@ def test_work_table_switching_filters_and_sorting():
 
 
 def test_top_issuer_is_compared_against_the_same_issuer_in_both_periods():
-    from trends import _work_groups
+    from market.trends import _work_groups
     def rows(issuers):
         return [dict(field='정보화·디지털', middle='운영 및 유지관리', detail='운영위탁서비스',
                      basis='official', agency=issuer, id=i) for i, issuer in enumerate(issuers)]

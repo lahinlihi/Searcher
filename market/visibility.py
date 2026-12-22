@@ -4,7 +4,7 @@ import re
 import unicodedata
 
 from database import db, Filter, HiddenTrendTopic, TrendPreference, UserPreference
-from trend_fields import FIELD_NAMES, preserve_word_boundaries
+from market.fields import FIELD_NAMES, preserve_word_boundaries
 
 
 _SKIP = re.compile(r'[\s·/()\[\]-]+')
