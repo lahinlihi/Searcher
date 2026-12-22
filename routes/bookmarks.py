@@ -68,6 +68,13 @@ def api_bookmarks():
         return jsonify({'error': str(e)}), 500
 
 
+def _new_memo_conditions(user):
+    conditions = [TenderMemo.user_id != user.id]
+    if user.created_at:
+        conditions.append(TenderMemo.created_at >= user.created_at)
+    return conditions
+
+
 @bp.route('/api/memos/tenders')
 @login_required
 def api_memo_tenders():
@@ -84,10 +91,11 @@ def api_memo_tenders():
         subq = db.session.query(
             TenderMemo.tender_id,
             _sql_func3.count(TenderMemo.id).label('memo_count'),
-            _sql_func3.max(TenderMemo.created_at).label('latest_memo_at')
+            _sql_func3.max(TenderMemo.created_at).label('latest_memo_at'),
+            _sql_func3.max(TenderMemo.created_at).filter(*_new_memo_conditions(g.user)).label('latest_other_at')
         ).group_by(TenderMemo.tender_id).subquery()
 
-        rows = db.session.query(Tender, subq.c.memo_count, subq.c.latest_memo_at)\
+        rows = db.session.query(Tender, subq.c.memo_count, subq.c.latest_memo_at, subq.c.latest_other_at)\
             .join(subq, Tender.id == subq.c.tender_id)\
             .order_by(subq.c.latest_memo_at.desc())\
             .limit(200).all()
@@ -116,14 +124,14 @@ def api_memo_tenders():
 
         _scores = Scorer(uid).score([r[0] for r in rows])
         data = []
-        for tender, memo_count, latest_memo_at in rows:
+        for tender, memo_count, latest_memo_at, latest_other_at in rows:
             d = tender.to_dict(interest_keywords=include_keywords)
             d['memo_count'] = memo_count
             d['latest_memo_at'] = (latest_memo_at.isoformat() + 'Z') if latest_memo_at else None
             d['latest_memo'] = _latest_memos.get(tender.id)
             viewed_at = _view_map.get(tender.id)
-            # 미열람: 한번도 안 봤거나, 마지막 열람 이후 새 메모가 달린 경우
-            d['is_unread'] = (viewed_at is None) or (latest_memo_at and latest_memo_at > viewed_at)
+            # 전체 메모·미리보기는 유지하고 미열람 판단에만 가입 이후 타인 메모를 쓴다.
+            d['is_unread'] = latest_other_at is not None and (viewed_at is None or latest_other_at > viewed_at)
             d['viewed_at'] = (viewed_at.isoformat() + 'Z') if viewed_at else None
             # 적합도 점수
             d['relevance_score'] = _scores[tender.id]['total']
@@ -204,7 +212,7 @@ def api_memos_unread_count():
         pref = UserPreference.query.filter_by(user_id=uid).first()
         last_seen = pref.memos_last_seen_at if pref else None
 
-        query = db.session.query(TenderMemo).filter(TenderMemo.user_id != uid)
+        query = db.session.query(TenderMemo).filter(*_new_memo_conditions(g.user))
         if last_seen:
             query = query.filter(TenderMemo.created_at > last_seen)
 
