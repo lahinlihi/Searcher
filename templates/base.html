@@ -270,7 +270,7 @@
                         <p class="text-xs text-gray-500 mt-0.5 truncate">
                             <span class="font-medium text-gray-700">${esc(t.author)}</span>: ${esc(t.content_preview)}
                         </p>
-                        <p class="text-xs text-gray-400 mt-0.5">${ago}</p>
+                        <p class="text-xs text-gray-400 mt-0.5">${ago}${t.deadline_label ? ' · ' + esc(t.deadline_label) : ''}</p>
                     </div>
                 </a>`;
             }).join('');

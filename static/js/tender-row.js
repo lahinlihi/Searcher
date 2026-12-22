@@ -19,18 +19,20 @@ function hsInactive(t) {
     if (t && (t.inactive_reason === '취소' || t.status === '취소공고' || t.status === '취소')) return '취소';
     return t && t.inactive_reason === '이전 공고' ? '이전 공고' : '';
 }
-function hsDday(t) {
+const hsDateKst = new Intl.DateTimeFormat('sv-SE', {timeZone: 'Asia/Seoul'});
+function hsDday(t, now = new Date()) {
     const inactive = hsInactive(t);
     if (inactive) return { cls: '', top: '공고', big: inactive === '취소' ? '취소' : '변경', label: inactive };
     if (t && (t.status === '결과공고' || t.notice_kind === '결과')) return { cls: '', top: '결과', big: '공고', label: '결과공고' };
-    if (t && t.application_closed) return { cls: '', top: '접수', big: '마감', label: '접수 종료' };
-    const d = (t && t.days_left !== undefined) ? t.days_left : null;
-    if (d === null || d === undefined) return { cls: '', top: '마감일', big: '없음', label: '마감 미정' };
-    if (d < 0)  return { cls: '', top: '마감', big: '지남', label: '마감 지남' };
+    // 정렬·필터의 days_left는 바꾸지 않고 표시할 때만 달력 날짜를 비교한다.
+    const date = Date.parse(t?.deadline_date?.slice(0, 10));
+    const d = Number.isFinite(date) ? (date - Date.parse(hsDateKst.format(now))) / 86400000 : t?.days_left;
+    if (t?.application_closed && !(d < 0)) return { cls: '', top: '접수', big: '마감', label: '접수 종료' };
+    if (d == null) return { cls: '', top: '마감일', big: '없음', label: '마감 미정' };
+    if (d < 0) return { cls: '', top: '마감', big: `${-d}일 지남`, label: `마감 ${-d}일 지남` };
     if (d === 0) return { cls: 'hs-dd-bad', top: '오늘', big: '마감', label: '오늘 마감' };
-    if (d <= 2) return { cls: 'hs-dd-bad', top: '마감', big: 'D-' + d, label: 'D-' + d };
-    if (d <= 7) return { cls: 'hs-dd-warn', top: '마감', big: 'D-' + d, label: 'D-' + d };
-    return { cls: '', top: '마감', big: 'D-' + d, label: 'D-' + d };
+    const label = 'D-' + d;
+    return { cls: d <= 2 ? 'hs-dd-bad' : d <= 7 ? 'hs-dd-warn' : '', top: '마감', big: label, label };
 }
 
 // 신규: 최근 24시간 안에 새로 수집된 공고. created_at 은 UTC 로 저장된다 (표준시 표기가 없으면 UTC 로 읽는다)

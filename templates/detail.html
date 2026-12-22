@@ -54,13 +54,14 @@
 {# 서버는 마감일이 없으면 days_left 를 0 으로 넘긴다 — 마감일 유무를 먼저 본다 #}
 {% if inactive_reason %}{% set _dd_cls = '' %}{% set _dd_top = '공고' %}{% set _dd_big = '취소' if inactive_reason == '취소' else '변경' %}
 {% elif _result %}{% set _dd_cls = '' %}{% set _dd_top = '결과' %}{% set _dd_big = '공고' %}
-{% elif _closed %}{% set _dd_cls = '' %}{% set _dd_top = '접수' %}{% set _dd_big = '종료' %}
+{% elif _closed and not is_expired %}{% set _dd_cls = '' %}{% set _dd_top = '접수' %}{% set _dd_big = '종료' %}
 {% elif deadline_record.deadline_date is none %}{% set _dd_cls = '' %}{% set _dd_top = '마감일' %}{% set _dd_big = '확인' %}
-{% elif is_expired %}{% set _dd_cls = '' %}{% set _dd_top = '마감' %}{% set _dd_big = '지남' %}
-{% elif days_left == 0 %}{% set _dd_cls = 'hs-dd-bad' %}{% set _dd_top = '오늘' %}{% set _dd_big = '마감' %}
-{% elif days_left <= 2 %}{% set _dd_cls = 'hs-dd-bad' %}{% set _dd_top = '마감' %}{% set _dd_big = 'D-' ~ days_left %}
-{% elif days_left <= 7 %}{% set _dd_cls = 'hs-dd-warn' %}{% set _dd_top = '마감' %}{% set _dd_big = 'D-' ~ days_left %}
-{% else %}{% set _dd_cls = '' %}{% set _dd_top = '마감' %}{% set _dd_big = 'D-' ~ days_left %}{% endif %}
+{% else %}
+    {% set _label = format_deadline(deadline_record.deadline_date) %}
+    {% set _dd_cls = '' if is_expired else ('hs-dd-bad' if days_left <= 2 else ('hs-dd-warn' if days_left <= 7 else '')) %}
+    {% set _dd_top = '오늘' if _label == '오늘 마감' else '마감' %}
+    {% set _dd_big = _label.split(' ', 1)[-1] %}
+{% endif %}
 
 <div class="space-y-4 sm:space-y-6">
     <section class="hs-dhero" aria-label="공고 요약">
@@ -146,7 +147,7 @@
         <aside class="hs-dhero-side" aria-label="판단 도구">
             <div class="hs-panel hs-dside">
                 <div class="hs-dside-dd">
-                    <div class="hs-dd {{ _dd_cls }}" style="width: 72px; height: 72px"><small>{{ _dd_top }}</small><strong>{{ _dd_big }}</strong></div>
+                    <div class="hs-dd {{ _dd_cls }}" style="width: 72px; height: 72px"><small>{{ _dd_top }}</small><strong{% if _dd_big.endswith('일 지남') %} style="font-size: 12px"{% endif %}>{{ _dd_big }}</strong></div>
                     {# 상태 문구 — id 는 detail.js 가 갱신한다 (카운트다운, 사전규격 마감 뒤 본공고 안내) #}
                     {% if inactive_reason %}
                     <div class="hs-dstatus">
@@ -590,7 +591,7 @@
                                 {% if sublabel %}<span class="text-[10px] text-gray-400 bg-gray-100 px-1.5 py-0.5 rounded">({{ sublabel }})</span>{% endif %}
                                 {% if st == 'done' %}<span class="text-[10px] bg-green-100 text-green-700 px-1.5 py-0.5 rounded font-semibold">완료</span>
                                 {% elif st == 'active' %}<span class="text-[10px] bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded font-bold">진행중</span>
-                                {% elif st == 'urgent' %}<span class="text-[10px] bg-red-100 text-red-700 px-1.5 py-0.5 rounded font-bold">D-{{ dday }}</span>
+                                {% elif st == 'urgent' %}<span class="text-[10px] bg-red-100 text-red-700 px-1.5 py-0.5 rounded font-bold">{{ format_deadline(dt, now_dt) }}</span>
                                 {% elif st == 'upcoming' %}<span class="text-[10px] bg-orange-100 text-orange-700 px-1.5 py-0.5 rounded font-semibold">예정</span>
                                 {% endif %}
                             </div>
@@ -1363,6 +1364,7 @@ const DETAIL = {
     deadlineIso: "{{ deadline_record.deadline_date.strftime('%Y-%m-%dT%H:%M:%S') if deadline_record.deadline_date and not deadline_record.deadline_date_only and not inactive_reason and not _closed and not _result else '' }}"
 };
 </script>
+<script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
 <script src="{{ url_for('static', filename='js/detail.js') }}"></script>
 <script>
 (() => {

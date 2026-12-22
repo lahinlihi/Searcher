@@ -1,4 +1,5 @@
 from flask import Blueprint, request, jsonify, g
+from routes import format_deadline
 from database import db, Tender, Bookmark, TenderMemo, AgencyWeight, UserPreference
 from decorators import login_required
 from scoring import load_user_prefs
@@ -218,6 +219,7 @@ def api_memos_unread_count():
                 tenders_with_memos.append({
                     'tender_id': m.tender_id,
                     'tender_title': m.tender.title if m.tender else '',
+                    'deadline_label': format_deadline(m.tender.deadline_date) if m.tender else '',
                     'author': m.user.display_name if m.user else '알 수 없음',
                     'content_preview': m.content[:60] + ('...' if len(m.content) > 60 else ''),
                     'created_at': m.created_at.isoformat() + 'Z',

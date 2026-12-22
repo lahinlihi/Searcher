@@ -361,7 +361,7 @@ async function toggleBookmark() {
                 if (bannerIcon) bannerIcon.textContent = '';
                 if (bannerTitle) bannerTitle.textContent = '본 공고가 입찰 중입니다.';
                 if (bannerSub) {
-                    const dText = activeBid.days_left === 0 ? '오늘 마감' : `마감 D-${activeBid.days_left}`;
+                    const dText = hsDday(activeBid).label;
                     bannerSub.className = 'hs-dstatus-sub';
                     bannerSub.innerHTML = `${dText} · <a href="/tender/${activeBid.id}" class="hs-link" style="font-weight: 700">본 공고 바로가기 →</a>`;
                 }
@@ -379,18 +379,11 @@ async function toggleBookmark() {
         // 각 연관 공고를 행으로 표시
         container.innerHTML = list.map(t => {
             // 남은 일수 배지 색상 결정
-            let badge = '';
-            if (t.days_left === null) {
-                badge = '';
-            } else if (t.days_left < 0) {
-                badge = '<span class="text-xs px-2 py-0.5 rounded-full bg-gray-200 text-gray-600 ml-2">마감기한 지남</span>';
-            } else if (t.days_left <= 2) {
-                badge = `<span class="text-xs px-2 py-0.5 rounded-full bg-red-100 text-red-700 ml-2">D-${t.days_left}</span>`;
-            } else if (t.days_left <= 5) {
-                badge = `<span class="text-xs px-2 py-0.5 rounded-full bg-orange-100 text-orange-700 ml-2">D-${t.days_left}</span>`;
-            } else {
-                badge = `<span class="text-xs px-2 py-0.5 rounded-full bg-green-100 text-green-700 ml-2">D-${t.days_left}</span>`;
-            }
+            const color = t.days_left < 0 ? 'bg-gray-200 text-gray-600'
+                : t.days_left <= 2 ? 'bg-red-100 text-red-700'
+                : t.days_left <= 5 ? 'bg-orange-100 text-orange-700' : 'bg-green-100 text-green-700';
+            const badge = t.days_left === null ? ''
+                : `<span class="text-xs px-2 py-0.5 rounded-full ${color} ml-2">${hsDday(t).label}</span>`;
 
             const statusBadge = t.status === '사전규격'
                 ? '<span class="text-xs px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 mr-2">사전규격</span>'

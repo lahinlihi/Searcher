@@ -102,7 +102,7 @@ function renderReviewList() {
 function renderReviewCard(tender) {
     const daysLeft = tender.days_left;
     const isExpired = daysLeft !== null && daysLeft < 0;
-    const deadlineText = daysLeft !== null ? (isExpired ? `마감 (D${daysLeft})` : `D-${daysLeft}`) : '-';
+    const deadlineText = daysLeft !== null ? hsDday(tender).label : '-';
     const deadlineClass = isExpired ? 'text-gray-400' : (daysLeft <= 2 ? 'text-red-600 font-semibold' : 'text-gray-600');
     const price = tender.estimated_price ? formatPrice(tender.estimated_price) : '미정';
     const statusBadge = tender.status === '사전규격'

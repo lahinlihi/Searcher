@@ -1,4 +1,5 @@
 from flask import Blueprint, render_template, g, redirect, request
+from routes import format_deadline
 from database import db, Tender, UserPreference, AgencyWeight, TenderView
 from decorators import login_required, admin_required, moderator_required, trends_required
 from datetime import datetime
@@ -161,6 +162,7 @@ def tender_detail(tender_id):
     followup = followup_notice(db.session.connection().connection.driver_connection, tender.id)
     return render_template('detail.html', tender=tender, days_left=days_left,
                            partner=partner, deadline_record=deadline_record, followup=followup,
+                           format_deadline=format_deadline,
                            inactive_reason=inactive_notices([tender]).get(tender.tender_number),
                            is_expired=is_expired, extra=extra,
                            relevance_score=relevance_score, business_type=business_type,

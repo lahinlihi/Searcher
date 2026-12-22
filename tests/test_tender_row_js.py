@@ -92,3 +92,13 @@ def test_rank_puts_low_last_and_key_first_on_ties():
         {id: 5, relevance_score: 95, score_breakdown: {agency: 'low'}},
     ]).map(t => t.id)""")
     assert order == [4, 3, 2, 5, 1]
+
+
+def test_dday_distinguishes_past_today_future_and_missing():
+    assert _run("[-432, -1, 0, 1, 8, null].map(days_left => m.hsDday({days_left}).label)") == [
+        '마감 432일 지남', '마감 1일 지남', '오늘 마감', 'D-1', 'D-8', '마감 미정']
+    assert _run("m.hsDday({days_left:-12, application_closed:true}).label") == '마감 12일 지남'
+    assert _run("m.hsDday({days_left:null, application_closed:true}).label") == '접수 종료'
+    # 시간 차이가 24시간 이내라도 날짜가 다르면 내일이다.
+    assert _run("""m.hsDday({deadline_date:'2026-12-23T10:00:00',days_left:0},
+                             new Date('2026-12-22T23:00:00+09:00')).label""") == 'D-1'
