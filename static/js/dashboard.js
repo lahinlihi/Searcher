@@ -527,6 +527,32 @@ async function restoreRecommendation(id, button) {
     await refreshRecommendations();
 }
 
+let dismissTimer;
+
+function showDismissUndo(tenderId) {
+    const notice = document.getElementById('dismiss-notice');
+    const undo = document.getElementById('dismiss-undo');
+    clearTimeout(dismissTimer);
+    notice.hidden = false;
+    undo.disabled = false;
+    dismissTimer = setTimeout(() => { notice.hidden = true; }, 6000);
+    undo.onclick = async function restore() {
+        if (undo.disabled) return;
+        undo.disabled = true;
+        try {
+            const res = await fetch(`/api/tenders/${tenderId}/dismiss`, {method: 'DELETE'});
+            if (!res.ok || (await res.json()).dismissed !== false) throw new Error(res.status);
+        } catch (_) {
+            if (undo.onclick === restore) undo.disabled = false;
+            document.getElementById('feedback-status').textContent = '복원하지 못했습니다. 다시 시도해 주세요.';
+            return;
+        }
+        if (undo.onclick === restore) notice.hidden = true;
+        dismissedIds.delete(tenderId);
+        await refreshRecommendations();
+    };
+}
+
 async function _dismissWithReasons(tenderId, btn, reasons) {
     const row = btn.closest('.hs-row');
     if (row) { row.style.transition = 'opacity .25s'; row.style.opacity = '0.35'; }
@@ -535,6 +561,7 @@ async function _dismissWithReasons(tenderId, btn, reasons) {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reasons }) });
         if (!res.ok) throw new Error(res.status);
         dismissedIds.add(tenderId);
+        showDismissUndo(tenderId);
         document.getElementById('feedback-status').textContent = '';
         renderList();
         await refreshRecommendations();

@@ -29,6 +29,8 @@ def test_restore_or_dismiss_refreshes_recommendations_without_storing_evidence()
     global.window = {addEventListener() {}};
     global.localStorage = {getItem: k => store[k], setItem: (k,v) => store[k]=v, removeItem: k => delete store[k]};
     global.HS_USER_ID = 7;
+    const timers = [];
+    global.setTimeout = (fn, ms) => timers.push({fn, ms});
     store.dashboard_cache_v5_u7 = '이전 추천';
     store.dashboard_cache_v6_u8 = '다른 사용자';
     run('static/js/common.js');
@@ -84,6 +86,29 @@ def test_restore_or_dismiss_refreshes_recommendations_without_storing_evidence()
         calls.length = 0;
         await _dismissWithReasons(23, button, ['field']);
         assert.deepEqual(calls, ['/api/tenders/23/dismiss', ...reload]);
+        const notice = el['dismiss-notice'], undo = el['dismiss-undo'];
+        assert.equal(notice.hidden, false);
+        assert.equal(timers.at(-1).ms, 6000);
+        assert.ok(dismissedIds.has(23));
+        calls.length = 0;
+        global.fetch = async (url, options) => {
+            if (url.endsWith('/dismiss')) {
+                assert.equal(options.method, 'DELETE');
+                calls.push(url);
+                return {ok:true, json:async () => ({dismissed:false})};
+            }
+            return fetchNow(url, options);
+        };
+        await Promise.all([undo.onclick(), undo.onclick()]);
+        assert.deepEqual(calls, ['/api/tenders/23/dismiss', ...reload]);
+        assert.equal(dismissedIds.has(23), false);
+        assert.equal(notice.hidden, true);
+        global.fetch = fetchNow;
+        calls.length = 0;
+        await _dismissWithReasons(24, button, ['field']);
+        timers.at(-1).fn();
+        assert.equal(notice.hidden, true);
+        assert.ok(dismissedIds.has(24));
         // 119건은 10건씩 표시하고 끝에 9건이 남는다. 새 요청 없이 이미 받은 항목에서 더 본다.
         items = Array.from({length:119}, (_,i) => ({...initial[0], id: 100+i, type: i ? 'similar' : 'spec',
             examples: i ? [...initial[0].examples,{id:6,title:'사례 2'}] : initial[0].examples}));
