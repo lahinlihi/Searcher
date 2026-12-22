@@ -15,7 +15,7 @@ def test_recovery_uses_selected_period_and_omits_rate_without_attempts():
     root = Path(__file__).resolve().parents[1]
     app = Flask(__name__, root_path=str(root))
     with app.test_request_context('/quality'):
-        g.user = SimpleNamespace(id=1, role='admin', display_name='담당자')
+        g.user = SimpleNamespace(id=1, role='admin', display_name='담당자', ROLE_NAMES={'admin': '총괄 관리자'})
         html = render_template('quality.html', mode='quality')
     ids = re.findall(r'id="(qc-[\w-]+)"', html)
     script = """
