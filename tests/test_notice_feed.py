@@ -30,6 +30,14 @@ def test_overlap_pinned_and_distinct_ids():
                                    sample_id='FEED:board:2')
 
 
+def test_undated_count_is_local_to_the_affected_page():
+    c = worker(Page([item(1)]), Page([item(2)], last=True, undated=1))
+    result = c.crawl()
+    assert result['success'] and result['count'] == 2
+    assert 'undated' not in c.page_checks[0]
+    assert c.page_checks[1]['undated'] == 1 and c.page_checks[1]['skipped'] == 0
+
+
 def test_open_deadline_survives_old_posting_date_and_stops_after_closed_page():
     opened = datetime.now() + timedelta(days=4)
     c = worker(Page([replace(item(1, 8), deadline=opened)]),

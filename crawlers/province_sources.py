@@ -11,15 +11,21 @@ from .notice_feed import Feed, Notice, Page
 
 def _page(rows, parse, last):
     notices = []
+    undated = 0
     for row in rows:
         try:
             item = parse(row)
+            if item is None:
+                undated += 1
+                continue
             if not re.fullmatch(r'(?:[A-Z]_)?[0-9]+', item.uid) or not item.title.strip():
                 raise ValueError('공고 식별번호 또는 제목 누락')
             notices.append(item)
         except (AttributeError, IndexError, KeyError, TypeError, ValueError):
             continue
-    return Page(notices, last=last, skipped=len(rows) - len(notices))
+    if undated == len(rows):  # 날짜 열 전체가 비면 서식 변경일 수 있다.
+        undated = 0
+    return Page(notices, last=last, skipped=len(rows) - len(notices) - undated, undated=undated)
 
 
 def _table(response, selector, parse, size=10):
@@ -46,14 +52,20 @@ def _linked_table(selector, *, title_col, date_col, uid_key, detail_keys, page_k
             detail = {key: query[key][0] for key in detail_keys}
             url = link._replace(query=urlencode(detail), fragment='').geturl()
             extra = {'notice_number': _text(cells[title_col - 1])}
-            posted, _, end = _text(cells[date_col]).partition('~')
+            title = _text(anchor)
+            period = _text(cells[date_col])
+            uid = detail[uid_key]
+            # 세종은 원문에도 게재기간이 없는 공고가 있다. 번호·제목·원문은 여전히 필수다.
+            if (uid_key == 'not_ancmt_mgt_no' and not period and title
+                    and re.fullmatch(r'[0-9]+', uid) and link.path.endswith('/view.do')):
+                return None
+            posted, _, end = period.partition('~')
             if end.strip():
                 # 세종은 게재기간을 표시한다. 입찰·신청 마감일은 별도로 확인해야 한다.
                 extra['notice_end_date'] = end.strip()
-            uid = detail[uid_key]
             if 'gosigbn' in detail:
                 uid = f"{detail['gosigbn']}_{uid}"
-            return Notice(uid, _text(anchor), url,
+            return Notice(uid, title, url,
                           datetime.fromisoformat(posted.strip().replace('.', '-')),
                           _text(cells[date_col - 1]), extra=extra)
 

@@ -43,6 +43,7 @@ class Page:
     last: bool = False
     skipped: int = 0
     empty_reason: str = ''
+    undated: int = 0
 
 
 @dataclass(frozen=True)
@@ -141,6 +142,8 @@ class NoticeCrawler(BaseCrawler):
             if accepted:
                 sample = self.results[accepted_before]['tender_number']
             self.record_page(page, new, repeated, skipped, sample, outside_range=new - accepted)
+            if batch.undated > 0:
+                self.page_checks[-1]['undated'] = batch.undated
             if within_page:
                 self.page_checks[-1]['within_page'] = within_page
             if skipped:

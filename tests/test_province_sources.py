@@ -1,6 +1,7 @@
 """시·도 공개 목록의 발췌 구조. HTTP 전송만 대체한다."""
 from datetime import datetime
 import json
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -8,6 +9,9 @@ import requests
 
 from crawlers.notice_feed import NoticeCrawler
 from crawlers.province_sources import FEEDS
+
+
+FIXTURES = Path(__file__).parent / 'fixtures' / 'collectors_20261222'
 
 
 def read_page(monkeypatch, key, body, page=2):
@@ -92,6 +96,32 @@ def test_sejong_posting_period_is_not_application_deadline(monkeypatch, key, sec
     assert item.url == f'https://www.sejong.go.kr{path}/view.do?not_ancmt_mgt_no=73079'
     assert item.posted == datetime(2026, 12, 14) and item.deadline is None
     assert item.extra['notice_end_date'] == '2026-12-22'
+
+
+@pytest.mark.parametrize('key,uid', [('sejong_gosi', '73190'), ('sejong_notice', '73225')])
+def test_sejong_omits_only_the_undated_notice(monkeypatch, key, uid):
+    html = (FIXTURES / f'{key}_1.html').read_text(encoding='utf-8')
+    batch, _ = read_page(monkeypatch, key, html)
+    assert [item.uid for item in batch.rows] == [uid]
+    assert batch.skipped == 0 and batch.undated == 1
+
+
+def test_sejong_all_undated_is_a_parse_failure(monkeypatch):
+    html = (FIXTURES / 'sejong_gosi_1.html').read_text(encoding='utf-8')
+    batch, _ = read_page(monkeypatch, 'sejong_gosi', html.replace('2026-12-18 ~ 2027-01-02', ''))
+    assert not batch.rows and batch.skipped == 2 and batch.undated == 0
+
+
+@pytest.mark.parametrize('original,invalid', [
+    ('<td></td>', '<td>미상</td>'),
+    ('not_ancmt_mgt_no=73057', 'not_ancmt_mgt_no=bad'),
+    ('주택건설(대지조성)사업자 행정처분 고시', ''),
+    ('/view.do?not_ancmt_mgt_no=73057', '/view.do?other=73057'),
+])
+def test_sejong_bad_date_or_identity_still_skipped(monkeypatch, original, invalid):
+    html = (FIXTURES / 'sejong_gosi_1.html').read_text(encoding='utf-8')
+    batch, _ = read_page(monkeypatch, 'sejong_gosi', html.replace(original, invalid))
+    assert len(batch.rows) == 1 and batch.skipped == 1 and batch.undated == 0
 
 
 def test_gangwon_uses_article_sequence_instead_of_display_order(monkeypatch):
