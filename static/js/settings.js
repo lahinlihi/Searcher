@@ -320,13 +320,7 @@ async function saveSettings() {
                 email_address: document.getElementById('email-address')?.value || '',
                 deadline_alert: document.getElementById('deadline-alert')?.checked || false,
                 deadline_days: 3
-            },
-            data: currentSettings.data || {},
-            display: currentSettings.display || {}
-            // user_preferences 는 보내지 않는다. 서버가 받은 항목만 바꾸므로
-            // (routes/settings.py) 보내지 않으면 그대로 남는다. 이전에는 여기서
-            // interest_keywords 를 다시 실어 보냈는데, 키워드 조회가 실패한 채 저장하면
-            // 빈 목록이 저장돼 관심 키워드가 지워질 수 있었다.
+            }
         };
 
         const response = await fetch('/api/settings', {
@@ -789,13 +783,8 @@ async function loadGeminiKeyStatus() {
         const resp = await fetch('/api/settings/gemini-key');
         const data = await resp.json();
         const status = document.getElementById('gemini-key-status');
-        if (data.has_key) {
-            status.innerHTML = `✅ 서버에 로드됨: <strong>${data.masked}</strong>`;
-            status.className = 'text-xs text-green-600 mt-1';
-        } else {
-            status.innerHTML = '❌ 서버에 API 키 없음 — 아래에서 키를 입력하고 저장하세요.';
-            status.className = 'text-xs text-red-500 mt-1';
-        }
+        status.textContent = data.has_key ? '설정됨' : '설정 안 됨';
+        status.className = data.has_key ? 'text-xs text-green-600 mt-1' : 'text-xs text-gray-500 mt-1';
     } catch (e) {
         console.error('Gemini key status load failed:', e);
     }
@@ -834,13 +823,8 @@ async function loadGroqKeyStatus() {
         const data = await resp.json();
         const status = document.getElementById('groq-key-status');
         if (!status) return;
-        if (data.has_key) {
-            status.innerHTML = `✅ 서버에 로드됨: <strong>${data.masked}</strong>`;
-            status.className = 'text-xs text-green-600 mt-1';
-        } else {
-            status.innerHTML = '미설정 — speed 모드 사용 시 필요 (<a href="https://console.groq.com/keys" target="_blank" class="text-blue-500 underline">무료 발급</a>)';
-            status.className = 'text-xs text-gray-400 mt-1';
-        }
+        status.textContent = data.has_key ? '설정됨' : '설정 안 됨';
+        status.className = data.has_key ? 'text-xs text-green-600 mt-1' : 'text-xs text-gray-500 mt-1';
     } catch (e) {
         console.error('Groq key status load failed:', e);
     }
