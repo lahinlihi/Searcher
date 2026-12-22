@@ -773,7 +773,9 @@ def api_tender_memos(tender_id):
                 return jsonify({'error': '내용을 입력하세요.'}), 400
             if len(content) > 1000:
                 return jsonify({'error': '메모는 1000자 이내로 작성하세요.'}), 400
-            memo = TenderMemo(tender_id=tender_id, user_id=g.user.id, content=content)  # type: ignore[call-arg]
+            created = datetime.utcnow()
+            memo = TenderMemo(tender_id=tender_id, user_id=g.user.id, content=content,
+                              created_at=created, updated_at=created)
             db.session.add(memo)
             db.session.commit()
             return jsonify(memo.to_dict()), 201
@@ -798,9 +800,10 @@ def api_tender_memo_edit_delete(tender_id, memo_id):
                 return jsonify({'error': '내용을 입력하세요.'}), 400
             if len(content) > 1000:
                 return jsonify({'error': '메모는 1000자 이내로 작성하세요.'}), 400
-            memo.content = content
-            memo.updated_at = datetime.utcnow()
-            db.session.commit()
+            if content != memo.content:
+                memo.content = content
+                memo.updated_at = datetime.utcnow()
+                db.session.commit()
             return jsonify(memo.to_dict())
 
         else:  # DELETE
