@@ -219,6 +219,7 @@ def _recommendation_page(ordered, response, section):
     offset = max(0, request.args.get('offset', 0, type=int))
     limit = min(150, max(1, request.args.get('limit', DASHBOARD_TOP_N, type=int)))
     if 'offset' in request.args or 'limit' in request.args:
+        response.setdefault('totals', {})[section] = len(ordered)
         response.setdefault('has_more', {})[section] = offset + limit < len(ordered)
     return ordered[offset:offset + limit]
 
@@ -332,17 +333,18 @@ def api_dashboard():
         prefs = load_user_prefs(uid)
         include_keywords = prefs['interest_keywords']
         scorer = Scorer(uid)
-        # 관심없음 처리된 공고
-        dismissed = {d.tender_id for d in DismissedTender.query.filter_by(user_id=uid).all()} if uid else set()
-
         summary = _dashboard_summary(now)
 
         # ── 목록 3개: 조건만 다르고, 관심 설정 필터와 정렬은 같다 ──────────────
         response_data = {'summary': summary}
         matched = 0
         # fresh=1: 15칸을 '아직 처리 안 한 공고'로 채운다 — 열어 본 공고는 바로, 담은 공고는 다음 날 빠지고 다음 순위가 올라온다
-        handled = _handled(uid) if fresh_only else set()
-        filtered, _ = dashboard_candidates(now, prefs, dismissed | handled)
+        if include_keywords:
+            dismissed = {d.tender_id for d in DismissedTender.query.filter_by(user_id=uid).all()} if uid else set()
+            handled = _handled(uid) if fresh_only else set()
+            filtered, _ = dashboard_candidates(now, prefs, dismissed | handled)
+        else:
+            filtered = {name: [] for name in SECTION_NAMES}
         # 적합도(제품 계약서 3부): 구역을 합쳐 한 번에 점수를 낸다 — 좋은 사례 벡터를 한 번만 읽는다
         pool = [t for ts in filtered.values() for t in ts]
         shown, hidden = split_recommendations(uid, pool)
@@ -353,7 +355,8 @@ def api_dashboard():
         for name, tenders in filtered.items():
             tenders = [t for t in tenders if t.id in visible]
             matched += len(tenders)
-            ordered = scorer.sort(tenders, scores)
+            # 키워드 매칭 배지는 그대로 두고 추천 건수와 쪽 경계에서만 0점을 뺀다.
+            ordered = scorer.sort([t for t in tenders if scores[t.id]['total'] > 0], scores)
             page = _recommendation_page(ordered, response_data, name)
             response_data[name] = [_scored_dict(t, prefs, scores[t.id]) for t in page]
 

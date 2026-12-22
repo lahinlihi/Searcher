@@ -96,7 +96,8 @@ async function loadDashboardData() {
     // 저장해 둔 지난 응답을 먼저 보여 주고(끊김 방지), 새 응답이 오면 바꾼다
     try {
         const cached = !dashData && localStorage.getItem(_RECOMMENDATION_CACHE_KEY);
-        if (cached) applyDashboardData(JSON.parse(cached));
+        const data = cached && JSON.parse(cached);
+        if (data?.totals) applyDashboardData(data);  // 0점 공고가 포함된 이전 캐시는 건너뛴다.
     } catch (_) { /* 저장소를 못 쓰면 바로 새 응답 */ }
 
     try {
@@ -125,7 +126,7 @@ function applyDashboardData(data) {
     const s = data.summary || {};
     const fmt = n => (n === undefined || n === null) ? '-' : Number(n).toLocaleString('ko-KR');
     document.getElementById('new-today').textContent = fmt(s.new_today);
-    document.getElementById('keyword-match').textContent = fmt(s.keyword_match);
+    document.getElementById('keyword-match').textContent = fmt(includeKeywords.length ? s.keyword_match : 0);
     document.getElementById('pre-announcement').textContent = fmt(s.pre_announcement);
     document.getElementById('deadline-soon').textContent = fmt(s.deadline_soon);
     document.getElementById('total-tenders').textContent = fmt(s.total);
@@ -227,9 +228,11 @@ async function loadSimilar() {
 
 const MAX_ITEMS = 15;
 let listLimit = MAX_ITEMS;
+let shownRecommendations = [];
 
 function resetPageAndRender() {
     listLimit = MAX_ITEMS;
+    shownRecommendations = [];
     renderList();
 }
 
@@ -271,9 +274,14 @@ async function showMoreRecommendations() {
 }
 
 function recommendationItems(data) {
-    const items = _sorted(_tabItems(currentTab));
+    const items = _tabItems(currentTab);
     document.getElementById('recommendations-more').hidden = items.length <= listLimit && !hasMoreRecommendations(data);
-    return items.slice(0, listLimit);
+    // 더 보기에서는 이미 읽던 순서를 남기고 다음 순위 묶음 안에서만 정렬한다.
+    const remaining = new Set(items);
+    const kept = shownRecommendations.filter(t => remaining.delete(t));
+    const batch = kept.length ? [...remaining].slice(0, listLimit - kept.length) : items;
+    shownRecommendations = kept.concat(_sorted(batch)).slice(0, listLimit);
+    return shownRecommendations;
 }
 
 // ── 읽은 공고 선반 — 열어 본 공고는 목록에서 바로 빠져 여기로 온다 ─────────────
@@ -349,13 +357,12 @@ function renderKeywords() {
 
 function setTab(tab) {
     currentTab = tab;
-    listLimit = MAX_ITEMS;
     document.querySelectorAll('#dash-tabs .hs-tab').forEach(b => {
         const on = b.dataset.tab === tab;
         b.classList.toggle('active', on);
         b.setAttribute('aria-selected', String(on));
     });
-    renderList();
+    resetPageAndRender();
 }
 
 function _visible(items) {
@@ -406,15 +413,21 @@ function _sorted(items) {
 
 function updateCounts() {
     if (dashData) {
-        ['pre', 'urgent', 'recent'].forEach(s => { document.getElementById('cnt-' + s).textContent = _sectionItems(s).length; });
-        document.getElementById('cnt-all').textContent = Math.min(listLimit, _tabItems('all').length);
+        let total = 0;
+        for (const [tab, name] of Object.entries(SECTION_KEY)) {
+            const count = includeKeywords.length ? dashData.totals?.[name] ?? _sectionItems(tab).length : 0;
+            document.getElementById('cnt-' + tab).textContent = count;
+            total += count;
+        }
+        document.getElementById('cnt-all').textContent = total;
     }
+    const emptyCount = dashData && !includeKeywords.length ? 0 : '';
     const rc = document.getElementById('cnt-recent_viewed');
-    rc.textContent = recentData && recentData.items ? _readItems().length : '';
+    rc.textContent = recentData && recentData.items ? _readItems().length : emptyCount;
     const key = document.getElementById('cnt-key');
-    key.textContent = keyData && keyData.agencies && keyData.agencies.length ? _tabItems('key').length : '';
+    key.textContent = keyData?.agencies?.length ? keyData.totals?.items ?? _tabItems('key').length : emptyCount;
     const sim = document.getElementById('cnt-similar');
-    sim.textContent = similarData && similarData.enabled ? _tabItems('similar').length : '';
+    sim.textContent = similarData && similarData.enabled ? _tabItems('similar').length : emptyCount;
 }
 
 // 요약 칸 — 사이트의 목적은 "공고가 나자마자 맞는 사업을 찾아 미리 준비"다.
@@ -508,16 +521,17 @@ function renderList() {
         return;
     }
 
-    const items = recommendationItems(dashData);
-    const total = items.length;
-    renderToday(items);
-    if (!includeKeywords.length && currentTab !== 'recent') {
-        document.getElementById('recommendations-more').hidden = true;
+    if (!includeKeywords.length) {
+        document.getElementById('hs-today').hidden = true;
         cap.textContent = '';
         list.innerHTML = '<li class="hs-empty">관심 키워드를 <a href="/filters" class="hs-link">설정</a>하면 맞는 공고를 보여 드립니다.</li>';
         return;
     }
-    cap.textContent = currentTab === 'all' ? `아직 안 본 맞는 공고 중 상위 ${total}건`
+    const items = recommendationItems(dashData);
+    const total = items.length;
+    renderToday(items);
+    const allShown = document.getElementById('recommendations-more').hidden;
+    cap.textContent = currentTab === 'all' ? (allShown ? `아직 안 본 맞는 공고 ${total}건 (전부)` : `아직 안 본 맞는 공고 중 상위 ${total}건`)
         : currentTab === 'pre' ? `${total}건 · 사전규격은 본 공고보다 먼저 나와, 가장 일찍 준비할 수 있는 단계입니다`
         : `${total}건`;
     list.innerHTML = items.length

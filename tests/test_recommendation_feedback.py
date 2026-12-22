@@ -47,13 +47,14 @@ def test_two_distinct_exclusions_affect_next_recommendation_and_undo(setup_feedb
     assert next_one.id in report()[0]
 
 
-def test_restore_is_personal_and_persistent(setup_feedback, client, make_user, login):
+def test_restore_is_personal_and_persistent(setup_feedback, client, make_user, make_prefs, login):
     user, add, exclude, report = setup_feedback
     a, b, c = [add(name) for name in ['공예 교육', '목공 교육', '창작 교육']]
     exclude(a)
     exclude(b)
     assert c.id not in report()[0]
     other = make_user()
+    make_prefs(other, interest=['교육'])
     login(other)
     assert c.id in report()[0] and report()[1] == []
     exclude(a)
