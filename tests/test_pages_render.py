@@ -49,6 +49,24 @@ def test_tender_detail_renders_with_new_shell(full_app, client, login, make_user
     assert 'id="notice-evidence"' not in html
 
 
+@pytest.mark.parametrize('days, hours, expected', [(10, 2, '예정'), (2, 1, '예정'), (10, 0, '진행중')])
+def test_submission_status_respects_start(full_app, client, login, make_user, make_tender, days, hours, expected):
+    from datetime import datetime, timedelta
+    import json
+    from bs4 import BeautifulSoup
+    now = datetime.now().replace(second=0, microsecond=0)
+    full_app.jinja_env.globals.update(now=lambda: now, parse_g2b_dt=lambda s: datetime.fromisoformat(s) if s else None)
+    extra = {'sucsfbidMthdNm': '협상', 'bidBeginDt': (now + timedelta(hours=hours)).isoformat(sep=' ')}
+    tender = make_tender(deadline_date=now + timedelta(days=days), extra_data=json.dumps(extra))
+    login(make_user())
+    doc = BeautifulSoup(client.get(f'/tender/{tender.id}').data, 'html.parser')
+    for label in ('제안서 제출', '입찰서 제출'):
+        row = doc.select_one('.js-timeline').find(string=label).find_parent(attrs={'data-sort-dt': True})
+        assert '개시' in row.text and expected in row.text
+        if expected == '예정':
+            assert '진행중' not in row.text and 'D-' not in row.text
+
+
 def test_notice_evidence_on_detail(full_app, client, login, make_user, make_tender):
     import json
     verification = {

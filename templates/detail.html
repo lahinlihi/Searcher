@@ -541,9 +541,13 @@
                         {# ── 타임라인 매크로 ── #}
                         {# 날짜가 있는 항목: done(완료)·urgent(긴박)·active(진행중)·upcoming(예정)
                            날짜 없는 항목(trow_nodate): 회색 — '해당사항 없음' 의미 #}
-                        {% macro trow(label, dt, is_dl=false, dday=0, sublabel='', is_event=false) %}
+                        {% macro trow(label, dt, is_dl=false, dday=0, sublabel='', is_event=false, start=none) %}
                         {% if dt %}
-                        {% if inactive_reason or _closed or _result or (is_dl and deadline_record.deadline_date_only) or (is_event and _op_day) %}
+                        {% if inactive_reason or _closed or _result %}
+                          {% set st = 'unknown' %}
+                        {% elif start and start > now_dt %}
+                          {% set st = 'upcoming' %}
+                        {% elif (is_dl and deadline_record.deadline_date_only) or (is_event and _op_day) %}
                           {% set st = 'unknown' %}
                         {% elif is_event %}
                           {# 순간 이벤트(개찰 등): 완료 or 예정 #}
@@ -627,11 +631,11 @@
                         <div class="relative border-l-2 border-gray-200 ml-[5px] js-timeline">
 
                             {# 1. 공고개시 #}
-                            {{ trow('공고개시', tender.announced_date) }}
+                            {{ trow('공고개시', tender.announced_date, start=tender.announced_date) }}
 
                             {# 2. 현장설명 (있는 경우만) #}
                             {% set _dt = parse_g2b_dt(extra.get('dcmtgOprtnDt', '')) %}
-                            {{ trow('현장설명', _dt, sublabel=extra.get('dcmtgOprtnPlce', '')) }}
+                            {{ trow('현장설명', _dt, start=_dt, sublabel=extra.get('dcmtgOprtnPlce', '')) }}
 
                             {# 3. 입찰참가자격 등록 #}
                             {% set _dt = parse_g2b_dt(extra.get('bidQlfctRgstDt', '')) %}
@@ -646,18 +650,18 @@
                             {% if is_negotiated and deadline_record.deadline_date %}
                             {% set _begin = parse_g2b_dt(extra.get('bidBeginDt', '')) %}
                             {{ trow('제안서 제출', deadline_record.deadline_date, is_dl=true, dday=days_left,
-                                   sublabel=_begin.strftime('%Y.%m.%d %H:%M') + ' 개시' if _begin else '') }}
+                                   start=_begin, sublabel=_begin.strftime('%Y.%m.%d %H:%M') + ' 개시' if _begin else '') }}
                             {% endif %}
 
                             {# 6. 입찰서 제출 / 중소벤처 24는 신청 접수 마감 #}
                             {% if is_smb24 %}
-                            {{ trow('신청 접수 마감', deadline_record.deadline_date, is_dl=true, dday=days_left) }}
+                            {{ trow('신청 접수 마감', deadline_record.deadline_date, is_dl=true, dday=days_left, start=tender.opening_date) }}
                             {% elif _feed or tender.source_site == '한국콘텐츠진흥원' %}
                             {{ trow('접수 마감', deadline_record.deadline_date, is_dl=true, dday=days_left) }}
                             {% else %}
                             {% set _begin = parse_g2b_dt(extra.get('bidBeginDt', '')) %}
                             {{ trow('입찰서 제출', deadline_record.deadline_date, is_dl=true, dday=days_left,
-                                   sublabel=_begin.strftime('%Y.%m.%d %H:%M') + ' 개시' if _begin else '') }}
+                                   start=_begin, sublabel=_begin.strftime('%Y.%m.%d %H:%M') + ' 개시' if _begin else '') }}
                             {% endif %}
 
                             {# 7. 제안서 평가 (협상 시) #}
@@ -677,7 +681,7 @@
 
                             {# 10. 개찰 (순간 이벤트) / 중소벤처 24는 신청 접수 시작일 #}
                             {% if is_smb24 %}
-                            {{ trow('신청 접수 시작', tender.opening_date) }}
+                            {{ trow('신청 접수 시작', tender.opening_date, start=tender.opening_date) }}
                             {% else %}
                             {{ trow('입찰 게시' if is_kosmes else '개찰', tender.opening_date, is_event=true) }}
                             {% endif %}
