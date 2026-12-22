@@ -301,20 +301,5 @@ function openFilterDrawer() {
     document.getElementById('filter-drawer-overlay').classList.add('active');
     document.body.style.overflow = 'hidden';
 }
-
-// URL 파라미터 include_keywords 처리 (nav 검색바에서 넘어온 경우)
-(function() {
-    const params = new URLSearchParams(window.location.search);
-    const kw = params.get('include_keywords');
-    if (kw) {
-        document.addEventListener('DOMContentLoaded', function() {
-            const input = document.getElementById('include-keywords');
-            if (input) {
-                input.value = kw;
-                searchTenders(1);
-            }
-        });
-    }
-})();
 </script>
 {% endblock %}

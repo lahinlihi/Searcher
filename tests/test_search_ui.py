@@ -30,19 +30,23 @@ def run_search(checks):
         }
         const document = {getElementById:id => fields[id], querySelectorAll:() => [],
             addEventListener(type, fn) { if (type === 'DOMContentLoaded') ready.push(fn); }};
-        const window = {innerWidth:1100, location:{search}, addEventListener(){}};
+        fields['region-서울'] = {classList:{add(){}}};
+        const window = {innerWidth:1100, location:{search}, addEventListener(){},
+            history:{replaceState(_, title, url) { window.location.search = new URL(url, 'http://test').search; }}};
         async function fetch(path, options) {
             if (path.startsWith('/api/tenders?')) {
                 requests.push(new URL(path, 'http://test').searchParams);
                 searchActions.push(options?.headers?.['X-Usage-Search'] === '1');
             }
+            if (path === '/api/interest-keywords')
+                return {json:async () => ({keywords:['개인 관심어'], exclude_keywords:['제외어']})};
             return {json:async () => path === '/api/bookmarks/ids' ? [] : {pages:1, total:0}};
         }
         const api = new Function('document','window','fetch', js +
             ';return {searchTenders, removeFilter, resetFilters, renderResults}')(document, window, fetch);
         ready.forEach(fn => fn());
         await new Promise(setImmediate);
-        return {...api, fields, set, searchActions, last:() => requests.at(-1), chips:() => fields['active-filters'].innerHTML};
+        return {...api, fields, set, searchActions, url:() => window.location.search, last:() => requests.at(-1), chips:() => fields['active-filters'].innerHTML};
     }
     """
     result = subprocess.run([node, '-e', script + '\n(async () => {' + checks + '})();'],
@@ -140,4 +144,36 @@ def test_usage_marks_executions_but_not_paging_back_to_first_page():
     await page.searchTenders(1, true);
     await page.searchTenders(1);
     assert.deepEqual(page.searchActions, [true, false, false, true]);
+    """)
+
+
+def test_search_link_restores_exact_request_once():
+    run_search("""
+    const page = await openSearch('?include_keywords=기획%2B교육&regions=서울');
+    assert.equal(page.last().get('include_keywords'), '기획+교육');
+    assert.equal(page.last().get('regions'), '서울');
+    for (const [id, value] of [['exclude-keywords','행사 & 광고'], ['status-filter','사전규격'],
+        ['notice-kind','모집·공모'], ['include-expired',true], ['show-result-notices',true],
+        ['announced-date-from','2026-11-01'], ['deadline-date-to','2026-12-22'],
+        ['min-price','123.5'], ['max-price','987'], ['demand-agency-include','교육청'],
+        ['demand-agency-exclude','학교']]) page.set(id, value);
+    await page.searchTenders(3, true);
+    const back = await openSearch(page.url());
+    assert.deepEqual([...back.last()], [...page.last()]);
+    assert.equal(back.fields['mobile-search-input'].value, '기획+교육');
+    assert.equal(back.fields['min-price'].value, '123.5');
+    assert.deepEqual(back.searchActions, [false]);
+    back.resetFilters();
+    back.set('include-unknown', false);
+    await back.searchTenders();
+    assert.deepEqual([...(await openSearch(back.url())).last()], [...back.last()]);
+    back.set('unknown-deadline', true);
+    await back.searchTenders();
+    assert.deepEqual([...(await openSearch(back.url())).last()], [...back.last()]);
+    assert.equal((await openSearch('?other=1')).last(), undefined);
+    const interest = await openSearch('?use_interest=1');
+    await interest.searchTenders(2, true);
+    assert.equal(interest.last().get('include_keywords'), '개인 관심어');
+    assert.equal(new URLSearchParams(interest.url()).has('include_keywords'), false);
+    assert.deepEqual([...(await openSearch(interest.url())).last()], [...interest.last()]);
     """)

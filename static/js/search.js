@@ -206,19 +206,18 @@ document.addEventListener('DOMContentLoaded', function() {
     });
     [unknown, ...dated, document.getElementById('announced-date-from'), document.getElementById('announced-date-to'),
         document.getElementById('notice-kind')].forEach(input => input.addEventListener('change', syncUnknownOption));
-    // 대시보드에서 넘긴 조건과 관심 키워드 바로가기는 원래 검색 범위를 유지한다.
-    if (urlParams.get('filter') || urlParams.get('use_interest') === '1') includeUnknownPreferred = false;
-    syncUnknownOption();
-    if (urlParams.get('unknown_deadline') === '1') {
+    if (urlParams.get('filter')) {
+        includeUnknownPreferred = false;
+        applyDashboardFilter(urlParams.get('filter'));
+    } else if (urlParams.get('unknown_deadline') === '1' && urlParams.size === 1) {
+        // 대시보드 바로가기만 최근 30일로 제한한다.
         unknown.checked = true;
         const start = new Date();
         start.setDate(start.getDate() - 29);
         document.getElementById('announced-date-from').value = start.toLocaleDateString('sv-SE');
         searchTenders(1);
-    } else if (urlParams.get('use_interest') === '1') {
-        applyInterestAndSearch();
-    } else if (urlParams.get('filter')) {
-        applyDashboardFilter(urlParams.get('filter'));
+    } else {
+        restoreSearch(urlParams);
     }
 
     // 화면 크기 변경 시 결과 재렌더링 + 모바일 상태 정리
@@ -239,7 +238,48 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 });
 
-async function applyInterestAndSearch() {
+function restoreSearch(params) {
+    const fields = ['include_keywords', 'exclude_keywords', 'status', 'notice_kind',
+        'announced_date_from', 'announced_date_to', 'deadline_date_from', 'deadline_date_to',
+        'demand_agency_include', 'demand_agency_exclude', 'min_price', 'max_price'];
+    const checks = {include_expired: 'include-expired', unknown_deadline: 'unknown-deadline',
+        show_result: 'show-result-notices'};
+    const interest = params.get('use_interest') === '1';
+    if (!interest && ![...fields, ...Object.keys(checks), 'regions', 'include_unknown', 'page']
+        .some(key => params.has(key))) return;
+
+    for (const key of fields) {
+        const input = document.getElementById(key === 'status' ? 'status-filter' : key.replaceAll('_', '-'));
+        const value = params.get(key) || '';
+        input.value = value && key.endsWith('_price') ? String(Number(value) / 10000) : value;
+    }
+    for (const [key, id] of Object.entries(checks)) document.getElementById(id).checked = params.get(key) === '1';
+    for (const region of new Set((params.get('regions') || '').split(','))) {
+        if (region && document.getElementById('region-' + region)) toggleRegion(region);
+    }
+    includeUnknownPreferred = params.has('include_unknown') ? params.get('include_unknown') === '1' : !interest;
+    syncUnknownOption();
+    const n = Number(params.get('page'));
+    const page = Number.isSafeInteger(n) && n > 0 ? n : 1;
+    if (interest) applyInterestAndSearch(page, params.has('page'));
+    else searchTenders(page, params.has('page'));
+}
+
+function saveSearchUrl(params) {
+    const query = new URLSearchParams(params);
+    query.delete('per_page');
+    for (const [key, value] of params) if (!value) query.delete(key);
+    if (!includeUnknownPreferred) query.set('include_unknown', '0');
+    if (interestMode) {
+        // 저장된 개인 키워드 목록은 주소에 노출하지 않는다.
+        query.delete('include_keywords');
+        query.delete('exclude_keywords');
+        query.set('use_interest', '1');
+    }
+    try { window.history.replaceState(window.history.state, '', '?' + query); } catch (_) { /* 주소 변경이 제한돼도 검색은 계속한다. */ }
+}
+
+async function applyInterestAndSearch(page = 1, paging = false) {
     try {
         const res = await fetch('/api/interest-keywords');
         const data = await res.json();
@@ -247,7 +287,7 @@ async function applyInterestAndSearch() {
             keywords: data.keywords || [],
             exclude_keywords: data.exclude_keywords || []
         };
-        searchTenders(1);
+        searchTenders(page, paging);
     } catch (e) { console.error('관심 키워드 로드 실패:', e); }
 }
 
@@ -391,6 +431,8 @@ async function searchTenders(page = 1, paging = false) {
         if (regionsStr) params.append('regions', regionsStr);
         if (demandAgencyInclude) params.append('demand_agency_include', demandAgencyInclude);
         if (demandAgencyExclude) params.append('demand_agency_exclude', demandAgencyExclude);
+
+        saveSearchUrl(params);
 
         // 검색 실행만 센다. 결과의 첫 쪽으로 돌아오는 것도 쪽 이동이다.
         const response = await fetch(`/api/tenders?${params}`, {
