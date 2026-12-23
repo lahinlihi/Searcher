@@ -32,6 +32,10 @@ URLS = {
 log = opslog.get_logger('award_store')
 
 
+SETTLED = ('drift', '7일간 0건, 확인 필요', '0건, 확인 필요')
+SETTLE_DAYS = 30
+
+
 class Busy(Exception):
     """다른 프로세스/스레드가 이미 수집 중이다."""
 
@@ -86,6 +90,9 @@ def _decode(response, page):
     if 'pageNo' in body and str(body['pageNo']) != str(page):
         raise StopRun('쪽 번호 불일치')
     if 'items' not in body:
+        # 한 건도 없는 기간(예: 2025-10-01~07 추석 연휴)은 items 키 없이 totalCount 0만 온다.
+        if total == 0:
+            return 0, []
         raise StopRun('항목 형식 오류')
     raw = body['items']
     if isinstance(raw, dict) and 'item' in raw:
@@ -163,6 +170,10 @@ class _Run:
         r = dict(api=api, window_start=start.isoformat(), window_end=end.isoformat(),
                  status='running', total_count=None, rows_saved=0, new_rows=0, skipped_rows=0, pages=0,
                  started_at=_now(), finished_at=None, error=None)
+        previous = self.conn.execute("""SELECT error,total_count,rows_saved FROM award_fetch_windows
+                                        WHERE api=? AND window_start=? AND window_end=?""",
+                                     (api, r['window_start'], r['window_end'])).fetchone()
+        previous = tuple(previous) if previous else None
         with self.conn:
             _record(self.conn, r)
         try:
@@ -178,6 +189,11 @@ class _Run:
         except (ValueError, TypeError, OverflowError, sqlite3.Error):
             r['error'] = '항목 형식 또는 저장 오류'
             self.stopped = True
+        # 지난 기간은 건수가 더 변하지 않는다. 다시 읽어도 같은 결과면(원자료 중복 1건, 0건 기간) 확정하고 매일 재조회하지 않는다.
+        if (r['error'] in SETTLED and previous == (r['error'], r['total_count'], r['rows_saved'])
+                and (date.today() - end).days > SETTLE_DAYS):
+            log.info('수주 이력 %s %s~%s 재조회 결과 동일(%s), 확정', api, start, end, r['error'])
+            r['error'] = None
         r['status'] = 'partial' if r['error'] else 'done'
         r['finished_at'] = _now()
         with self.conn:

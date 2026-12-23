@@ -49,6 +49,28 @@ class CollectorTests(unittest.TestCase):
         with db.connect(self.path) as c:
             self.assertEqual(c.execute('select rows_saved from award_fetch_windows').fetchone()[0], 2)
 
+    def test_empty_week_without_items_key_does_not_stop_the_run(self):
+        # 실제 응답(2025-10-01~07 낙찰결과): body 에 items 키가 없고 totalCount 0
+        empty = Mock(status_code=200, **{'json.return_value': {'response': {
+            'header': {'resultCode': '00'}, 'body': {'numOfRows': 999, 'pageNo': 1, 'totalCount': 0}}}})
+        old_start, old_end = date(2025, 10, 1), date(2025, 10, 7)
+        self.get.side_effect = [empty, empty]
+        first = store.fetch_window('award', old_start, old_end)
+        self.assertEqual((first['status'], first['error']), ('partial', '7일간 0건, 확인 필요'))
+        second = store.fetch_window('award', old_start, old_end)   # 다시 읽어도 같으면 확정
+        self.assertEqual((second['status'], second['error']), ('done', None))
+
+    @patch.object(store, 'PAGE_SIZE', 2)
+    def test_old_window_with_same_shortfall_twice_is_settled_recent_one_is_not(self):
+        short = lambda: [response([award('N1'), award('N2')], 3, pageNo=1), response([award('N2')], 3, pageNo=2)]
+        old_start, old_end = date(2025, 11, 26), date(2025, 12, 2)
+        self.get.side_effect = short() + short() + short() + short()
+        self.assertEqual(store.fetch_window('award', old_start, old_end)['error'], 'drift')
+        self.assertEqual(store.fetch_window('award', old_start, old_end)['status'], 'done')
+        recent = date.today() - store.DAY
+        for _ in range(2):
+            self.assertEqual(store.fetch_window('award', recent - store.SPAN, recent)['error'], 'drift')
+
     def test_daily_covers_seven_complete_days_and_both_apis(self):
         self.get.side_effect = [response([award()]), response([contract()])]
         self.assertEqual([r['api'] for r in store.daily(today=TODAY)], ['award', 'contract'])
@@ -242,8 +264,6 @@ class CollectorTests(unittest.TestCase):
             (Mock(status_code=200, **{'json.side_effect': ValueError('dummy-credential')}), 'JSON'),
             (Mock(status_code=200, **{'json.return_value': {'unrecognized': 0}}), '형식'),
             (response({'other': []}, 0), '형식'),
-            (Mock(status_code=200, **{'json.return_value': {'response': {
-                'header': {'resultCode': '00'}, 'body': {'totalCount': 0}}}}), '형식'),
             (response([{'bidNtceNo': 'N1', 'unexpected': 'new format'}]), '형식'),
         ]:
             self.get.reset_mock()
