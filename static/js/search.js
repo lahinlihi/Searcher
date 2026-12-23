@@ -22,6 +22,7 @@ let currentPage = 1;
 let currentFilters = {};
 let currentKeywords = []; // 현재 검색한 키워드들
 let bookmarkedIds = new Set();
+let searchTotal = 0;
 let currentResults = [];  // 현재 검색 결과 (정렬용)
 let searchSortField = 'announced';  // 기본: 발주일
 let searchSortDir   = 'desc';       // 기본: 최신순
@@ -70,18 +71,21 @@ function toggleWithinSearch(checked) {
 // 결과 내 검색 (클라이언트 사이드 필터)
 function filterWithinResults(query) {
     withinResultsQuery = (query || '').trim().toLowerCase();
-    const filtered = withinResultsQuery
-        ? currentResults.filter(t => {
-            const text = [t.title || '', t.agency || '', t.demand_agency || ''].join(' ').toLowerCase();
-            return text.includes(withinResultsQuery);
-        })
-        : currentResults;
+    const groups = keywordGroups(withinResultsQuery);
+    const normalize = value => value.replace(/[ ·\/~()\[\]-]/g, '');
+    const filtered = groups.length ? currentResults.filter(t => {
+        const fields = [t.title, t.agency, t.demand_agency].filter(Boolean).map(text => text.toLowerCase());
+        const normalized = fields.map(normalize);
+        return groups.some(group => group.every(word => word.startsWith('"')
+            ? fields.some(text => text.includes(word.slice(1, -1)))
+            : normalized.some(text => text.includes(normalize(word)))));
+    }) : currentResults;
     renderResults(sortItems(filtered));
     const countEl = document.getElementById('result-count');
     if (countEl) {
-        countEl.textContent = withinResultsQuery
-            ? `${filtered.length} / ${currentResults.length}`
-            : currentResults.length;
+        countEl.textContent = groups.length
+            ? `현재 페이지 ${currentResults.length}건 중 ${filtered.length}`
+            : `전체 ${searchTotal}`;
     }
 }
 
@@ -107,13 +111,7 @@ function _syncMobileSortDirBtn() {
 }
 
 function _reRenderWithFilter() {
-    const filtered = withinResultsQuery
-        ? currentResults.filter(t => {
-            const text = [t.title || '', t.agency || '', t.demand_agency || ''].join(' ').toLowerCase();
-            return text.includes(withinResultsQuery);
-        })
-        : currentResults;
-    renderResults(sortItems(filtered));
+    filterWithinResults(withinResultsQuery);
 }
 
 // 공통 정렬 함수
@@ -166,7 +164,7 @@ function setSearchSort(field) {
         searchSortField = field;
         searchSortDir = (field === 'budget' || field === 'announced' || field === 'memo' || field === 'score') ? 'desc' : 'asc';
     }
-    if (currentResults.length) renderResults(sortItems(currentResults));
+    if (currentResults.length) _reRenderWithFilter();
 }
 
 // 마감 전 공고를 찾을 때만 최근 30일의 마감일 미확인 공고를 함께 조회할 수 있다.
@@ -180,6 +178,43 @@ function syncUnknownOption() {
     return option.checked;
 }
 
+// routes.tenders._keyword_expression과 같은 문법. 인용한 구절의 공백·쉼표·+는 유지한다.
+function keywordGroups(expr) {
+    const groups = [[]];
+    for (const token of expr.match(/"[^"]*"|[^,\s+"]+|,/g) || []) {
+        if (token === ',') groups.push([]);
+        else if (!/^"\s*"$/.test(token)) groups[groups.length - 1].push(token);
+    }
+    return groups.filter(group => group.length);
+}
+
+function keywordMeaning(groups) {
+    return groups.map(group => group.join(' 그리고 ')).join(' 또는 ');
+}
+
+function showKeywordMeaning(text) {
+    document.getElementById('keyword-interpretation').textContent = text;
+    document.getElementById('mobile-keyword-interpretation').textContent = text;
+}
+
+function selectedBusinessTypes() {
+    return [...document.querySelectorAll('[name="business_types"]')]
+        .filter(input => input.checked).map(input => input.value);
+}
+
+function setBusinessTypes(names = []) {
+    for (const input of document.querySelectorAll('[name="business_types"]')) {
+        input.checked = names.includes(input.value);
+    }
+}
+
+function showBusinessCounts(counts = {}) {
+    for (const counter of document.querySelectorAll('[data-business-count]')) {
+        const n = counts[counter.dataset.businessCount];
+        counter.textContent = n == null ? '' : n.toLocaleString('ko-KR') + '건';
+    }
+}
+
 // 페이지 로드 시 실행
 document.addEventListener('DOMContentLoaded', function() {
     loadBookmarkedIds();
@@ -188,8 +223,14 @@ document.addEventListener('DOMContentLoaded', function() {
     const mobileInput = document.getElementById('mobile-search-input');
     const mainKw      = document.getElementById('include-keywords');
     if (mobileInput && mainKw) {
-        mobileInput.addEventListener('input', () => { mainKw.value = mobileInput.value; });
-        mainKw.addEventListener('input', () => { mobileInput.value = mainKw.value; });
+        for (const input of [mobileInput, mainKw]) {
+            input.addEventListener('input', () => {
+                interestMode = null;
+                const otherInput = input === mainKw ? mobileInput : mainKw;
+                otherInput.value = input.value;
+                showKeywordMeaning(keywordMeaning(keywordGroups(input.value)));
+            });
+        }
     }
 
     const urlParams = new URLSearchParams(window.location.search);
@@ -232,7 +273,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 document.body.style.overflow = '';
             }
             if (currentResults.length > 0) {
-                renderResults(sortItems(currentResults));
+                _reRenderWithFilter();
             }
         }, 200);
     });
@@ -245,7 +286,7 @@ function restoreSearch(params) {
     const checks = {include_expired: 'include-expired', unknown_deadline: 'unknown-deadline',
         show_result: 'show-result-notices'};
     const interest = params.get('use_interest') === '1';
-    if (!interest && ![...fields, ...Object.keys(checks), 'regions', 'include_unknown', 'page']
+    if (!interest && ![...fields, ...Object.keys(checks), 'regions', 'business_types', 'include_unknown', 'page']
         .some(key => params.has(key))) return;
 
     for (const key of fields) {
@@ -254,6 +295,7 @@ function restoreSearch(params) {
         input.value = value && key.endsWith('_price') ? String(Number(value) / 10000) : value;
     }
     for (const [key, id] of Object.entries(checks)) document.getElementById(id).checked = params.get(key) === '1';
+    setBusinessTypes((params.get('business_types') || '').split(','));
     for (const region of new Set((params.get('regions') || '').split(','))) {
         if (region && document.getElementById('region-' + region)) toggleRegion(region);
     }
@@ -303,15 +345,12 @@ function applyDashboardFilter(filter) {
     };
 
     if (filter === 'new') {
-        // 공고일: 어제(월요일이면 지난 금요일)~오늘
-        const from = new Date(today);
-        if (today.getDay() === 1) {
-            from.setDate(today.getDate() - 3); // 월요일 → 금요일
-        } else {
-            from.setDate(today.getDate() - 1); // 그 외 → 어제
-        }
-        document.getElementById('announced-date-from').value = fmt(from);
-        document.getElementById('announced-date-to').value   = fmt(today);
+        // 신규 카드와 같은 한국 달력 날짜를 쓴다. 월요일도 어제부터다.
+        const end = new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Seoul'}).format(today);
+        const from = new Date(end);
+        from.setUTCDate(from.getUTCDate() - 1);
+        document.getElementById('announced-date-from').value = from.toISOString().slice(0, 10);
+        document.getElementById('announced-date-to').value = end;
 
     } else if (filter === 'pre') {
         document.getElementById('status-filter').value = '사전규격';
@@ -376,19 +415,11 @@ async function searchTenders(page = 1, paging = false) {
     const status = document.getElementById('status-filter').value;
     const noticeKind = document.getElementById('notice-kind').value;
 
-    // 검색 키워드 파싱 및 저장 (강조 표시용)
-    currentKeywords = [];
-    if (includeKeywords) {
-        const orGroups = includeKeywords.split(',').map(g => g.trim()).filter(g => g);
-        orGroups.forEach(group => {
-            if (group.includes('+')) {
-                const andKeywords = group.split('+').map(k => k.trim()).filter(k => k);
-                currentKeywords.push(...andKeywords);
-            } else {
-                currentKeywords.push(group);
-            }
-        });
-    }
+    const groups = interestMode ? interestMode.keywords.map(word => [word]) : keywordGroups(includeKeywords);
+    const meaning = keywordMeaning(groups);
+    showKeywordMeaning(interestMode ? '' : meaning);
+    currentKeywords = groups.flat().map(word => word.replace(/^"|"$/g, ''));
+    const businessTypes = selectedBusinessTypes();
 
     // 날짜 필터 값 가져오기
     const announcedDateFrom = document.getElementById('announced-date-from').value;
@@ -425,6 +456,8 @@ async function searchTenders(page = 1, paging = false) {
             unknown_deadline: unknownDeadline ? '1' : '0',
             show_result: showResultNotices ? '1' : '0'
         });
+        if (interestMode) params.set('use_interest', '1');
+        if (businessTypes.length) params.set('business_types', businessTypes.join(','));
         if (includeUnknown) params.append('include_unknown', '1');
         if (minPrice !== '') params.append('min_price', minPrice);
         if (maxPrice !== '') params.append('max_price', maxPrice);
@@ -453,12 +486,14 @@ async function searchTenders(page = 1, paging = false) {
         renderPagination(data.current_page, data.pages);
 
         // 결과 수 업데이트
-        document.getElementById('result-count').textContent = data.total;
+        searchTotal = data.total;
+        showBusinessCounts(data.business_type_counts);
+        document.getElementById('result-count').textContent = `전체 ${searchTotal}`;
 
         // 검색 키워드 정보 표시
         const keywordInfo = document.getElementById('keyword-info');
         if (currentKeywords.length > 0) {
-            keywordInfo.textContent = `🔍 검색 키워드: ${currentKeywords.join(', ')}`;
+            keywordInfo.textContent = meaning;
             keywordInfo.classList.remove('hidden');
         } else {
             keywordInfo.classList.add('hidden');
@@ -470,6 +505,7 @@ async function searchTenders(page = 1, paging = false) {
             excludeKeywords,
             status,
             noticeKind,
+            businessTypes,
             announcedDateFrom,
             announcedDateTo,
             deadlineDateFrom,
@@ -530,6 +566,7 @@ function updateFilterCountBadge() {
     if (document.getElementById('announced-date-from').value || document.getElementById('announced-date-to').value) count++;
     if (document.getElementById('deadline-date-from').value || document.getElementById('deadline-date-to').value) count++;
     if (document.getElementById('min-price').value || document.getElementById('max-price').value) count++;
+    if (selectedBusinessTypes().length) count++;
     if (selectedRegions.size > 0) count++;
     if (document.getElementById('demand-agency-include').value) count++;
     if (document.getElementById('demand-agency-exclude').value) count++;
@@ -566,7 +603,7 @@ function renderResults(tenders) {
             ? `<a class="hs-link order-first lg:order-none" href="/tender/${safeHtml(t.id)}" target="_blank" rel="noopener">출처 ${t.other_sources.length + 1}곳</a>`
             : ''
     });
-    const label = (text, n) => `<li class="hs-list-label">${text} ${n}건</li>`;
+    const label = (text, n) => `<li class="hs-list-label">${text} ${n}건<span class="hs-list-label-note">현재 페이지 기준</span></li>`;
 
     const historical = tenders.filter(hsInactive);
     const announcements = tenders.filter(t => !hsInactive(t) && t.notice_kind === '결과');
@@ -580,7 +617,7 @@ function renderResults(tenders) {
     let html = '';
     if (active.length) html += (hasExpired || unknown.length || announcements.length || historical.length ? label('접수 중', active.length) : '') + active.map(rowOf).join('');
     if (unknown.length) {
-        html += `<li class="hs-list-label">마감일 미확인 ${unknown.length}건<span class="hs-list-label-note">원문에서 접수 기간을 확인하세요.</span></li>`;
+        html += `<li class="hs-list-label">마감일 미확인 ${unknown.length}건<span class="hs-list-label-note">현재 페이지 기준 · 원문에서 접수 기간을 확인하세요.</span></li>`;
         html += unknown.map(rowOf).join('');
     }
     if (expiredPre.length) html += label('마감된 사전규격', expiredPre.length) + expiredPre.map(rowOf).join('');
@@ -672,17 +709,9 @@ function displayActiveFilters(filters) {
     } else {
         // 일반 포함 키워드
         if (filters.includeKeywords) {
-            const orGroups = filters.includeKeywords.split(',').map(g => g.trim()).filter(g => g);
-            if (orGroups.length > 0) {
-                const groupTexts = orGroups.map(group => {
-                    if (group.includes('+')) {
-                        const andKeywords = group.split('+').map(k => k.trim()).filter(k => k);
-                        return '(' + andKeywords.map(safeHtml).join(' <strong>그리고</strong> ') + ')';
-                    } else {
-                        return safeHtml(group);
-                    }
-                });
-                const keywordText = groupTexts.join(' <strong>또는</strong> ');
+            const groups = keywordGroups(filters.includeKeywords);
+            if (groups.length) {
+                const keywordText = safeHtml(keywordMeaning(groups));
                 html += `
                     <span class="inline-flex items-center gap-1 px-3 py-1 bg-blue-100 text-blue-800 text-sm rounded-full">
                         <span>포함: ${keywordText}</span>
@@ -699,9 +728,9 @@ function displayActiveFilters(filters) {
 
         // 일반 제외 키워드
         if (filters.excludeKeywords) {
-            const keywords = filters.excludeKeywords.split(',').map(k => k.trim()).filter(k => k);
-            if (keywords.length > 0) {
-                const keywordText = keywords.map(safeHtml).join(', ');
+            const groups = keywordGroups(filters.excludeKeywords);
+            if (groups.length) {
+                const keywordText = safeHtml(keywordMeaning(groups));
                 html += `
                     <span class="inline-flex items-center gap-1 px-3 py-1 bg-red-100 text-red-800 text-sm rounded-full">
                         <span>제외: ${keywordText}</span>
@@ -717,6 +746,11 @@ function displayActiveFilters(filters) {
         }
     }
 
+    if (filters.businessTypes.length) {
+        html += '<button class="px-3 py-1 bg-blue-50 text-blue-800 text-sm rounded-full" onclick="removeFilter(\'business-types\')">사업 유형 · ' +
+            safeHtml(filters.businessTypes.join(' 또는 ')) + ' ×</button>';
+        hasFilters = true;
+    }
     if (filters.noticeKind) {
         html += `<button class="px-3 py-1 bg-blue-50 text-blue-800 text-sm rounded-full" onclick="removeFilter('notice-kind', '')">공고 유형 · ${safeHtml(filters.noticeKind)} ×</button>`;
         hasFilters = true;
@@ -891,6 +925,8 @@ function removeFilter(type, value) {
         const current = document.getElementById('exclude-keywords').value;
         const keywords = current.split(',').map(k => k.trim()).filter(k => k && k !== value);
         document.getElementById('exclude-keywords').value = keywords.join(', ');
+    } else if (type === 'business-types') {
+        setBusinessTypes();
     } else if (type === 'notice-kind') {
         document.getElementById('notice-kind').value = '';
     } else if (type === 'show-result') {
@@ -934,6 +970,9 @@ function resetInterestMode() {
 
 // 필터 초기화
 function resetFilters() {
+    setBusinessTypes();
+    showBusinessCounts();
+    showKeywordMeaning('');
     document.getElementById('notice-kind').value = '';
     document.getElementById('show-result-notices').checked = false;
     document.getElementById('unknown-deadline').checked = false;
@@ -974,8 +1013,17 @@ function exportExcel() {
 
     // CSV 다운로드 URL 생성
     const params = new URLSearchParams();
-    if (includeKeywords) params.append('include_keywords', includeKeywords);
-    if (excludeKeywords) params.append('exclude_keywords', excludeKeywords);
+    if (interestMode) params.set('use_interest', '1');
+    else {
+        if (includeKeywords) params.append('include_keywords', includeKeywords);
+        if (excludeKeywords) params.append('exclude_keywords', excludeKeywords);
+    }
+    const businessTypes = selectedBusinessTypes();
+    if (businessTypes.length) params.set('business_types', businessTypes.join(','));
+    for (const bound of ['min', 'max']) {
+        const value = document.getElementById(bound + '-price').value;
+        if (value !== '') params.set(bound + '_price', Math.round(Number(value) * 10000));
+    }
     if (status) params.append('status', status);
     const noticeKind = document.getElementById('notice-kind').value;
     if (noticeKind) params.append('notice_kind', noticeKind);

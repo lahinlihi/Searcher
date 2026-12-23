@@ -2,6 +2,11 @@
 // 외부에서 온 글자(제목·기관)는 common.js 의 safeHtml/highlightSafe 를 거쳐 넣는다.
 // 표시 규칙: docs/superpowers/specs/2026-11-24-hisearch-design-refresh-design.md
 
+// 이전 응답에만 표시용 headline_price가 없다.
+function hsHeadlinePrice(t) {
+    return t.headline_price === undefined ? t.estimated_price : t.headline_price;
+}
+
 // 금액: 1억 이상 "5.5억", 1만원 이상 "3,000만원", 없으면 "금액 미정"
 function hsPrice(won) {
     const n = Number(won);
@@ -20,6 +25,18 @@ function hsInactive(t) {
     return t && t.inactive_reason === '이전 공고' ? '이전 공고' : '';
 }
 const hsDateKst = new Intl.DateTimeFormat('sv-SE', {timeZone: 'Asia/Seoul'});
+// 한국 달력 기준으로 같은 해의 앞뒤 6개월까지만 연도를 생략한다.
+function hsShortDate(value, now = new Date()) {
+    const date = String(value || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return '';
+    const [year, month, day] = date.split('-').map(Number);
+    const [thisYear, thisMonth, today] = hsDateKst.format(now).split('-').map(Number);
+    const months = month - thisMonth;
+    const showYear = year !== thisYear || Math.abs(months) > 6
+        || (months === 6 && day > today) || (months === -6 && day < today);
+    return date.slice(showYear ? 0 : 5).replaceAll('-', '/');
+}
+
 function hsDday(t, now = new Date()) {
     const inactive = hsInactive(t);
     if (inactive) return { cls: '', top: '공고', big: inactive === '취소' ? '취소' : '변경', label: inactive };
@@ -28,6 +45,11 @@ function hsDday(t, now = new Date()) {
     const date = Date.parse(t?.deadline_date?.slice(0, 10));
     const d = Number.isFinite(date) ? (date - Date.parse(hsDateKst.format(now))) / 86400000 : t?.days_left;
     if (t?.application_closed && !(d < 0)) return { cls: '', top: '접수', big: '마감', label: '접수 종료' };
+    const alt = t?.alternate_date;
+    if (d == null && ['개찰', '제안서 마감'].includes(alt?.label)) {
+        const big = hsShortDate(alt.date, now);
+        if (big) return { cls: '', top: alt.label, big, label: alt.label + ' ' + big, alternate: true };
+    }
     if (d == null) return { cls: '', top: '마감일', big: '없음', label: '마감 미정' };
     if (d < 0) return { cls: '', top: '마감', big: `${-d}일 지남`, label: `마감 ${-d}일 지남` };
     if (d === 0) return { cls: 'hs-dd-bad', top: '오늘', big: '마감', label: '오늘 마감' };
@@ -85,15 +107,28 @@ function hsScoreStyle(score) {
     return `background: hsl(${h}, 75%, 89%); color: hsl(${h}, 80%, 23%)`;
 }
 
-// 적합도 구성 설명 (숫자 위에 마우스를 올리면 보인다). bd = score_breakdown {keyword, type, case, base, agency}
-// 적합도 = 키워드·유형 점수(100점 환산) — 담은 공고가 5건 이상이면 닮음 점수와 평균. 발주처는 들어가지 않는다.
-function hsScoreTip(score, bd) {
+// 채점에서 실제로 일치한 낱말만 사용한다. 제목 강조용 검색어는 근거가 아니다.
+function hsScoreTip(score, bd, matches, type) {
     if (score === null || score === undefined) return '적합도 없음';
-    let tip = '적합도 ' + Number(score).toFixed(1);
-    if (!bd || bd.base === undefined || bd.base === null) return tip;
-    tip += ' = 키워드·유형 ' + Number(bd.base).toFixed(1);
-    if (bd.case !== null && bd.case !== undefined) tip += ' 와 담은 공고 닮음 ' + Number(bd.case).toFixed(1) + ' 의 평균';
-    return tip;
+    const why = ['적합도 ' + Number(score).toFixed(1)];
+    if (Array.isArray(matches)) {
+        why.push(matches.length ? '관심 키워드 ' + matches.map(m => m.keyword).join(', ') : '일치한 관심 키워드 없음');
+    }
+    if (type && type !== '기타' && bd?.type > 0) why.push('사업 유형 ' + type);
+    if (bd?.case != null) why.push('담은 공고와 닮음 ' + Number(bd.case).toFixed(1));
+    return why.join(' · ');
+}
+
+function hsScoreMatches(t, type) {
+    if (!Array.isArray(t.score_matches)) return '';
+    const chips = t.score_matches.map(m => {
+        const word = hsEsc(m.keyword);
+        return `<button type="button" class="hs-chip hs-match-word" data-keyword="${word}"
+            title="이 낱말 제외" aria-label="이 낱말 제외 · ${word}" onclick="excludeMatchedKeyword(this)">${word} <span aria-hidden="true">×</span></button>`;
+    });
+    if (type) chips.push(`<span class="hs-chip">사업 유형 · ${hsEsc(type)}</span>`);
+    if (t.score_breakdown?.case != null) chips.push(`<span>담은 공고와 닮음 ${Number(t.score_breakdown.case).toFixed(1)}점</span>`);
+    return chips.length ? '<div class="hs-match-list">' + chips.join('') + '</div>' : '';
 }
 
 // 발주처 표시 — 점수와 별도다. bd.agency: 'key'(중점) / 'low'(후순위) / 없음
@@ -191,6 +226,7 @@ async function hsOpenReasonPicker(anchorEl, cfg) {
 function renderTenderRow(t, opts) {
     opts = opts || {};
     const dd = hsDday(t);
+    const price = hsHeadlinePrice(t);
     const kind = hsKind(t);
     const title = typeof cleanNoticeTitle === 'function' ? cleanNoticeTitle(t.title || '') : (t.title || '');
     const kws = (opts.keywords || []).filter(k => k && title.toLowerCase().indexOf(String(k).toLowerCase()) >= 0);
@@ -198,14 +234,15 @@ function renderTenderRow(t, opts) {
     const badges = typeof getNoticeBadgesHtml === 'function' ? getNoticeBadgesHtml(t.title || '') : '';
     const score = (t.relevance_score !== undefined && t.relevance_score !== null) ? Number(t.relevance_score) : null;
     const bd = t.score_breakdown;
-    const scoreTip = hsScoreTip(score, bd);
+    const scoreTip = hsScoreTip(score, bd, t.score_matches, t.business_type);
+    const explain = opts.explain && Array.isArray(t.score_matches);
     const type = (t.business_type && t.business_type !== '기타') ? t.business_type : '';
     const dismiss = opts.dismiss
         ? `<button type="button" class="hs-icon-btn" aria-label="관심없음 — 목록에서 숨기기" title="관심없음" onclick="dismissTender(${t.id}, this)">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
            </button>` : '';
     const expired = hsInactive(t) || t.application_closed || t.notice_kind === '결과' || (t.days_left !== null && t.days_left !== undefined && t.days_left < 0);
-    const announced = (opts.announced && t.announced_date) ? `<span>공고 ${safeHtml(String(t.announced_date).substring(5, 10))}</span>` : '';
+    const announced = (opts.announced && t.announced_date) ? `<span>공고 ${hsShortDate(t.announced_date)}</span>` : '';
     const memo = t.memo_count > 0 ? `<span class="hs-chip" title="팀 메모 ${t.memo_count}개">메모 ${t.memo_count}</span>` : '';
     const origin = (opts.origin && t.url && typeof safeUrl === 'function')
         ? `<a class="hs-link" href="${safeUrl(t.url)}" target="_blank" rel="noopener noreferrer">${t.source_list_only ? '기관 목록' : '원문'}</a>` : '';
@@ -220,13 +257,14 @@ function renderTenderRow(t, opts) {
                 ${kind.key !== 'other' || !t.notice_kind ? `<span class="hs-chip ${kind.cls}">${kind.label}</span>` : ''}
                 ${t.notice_kind && !(kind.key === 'g2b' && t.notice_kind === '입찰·용역') ? `<span class="hs-chip hs-chip-other" title="공고명과 상태로 추정한 유형">${safeHtml(t.notice_kind)}</span>` : ''}
                 <span class="hs-row-agency">${safeHtml(hsAgency(t))}</span>
-                <b class="hs-row-price${t.estimated_price ? '' : ' none'}">${hsPrice(t.estimated_price)}</b>
-                ${type ? `<span>${safeHtml(type)}</span>` : ''}
+                <b class="hs-row-price${price ? '' : ' none'}">${hsPrice(price)}</b>
+                ${type && !explain ? `<span>${safeHtml(type)}</span>` : ''}
                 ${opts.noAgencyChip ? '' : hsAgencyChip(bd)}${hsFlagChip(t)}${announced}${origin}${memo}${opts.metaHtml || ''}
             </div>
+            ${explain ? hsScoreMatches(t, type) : ''}
         </div>
         <div class="hs-row-side">
-            <span class="hs-deadline ${dd.cls}" title="마감까지">${dd.label}</span>
+            <span class="hs-deadline ${dd.cls}" title="${dd.alternate ? '마감일은 원문 확인' : '마감까지'}">${dd.alternate ? dd.top + '<br>' + dd.big : dd.label}</span>
             <div class="hs-row-actions">${opts.actionsHtml !== undefined ? opts.actionsHtml : hsStarButton(t, opts.bookmarked) + dismiss}</div>
         </div>
     </li>`;
@@ -239,6 +277,8 @@ async function hsToggleBookmark(tenderId, btn) {
             body: JSON.stringify({ tender_id: tenderId })
         });
         const data = await res.json();
+        if (!res.ok) throw new Error(res.status);
+        if (data.score_notice) alert(data.score_notice);
         const on = !!data.bookmarked;
         if (typeof bookmarkedIds !== 'undefined') { on ? bookmarkedIds.add(tenderId) : bookmarkedIds.delete(tenderId); }
         btn.classList.toggle('on', on);

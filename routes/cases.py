@@ -7,7 +7,7 @@ import case_eval
 import case_scoring
 import case_store
 import missed_diagnosis
-from database import db, Tender, DismissedTender
+from database import db, Tender, DismissedTender, Bookmark
 from decorators import login_required
 from relevance import Scorer
 from routes.tenders import _handled, _dashboard_rows, _scored_dict, recommendation_rows
@@ -85,7 +85,10 @@ def api_add_case():
         return jsonify({'error': '공고를 찾을 수 없습니다'}), 404
     try:
         added = case_store.add_case(g.user.id, tid, body['source'])
-        return jsonify({'added': added, 'cases': len(case_scoring.good_case_ids(g.user.id))})
+        notice = {}
+        if added and not Bookmark.query.filter_by(user_id=g.user.id, tender_id=tid).first():
+            notice = Scorer(g.user.id).threshold_notice(tid, adding=True)
+        return jsonify({'added': added, 'cases': len(case_scoring.good_case_ids(g.user.id)), **notice})
     except Exception as e:
         return _error(e)
 
@@ -94,7 +97,11 @@ def api_add_case():
 @login_required
 def api_remove_case(tender_id):
     try:
-        return jsonify({'removed': case_store.remove_case(g.user.id, tender_id)})
+        notice = {}
+        if not Bookmark.query.filter_by(user_id=g.user.id, tender_id=tender_id).first():
+            notice = Scorer(g.user.id).threshold_notice(tender_id, adding=False)
+        removed = case_store.remove_case(g.user.id, tender_id)
+        return jsonify({'removed': removed, **(notice if removed else {})})
     except Exception as e:
         return _error(e)
 
@@ -123,7 +130,7 @@ def api_similar():
         shown, hidden = split_recommendations(uid, similar)
         picked = sorted(shown, key=lambda t: -scores[t.id]['case_score'])[:SIMILAR_LIMIT]
         items = []
-        rel = Scorer(uid).score(picked)
+        rel = Scorer(uid).score(picked, explain=True)
         for t in picked:
             d = _scored_dict(t, prefs, rel[t.id])   # 대시보드 카드와 같은 형태 (적합도·유형 포함)
             d.update(scores[t.id], section=section_of[t.id])

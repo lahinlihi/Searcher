@@ -94,40 +94,34 @@ def api_cleanup_data():
         return jsonify({'error': str(e)}), 500
 
 
+def _export_rows():
+    from routes.tenders import BUSINESS_TYPES, _apply_business_types, _apply_search_fields, _csv_arg
+
+    kind = request.args.get('notice_kind', '')
+    if kind and kind not in NOTICE_KINDS:
+        raise ValueError('공고 유형을 확인하세요.')
+    selected = set(_csv_arg('business_types'))
+    if selected.difference(BUSINESS_TYPES):
+        raise ValueError('사업 유형을 확인하세요.')
+    query = _export_kind_filter(_apply_search_fields(Tender.query), kind)
+    rows = query.order_by(
+        db.case((Tender.status == '사전규격', 1), else_=2),
+        Tender.deadline_date.asc()
+    ).all()
+    if selected:
+        rows, _ = _apply_business_types(rows, selected)
+    return [t.to_dict() for t in rows]
+
+
 @bp.route('/api/export/csv')
 @login_required
 def api_export_csv():
     """CSV로 내보내기"""
     try:
-        # 필터링된 공고 조회
-        include_keywords = request.args.get('include_keywords', '')
-        exclude_keywords = request.args.get('exclude_keywords', '')
-        status = request.args.get('status', '')
-
-        query = Tender.query
-
-        if include_keywords:
-            for keyword in include_keywords.split(','):
-                query = query.filter(Tender.title.contains(keyword.strip()))
-
-        if exclude_keywords:
-            for keyword in exclude_keywords.split(','):
-                query = query.filter(~Tender.title.contains(keyword.strip()))
-
-        if status:
-            query = query.filter_by(status=status)
-
-        kind = request.args.get('notice_kind', '')
-        if kind and kind not in NOTICE_KINDS:
-            return jsonify(error='공고 유형을 확인하세요.'), 400
-        query = _export_kind_filter(query, kind)
-        tenders = query.order_by(
-            db.case((Tender.status == '사전규격', 1), else_=2),
-            Tender.deadline_date.asc()
-        ).all()
-
-        # 딕셔너리로 변환
-        tender_dicts = [t.to_dict() for t in tenders]
+        try:
+            tender_dicts = _export_rows()
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
 
         # CSV 생성
         csv_content = excel_exporter.export_to_csv(tender_dicts)
@@ -149,29 +143,10 @@ def api_export_csv():
 def api_export_excel():
     """Excel HTML로 내보내기"""
     try:
-        # 공고 조회 (CSV와 동일)
-        include_keywords = request.args.get('include_keywords', '')
-        status = request.args.get('status', '')
-
-        query = Tender.query
-
-        if include_keywords:
-            for keyword in include_keywords.split(','):
-                query = query.filter(Tender.title.contains(keyword.strip()))
-
-        if status:
-            query = query.filter_by(status=status)
-
-        kind = request.args.get('notice_kind', '')
-        if kind and kind not in NOTICE_KINDS:
-            return jsonify(error='공고 유형을 확인하세요.'), 400
-        query = _export_kind_filter(query, kind)
-        tenders = query.order_by(
-            db.case((Tender.status == '사전규격', 1), else_=2),
-            Tender.deadline_date.asc()
-        ).all()
-
-        tender_dicts = [t.to_dict() for t in tenders]
+        try:
+            tender_dicts = _export_rows()
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
 
         # Excel HTML 생성
         html_content = excel_exporter.export_to_excel_html(tender_dicts)

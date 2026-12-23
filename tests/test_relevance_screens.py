@@ -180,3 +180,47 @@ def test_brief_scores_use_new_scale():
     # 예전 설정에 발주처 값이 남아 있어도 점수는 같다 (발주처는 적합도에 들어가지 않는다)
     cfg['agency_weights'] = {'테스트기관': 0}
     assert tender_brief.score_rows([row], cfg) == {1: (want, btype)}
+
+
+def test_notice_only_when_comparable_examples_cross_threshold(site, make_tender, monkeypatch):
+    import case_store
+    monkeypatch.setattr(R, 'blend_mode', lambda: R.BLEND_LEGACY)
+    client, user = site
+    rows = [make_tender(title=f'교육 프로그램 {i}') for i in range(8)]
+    _store([(t, _axis(0)) for t in rows[1:]])
+    case_store.add_case(user.id, rows[1].id, 'report')
+
+    def toggle(index):
+        result = client.post('/api/bookmarks/toggle', json={'tender_id':rows[index].id})
+        assert result.status_code == 200
+        return result.get_json().get('score_notice', '')
+
+    # 첫 공고는 제목 비교 자료가 없고 두 번째는 신고 사례와 겹친다.
+    for index in range(5):
+        assert not toggle(index)
+    assert not R.Scorer(user.id)._good
+    added = toggle(5)
+    assert '5건' in added and '적합도' in added and '닮' in added
+    assert len(R.Scorer(user.id)._good) == 5
+    assert not toggle(6)
+    assert not toggle(6)
+    assert not toggle(1)
+    assert '미만' in toggle(5)
+    assert not toggle(4)
+
+
+def test_case_report_and_evidence_mode_use_their_actual_threshold(site, make_tender, monkeypatch):
+    client, user = site
+    monkeypatch.setattr(R, 'blend_mode', lambda: R.BLEND_EVIDENCE)
+    first, second = make_tender(), make_tender()
+    _store([(t, _axis(0)) for t in [first, second]])
+    response = client.post('/api/cases', json={'source':'report', 'tender_id':first.id}).get_json()
+    assert '1건' in response['score_notice']
+    assert 'score_notice' not in client.post('/api/cases', json={'source':'report', 'tender_id':first.id}).get_json()
+    assert 'score_notice' not in client.post('/api/bookmarks/toggle', json={'tender_id':second.id}).get_json()
+
+
+def test_bookmark_page_explains_label_bonus_without_developer_notes(site):
+    page = site[0].get('/bookmarks').get_data(as_text=True)
+    assert '배우는 재료' not in page
+    assert '이 목록에서만' in page and '최대 100점' in page

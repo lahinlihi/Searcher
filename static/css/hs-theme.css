@@ -544,3 +544,29 @@ button, input, select, textarea { font-family: inherit; }
 .hs-rooms .hs-tab.active i { background: var(--hs-brand); color: #fff; }
 .hs-rooms .hs-tab-go { margin-left: auto; color: var(--hs-brand); font-weight: 700; }      /* 마지막 방: 발송 */
 @media (max-width: 640px) { .hs-rooms .hs-tab-go { margin-left: 0; } }
+
+
+/* 긴 낱말이나 여러 근거가 있어도 마감과 관심공고 버튼을 밀지 않는다. */
+.hs-row-body > .hs-match-list {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px;
+    color: var(--hs-muted); font-size: 12px; min-width: 0;
+}
+.hs-match-list .hs-match-word {
+    max-width: 100%; min-height: 26px; white-space: normal; overflow-wrap: anywhere;
+    cursor: pointer; color: var(--hs-brand); border: 1px solid currentColor;
+}
+.hs-match-word:hover, .hs-match-word:focus-visible { text-decoration: underline; }
+
+/* 하단 검색·관심공고 버튼과 겹치지 않게 모바일 알림은 화면 위쪽에 제한한다. */
+@media (max-width: 860px), (max-height: 500px) {
+    #memo-toast {
+        inset: max(8px, env(safe-area-inset-top)) 12px auto auto;
+        width: min(20rem, calc(100vw - 24px));
+        max-height: 45vh;
+        max-height: 45dvh;
+        overflow-y: auto;
+    }
+}
+
+.hs-kpi-label.hs-new-label { white-space: normal; word-break: keep-all; }
+.hs-new-label span { display: inline-block; }

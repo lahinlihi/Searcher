@@ -479,7 +479,7 @@ function renderList() {
         const items = _sorted(_tabItems('similar')).slice(0, MAX_ITEMS);
         cap.textContent = '관심 키워드에는 걸리지 않았지만, 담아 두신 공고와 비슷한 공고 · 좋음을 누르면 다음부터 이런 공고를 더 찾습니다';
         list.innerHTML = items.length ? items.map(t => renderTenderRow(t, {
-            keywords: includeKeywords,
+            explain: true, keywords: includeKeywords,
             actionsHtml: `<button type="button" class="hs-btn hs-btn-yes" onclick="markSimilarGood(${t.id}, this)">좋음</button>
                 <button type="button" class="hs-btn hs-btn-no" onclick="dismissTender(${t.id}, this)">아님</button>`,
         })).join('') : '<li class="hs-empty">지금은 사례와 충분히 비슷한 공고가 없습니다.</li>';
@@ -501,7 +501,7 @@ function renderList() {
         const names = keyData.agencies.slice(0, 4).join(', ') + (keyData.agencies.length > 4 ? ` 외 ${keyData.agencies.length - 4}곳` : '');
         cap.textContent = `${items.length}건 · 중점 발주처(${names})의 아직 안 본 공고 · 관심 키워드와 상관없이 모아 적합도 높은 순으로`;
         list.innerHTML = items.length
-            ? items.map(t => renderTenderRow(t, { keywords: includeKeywords, bookmarked: bookmarkedIds, dismiss: true, noAgencyChip: true,
+            ? items.map(t => renderTenderRow(t, { explain: true, keywords: includeKeywords, bookmarked: bookmarkedIds, dismiss: true, noAgencyChip: true,
                 metaHtml: t.matched_agency ? `<span class="hs-chip hs-chip-key" title="중점으로 등록한 발주처">${safeHtml(t.matched_agency)}</span>` : '' })).join('')
             : '<li class="hs-empty">중점 발주처의 진행 중인 새 공고가 없습니다.</li>';
         return;
@@ -536,7 +536,7 @@ function renderList() {
         : currentTab === 'pre' ? `${total}건 · 사전규격은 본 공고보다 먼저 나와, 가장 일찍 준비할 수 있는 단계입니다`
         : `${total}건`;
     list.innerHTML = items.length
-        ? items.map(t => renderTenderRow(t, { keywords: includeKeywords, bookmarked: bookmarkedIds, dismiss: true })).join('')
+        ? items.map(t => renderTenderRow(t, { explain: true, keywords: includeKeywords, bookmarked: bookmarkedIds, dismiss: true })).join('')
         : '<li class="hs-empty">조건에 맞는 공고가 없습니다.</li>';
 }
 
@@ -566,6 +566,26 @@ async function refreshRecommendations() {
     if (updated === false || similarData?.error || keyData?.error) {
         document.getElementById('feedback-status').textContent = '저장했지만 목록을 불러오지 못했습니다. 새로고침해 주세요.';
     }
+}
+
+async function excludeMatchedKeyword(button) {
+    const word = button.dataset.keyword;
+    if (!word || button.disabled || !confirm('“' + word + '”을 내 제외 키워드에 추가할까요? 이 낱말이 들어간 공고는 일반 추천에서 빠집니다.')) return;
+    const status = document.getElementById('feedback-status');
+    button.disabled = true;
+    try {
+        const response = await fetch('/api/interest-keywords', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({add_exclude_keyword: word}),
+        });
+        if (!response.ok) throw new Error(response.status);
+    } catch (_) {
+        button.disabled = false;
+        status.textContent = '제외 키워드를 저장하지 못했습니다. 다시 시도해 주세요.';
+        return;
+    }
+    status.textContent = '“' + word + '”을 제외했습니다. 필터관리에서 다시 포함할 수 있습니다.';
+    await refreshRecommendations();
 }
 
 async function restoreRecommendation(id, button) {
@@ -646,7 +666,9 @@ async function markSimilarGood(tenderId, btn) {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ tender_id: tenderId, source: 'similar' }),
         });
-        if (!res.ok) throw new Error((await res.json()).error || res.status);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || res.status);
+        if (data.score_notice) alert(data.score_notice);
         if (similarData && similarData.items) similarData.items = similarData.items.filter(t => t.id !== tenderId);
         if (row) row.remove();
         updateCounts();

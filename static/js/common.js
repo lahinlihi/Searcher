@@ -87,7 +87,7 @@ function toKoreanAmount(won) {
     return parts.length ? parts.join(' ') + '원' : '';
 }
 
-// 금액을 억원/천만원/만원 단위로. (공고 검토 화면은 'N억 M만원' 형식의 자체 함수를 쓴다)
+// 공고 대표 금액은 tender-row.js의 hsPrice로 표시한다.
 function formatPrice(price) {
     if (price >= 100000000) {
         return (price / 100000000).toFixed(1) + '억원';
@@ -98,4 +98,24 @@ function formatPrice(price) {
     } else {
         return price.toLocaleString() + '원';
     }
+}
+
+
+// 서버가 최신순으로 보낸 첫 메모를 기준으로 삼는다. 읽음 상태나 배지는 건드리지 않는다.
+function memoNotification(accountKey, latest) {
+    // UTC ISO 문자열의 소수점 이하를 맞춰 같은 초에 온 메모도 순서대로 비교한다.
+    const date = latest.created_at.replace(/Z$/, '');
+    const [second, fraction = ''] = date.split('.');
+    const stamp = second + '.' + fraction.padEnd(6, '0') + '/' + String(latest.memo_id).padStart(20, '0');
+    function dismissed() {
+        try { return (localStorage.getItem(accountKey) || '') >= stamp; }
+        catch (_) { return false; }
+    }
+    return {
+        dismissed,
+        dismiss() {
+            if (dismissed()) return;  // 다른 탭이 이미 더 최신 알림까지 닫았다.
+            try { localStorage.setItem(accountKey, stamp); } catch (_) { /* 현재 화면에서는 닫기 유지 */ }
+        },
+    };
 }

@@ -1,7 +1,7 @@
 from flask import Blueprint, request, jsonify, g
 from access import sharing_scope
 from routes import format_deadline
-from database import db, Tender, Bookmark, TenderMemo, AgencyWeight, UserPreference
+from database import db, Tender, Bookmark, TenderMemo, AgencyWeight, UserPreference, CaseExample
 from decorators import login_required
 from scoring import load_user_prefs
 from relevance import Scorer
@@ -158,15 +158,20 @@ def api_bookmark_toggle():
             return jsonify({'error': 'tender_id 필요'}), 400
 
         existing = Bookmark.query.filter_by(tender_id=tender_id, user_id=g.user.id).first()
+        # 신고·좋음으로 이미 선택한 공고는 별표를 바꿔도 비교 대상에서 빠지지 않는다.
+        overlap = CaseExample.query.filter_by(user_id=g.user.id, tender_id=tender_id).first()
         if existing:
+            notice = {} if overlap else Scorer(g.user.id).threshold_notice(tender_id, adding=False)
             db.session.delete(existing)
             db.session.commit()
-            return jsonify({'bookmarked': False})
+            return jsonify({'bookmarked': False, **notice})
         else:
             bookmark = Bookmark(tender_id=tender_id, user_id=g.user.id, user_note='')
             db.session.add(bookmark)
+            db.session.flush()
+            notice = {} if overlap else Scorer(g.user.id).threshold_notice(tender_id, adding=True)
             db.session.commit()
-            return jsonify({'bookmarked': True, 'bookmark_id': bookmark.id})
+            return jsonify({'bookmarked': True, 'bookmark_id': bookmark.id, **notice})
     except Exception as e:
         db.session.rollback()
         return jsonify({'error': str(e)}), 500
@@ -220,7 +225,7 @@ def api_memos_unread_count():
         if last_seen:
             query = query.filter(TenderMemo.created_at > last_seen)
 
-        new_memos = query.order_by(TenderMemo.created_at.desc()).all()
+        new_memos = query.order_by(TenderMemo.created_at.desc(), TenderMemo.id.desc()).all()
 
         # 공고별로 묶기 (중복 제거, 최신 메모 기준)
         seen_tids = set()
@@ -229,6 +234,7 @@ def api_memos_unread_count():
             if m.tender_id not in seen_tids:
                 seen_tids.add(m.tender_id)
                 tenders_with_memos.append({
+                    'memo_id': m.id,
                     'tender_id': m.tender_id,
                     'tender_title': m.tender.title if m.tender else '',
                     'deadline_label': format_deadline(m.tender.deadline_date) if m.tender else '',

@@ -1,7 +1,7 @@
 // 관심공고 화면 — 담은 공고 / 관심없음. 공고 한 줄은 tender-row.js 가 그린다.
 
 const LABEL_OPTIONS = [
-    { value: '',            text: '라벨 없음', bonus: 0 },
+    { value: '',            text: '검토 표시 없음', bonus: 0 },
     { value: 'executable',  text: '수행 가능', bonus: 15 },
     { value: 'experienced', text: '경험 있음', bonus: 10 },
     { value: 'interested',  text: '관심사',    bonus: 5 },
@@ -54,20 +54,20 @@ async function loadBookmarks() {
 
 function labelDropdown(bookmarkId, currentLabel) {
     const options = LABEL_OPTIONS.map(o =>
-        `<option value="${o.value}" ${o.value === currentLabel ? 'selected' : ''}>${o.text}${o.bonus > 0 ? ' (+' + o.bonus + ')' : ''}</option>`
+        `<option value="${o.value}" ${o.value === currentLabel ? 'selected' : ''}>${o.text}${o.bonus > 0 ? ' (+' + o.bonus + '점)' : ''}</option>`
     ).join('');
-    return `<label class="hs-sr" for="label-sel-${bookmarkId}">라벨</label>
+    return `<label class="hs-sr" for="label-sel-${bookmarkId}">검토 표시</label>
             <select id="label-sel-${bookmarkId}" onchange="saveLabel(${bookmarkId}, this)" class="hs-input hs-label-select"
-                    title="라벨에 따라 적합도에 보너스가 붙습니다">${options}</select>`;
+                    title="관심공고 목록에서만 적용하는 가산점입니다">${options}</select>`;
 }
 
 function renderBookmarkRow(t) {
     const bookmarkedAt = t.bookmarked_at ? t.bookmarked_at.substring(0, 10) : '';
-    const bonus = t.label_bonus > 0 ? `<span>라벨 보너스 <b>+${t.label_bonus}</b></span>` : '';
+    const bonus = t.label_bonus > 0 ? `<span>이 목록 가산점 <b>+${t.label_bonus}점</b></span>` : '';
     return renderTenderRow(t, {
         announced: true, origin: true,
         metaHtml: `${labelDropdown(t.bookmark_id, t.bookmark_label || '')}${bonus}`
-            + (bookmarkedAt ? `<span>담은 날 ${safeHtml(bookmarkedAt.substring(5))}</span>` : ''),
+            + (bookmarkedAt ? `<span>담은 날 ${hsShortDate(bookmarkedAt)}</span>` : ''),
         actionsHtml: `<button type="button" class="hs-icon-btn hs-star on" aria-pressed="true" aria-label="관심공고에서 빼기" title="관심공고에서 빼기"
                         onclick="removeBookmark(${t.id})">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"></path></svg>
@@ -92,6 +92,7 @@ async function removeBookmark(tenderId) {
         });
         const data = await res.json();
         if (data.bookmarked) return;
+        if (data.score_notice) alert(data.score_notice);
         loadBookmarks();          // 묶음별 건수를 다시 센다
     } catch (e) { console.error(e); }
 }
@@ -115,7 +116,7 @@ async function loadDismissed() {
 function renderDismissedRow(t) {
     const at = t.dismissed_at ? t.dismissed_at.substring(0, 10) : '';
     return renderTenderRow(t, {
-        metaHtml: (at ? `<span>숨긴 날 ${safeHtml(at.substring(5))}</span>` : '')
+        metaHtml: (at ? `<span>숨긴 날 ${hsShortDate(at)}</span>` : '')
             + ((t.reason_labels || []).length ? `<span class="hs-chip" title="제외할 때 남긴 이유">${t.reason_labels.map(safeHtml).join(', ')}</span>` : ''),
         actionsHtml: `<button type="button" class="hs-btn" style="min-height: 36px; padding: 0 12px" title="다시 추천공고에 표시"
                         onclick="undismissTender(${t.id})">복원</button>`,

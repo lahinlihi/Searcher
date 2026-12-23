@@ -5,6 +5,7 @@ from database import db, Tender, UserPreference, AgencyWeight, TenderView
 from decorators import legacy_staff_required, login_required, admin_required, moderator_required, trends_required
 from datetime import datetime
 from scoring import load_interest_keywords
+from relevance import score_basis_description
 
 bp = Blueprint('pages', __name__)
 
@@ -51,7 +52,7 @@ def trends():
 @login_required
 def cases_page():
     """놓친 공고 신고 · 채점 · 사례 점수 정렬"""
-    return render_template('cases.html')
+    return render_template('cases.html', score_basis=score_basis_description())
 
 
 @bp.route('/search')
@@ -65,7 +66,7 @@ def search_page():
 @login_required
 def filters_page():
     """필터 관리 페이지"""
-    return render_template('filters.html')
+    return render_template('filters.html', score_basis=score_basis_description())
 
 
 @bp.route('/settings')
@@ -151,16 +152,13 @@ def tender_detail(tender_id):
     if interest_keywords:
         from relevance import Scorer
         _scorer = Scorer(uid)
-        _r = _scorer.score([tender])[tender.id]
+        _r = _scorer.score([tender], explain=True)[tender.id]
         relevance_score, business_type = _r['total'], _r['business_type']
         score_breakdown = Scorer.breakdown(_r)
         nearest_case, type_max, agency_mark = _r['nearest_case'], _scorer.tmax, _r['agency']
         from relevance import fit_band
         fit_band_info = fit_band(relevance_score)
-        try:
-            matched_keywords = _scorer.explain(tender)
-        except Exception as e:                       # 근거 표시는 덤 — 실패해도 화면은 나온다
-            print(f'[상세] 점수 근거 생략: {e}', flush=True)
+        matched_keywords = _r['score_matches']
     else:
         relevance_score, business_type = None, '기타'
         score_breakdown = None
@@ -191,6 +189,7 @@ def tender_detail(tender_id):
                            is_expired=is_expired, extra=extra,
                            relevance_score=relevance_score, business_type=business_type,
                            score_breakdown=score_breakdown,
+                           score_basis=score_basis_description(_scorer.mode) if interest_keywords else None,
                            nearest_case=nearest_case, type_max=type_max, agency_mark=agency_mark,
                            matched_keywords=matched_keywords, fit_band=fit_band_info,
                            eligibility_flags=eligibility_flags)

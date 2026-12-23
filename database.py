@@ -81,6 +81,85 @@ class Tender(db.Model):
             'https://dgtp.or.kr/bbs/BoardControll.do?bbsId=BBSMSTR_000000000003',
         )
 
+    @property
+    def opening_label(self):
+        # 일부 기관의 opening_date에는 개찰과 무관한 시작일이 저장된다.
+        if self.source_site in ('중소벤처 24', '판판대로(중소벤처기업부)'):
+            return '접수 시작'
+        if self.source_site == '소상공인24':
+            return '사업 시작'
+        if self.source_site == '중소벤처기업진흥공단':
+            return '입찰 게시'
+        return '공개 시작' if self.status == '사전규격' else '개찰'
+
+    @property
+    def opening_date_only(self):
+        return (self.source_site in ('서울특별시 입찰공고', '소상공인24', '중소벤처 24')
+                and self.opening_date is not None and self.opening_date.time() == datetime.min.time())
+
+    def _proposal_date(self, proof):
+        """공고문 근거가 명시한 제안서 제출·접수 기한만 인정한다. 평가 신청은 별개다."""
+        evidence = ''.join(str(proof.get('deadline_evidence') or '').split())
+        if self.status != '사전규격' and any(word in evidence for word in ('제안서제출', '제안서접수', '제안서마감')):
+            try:
+                return datetime.fromisoformat(proof.get('deadline'))
+            except (ValueError, TypeError):
+                return None
+        return None
+
+    def _alternate_date(self, proposal, proof):
+        """정렬·D-day·카운트다운에 쓰지 않는 표시용 일정."""
+        if self.deadline_date or self.status == '사전규격':
+            return None
+        if proposal:
+            day_only = proof.get('date_only') or len(proof['deadline']) == 10
+            return {'label': '제안서 마감', 'date': proposal.date() if day_only else proposal}
+        if self.opening_date and self.opening_label == '개찰':
+            return {'label': '개찰', 'date': self.opening_date.date() if self.opening_date_only else self.opening_date}
+        return None
+
+    def display_facts(self, extra=None):
+        """상세·목록에서 함께 쓰는 대표 금액과 보조 일정. 수집값은 그대로 보존한다."""
+        if extra is None:
+            try:
+                extra = json.loads(self.extra_data) if self.extra_data else {}
+            except (ValueError, TypeError):
+                extra = {}
+        if not isinstance(extra, dict):
+            extra = {}
+        proof = extra.get('notice_verification')
+        if not isinstance(proof, dict):
+            proof = {}
+
+        def won(value):
+            try:
+                return int(str(value).strip().replace(',', ''))
+            except ValueError:
+                return None
+
+        # 나라장터 원본 필드는 각각 독립적인 값이다. 차액·고정 세율로 부가세를 만들지 않는다.
+        rows = {}
+        for key, label in (('asignBdgtAmt', '배정예산'), ('presmptPrce', '추정가격')):
+            amount = won(extra.get(key))
+            if amount and amount > 0:
+                rows[label] = amount
+        if not rows:
+            stored, budget = won(self.estimated_price), won(proof.get('budget'))
+            if stored and stored > 0:
+                rows['금액'] = stored
+            elif budget and budget > 0:
+                rows['공고 예산'] = budget
+        label, price = next(iter(rows.items()), ('금액', None))
+        vat = won(extra.get('VAT'))
+        if vat is not None and vat >= 0:
+            rows['부가세'] = vat
+        proposal = self._proposal_date(proof)
+        # 원문 검증은 비어 있던 deadline_date에도 같은 기한을 채울 수 있다.
+        proposal_only = bool(proposal and proposal == self.deadline_date
+                             and not (extra.get('bidClseDt') or extra.get('bidClseDate')))
+        return {'headline_price': price, 'headline_label': label, 'price_rows': rows,
+                'proposal_only': proposal_only, 'alternate_date': self._alternate_date(proposal, proof)}
+
     def to_dict(self, interest_keywords=None):
         """딕셔너리로 변환
 
@@ -89,6 +168,8 @@ class Tender(db.Model):
         """
         from notice_kinds import classify_notice
 
+        facts = self.display_facts()
+        alternate = facts['alternate_date']
         days_left = None
         if self.deadline_date:
             delta = self.deadline_date - datetime.now()
@@ -113,6 +194,8 @@ class Tender(db.Model):
                               else self.deadline_date.isoformat() if self.deadline_date else None),
             'opening_date': self.opening_date.isoformat() if self.opening_date else None,
             'estimated_price': self.estimated_price,
+            'headline_price': facts['headline_price'],
+            'alternate_date': {**alternate, 'date': alternate['date'].isoformat()} if alternate else None,
             'bid_method': self.bid_method,
             'status': self.status,
             'notice_kind': classify_notice(self.title, self.status),

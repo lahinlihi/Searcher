@@ -81,7 +81,7 @@
                     <label class="font-semibold text-sm text-gray-800">사업 유형 가중치</label>
                 </div>
                 <p class="text-xs text-gray-500 mb-3">
-                    적합도 = (키워드 + <strong>사업유형</strong>)을 100점으로 환산 · 담은 공고가 5건 이상이면 담은 공고와 닮은 정도를 절반 반영 (발주처는 적합도에 들어가지 않습니다)<br>
+                    관심 키워드와 <strong>사업 유형</strong> 점수를 100점 만점으로 환산합니다. {{ score_basis }} 발주처는 점수에 영향을 주지 않습니다.<br>
                     사업유형 기본값 <strong>보통 25점</strong><br>
                     <span class="font-semibold text-blue-700">주력 45</span> · <span class="text-blue-500">선호 35</span> · 보통 25 · <span class="text-gray-400">낮음 15</span> · <span class="text-red-400">제외 0</span>
                 </p>
@@ -174,11 +174,12 @@
                 <input type="text" id="modal-filter-name" class="form-input" placeholder="예: AI 교육 관련">
             </div>
             <div class="form-group">
-                <label class="form-label">포함 키워드 <span class="text-xs text-gray-400">(쉼표로 구분)</span></label>
-                <input type="text" id="modal-include-keywords" class="form-input" placeholder="AI, 교육, 소프트웨어">
+                <label class="form-label">포함 키워드 <span class="text-xs text-gray-500">(공백·+는 모두 포함, 쉼표는 하나 이상 포함)</span></label>
+                <input type="text" id="modal-include-keywords" class="form-input" placeholder='AI 교육, "직무 훈련"'>
+                <p class="mt-1 text-xs text-gray-500">큰따옴표로 묶으면 띄어쓰기와 순서까지 같은 구절을 찾습니다.</p>
             </div>
             <div class="form-group">
-                <label class="form-label">제외 키워드 <span class="text-xs text-gray-400">(쉼표로 구분)</span></label>
+                <label class="form-label">제외 키워드 <span class="text-xs text-gray-500">(포함 키워드와 같은 방식으로 입력)</span></label>
                 <input type="text" id="modal-exclude-keywords" class="form-input" placeholder="채용, 폐기물">
             </div>
             <div class="form-group">
@@ -497,7 +498,7 @@ async function loadFilters() {
             const def = f.is_default
                 ? '<span class="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded font-semibold ml-1">기본값</span>'
                 : '';
-            const inc = f.include_keywords.length ? f.include_keywords.join(', ') : '없음';
+            const inc = f.include_keywords.length ? f.include_keywords.join(' + ') : '없음';
             const exc = f.exclude_keywords.length ? f.exclude_keywords.join(', ') : '없음';
             const price = [
                 f.min_price ? '최소 ' + formatPrice(f.min_price) : '',
@@ -543,11 +544,17 @@ async function editFilter(filterId) {
         if (!f) return;
         document.getElementById('modal-title').textContent = '프리셋 수정';
         document.getElementById('modal-filter-name').value = f.name;
-        document.getElementById('modal-include-keywords').value = f.include_keywords.join(', ');
+        document.getElementById('modal-include-keywords').value = f.include_keywords.join(' + ');
         document.getElementById('modal-exclude-keywords').value = f.exclude_keywords.join(', ');
         document.getElementById('modal-is-default').checked = f.is_default;
         document.getElementById('filter-modal').classList.remove('hidden');
     } catch (e) { console.error(e); }
+}
+
+function presetKeywords(id) {
+    // 식을 쪼개면 쉼표로 연결한 대안까지 저장된 필수 조건으로 바뀐다.
+    const value = document.getElementById(id).value.trim();
+    return value ? [value] : [];
 }
 
 async function saveFilter() {
@@ -555,8 +562,8 @@ async function saveFilter() {
     if (!name) { alert('프리셋 이름을 입력하세요.'); return; }
     const data = {
         name,
-        include_keywords: document.getElementById('modal-include-keywords').value.split(',').map(k => k.trim()).filter(Boolean),
-        exclude_keywords: document.getElementById('modal-exclude-keywords').value.split(',').map(k => k.trim()).filter(Boolean),
+        include_keywords: presetKeywords('modal-include-keywords'),
+        exclude_keywords: presetKeywords('modal-exclude-keywords'),
         is_default: document.getElementById('modal-is-default').checked,
     };
     try {

@@ -1,6 +1,9 @@
 // 공고 상세 화면 (templates/detail.html) 의 동작.
 // 서버가 넘겨주는 값은 템플릿의 DETAIL 객체에 있다:
-//   tenderId, userId, role, isPreSpecExpired, basePrice, minBidRate, deadlineIso
+//   tenderId, userId, role, isPreSpecExpired, headline_price, basePrice, minBidRate, deadlineIso
+
+const headlinePrice = document.getElementById('headline-price');
+if (headlinePrice) headlinePrice.textContent = hsPrice(DETAIL.headline_price);
 
 // ── 공고 제목 펼치기 (모바일) ────────────────────────────────────────────────
 function expandDetailTitle() {
@@ -335,7 +338,9 @@ async function toggleBookmark() {
             body: JSON.stringify({ tender_id: TENDER_ID })
         });
         const data = await res.json();
+        if (!res.ok) throw new Error(res.status);
         _showBookmark(!!data.bookmarked);
+        if (data.score_notice) alert(data.score_notice);
     } catch (e) { console.error(e); }
 }
 
@@ -413,7 +418,7 @@ async function toggleBookmark() {
 
 // ── 투찰 비율 계산기 ───────────────────────────────────────────────────────────
 (function() {
-    // 투찰금액 기준: asignBdgtAmt(부가세 포함, 확인됨) > presmptPrce*1.1(추정) > estimated_price
+    // 계산기 기준 금액과 대표 금액은 별개다.
     var basePrice = DETAIL.basePrice;
     if (!basePrice) return;
     var defaultRate = parseFloat(DETAIL.minBidRate) || 88;
@@ -603,7 +608,7 @@ async function loadHistory(allTypes = false, force = false) {
         }
 
         const cachedNote = data.cached
-            ? ` <span class="text-gray-300" title="1시간 캐시">· 캐시됨</span> <button onclick="loadHistory(false,true)" class="text-xs text-gray-400 hover:text-blue-500 underline ml-1">다시 조회</button>`
+            ? ` <span class="text-gray-300" title="최근 1시간 안에 조회한 결과입니다">· 이전 조회 결과</span> <button onclick="loadHistory(false,true)" class="text-xs text-gray-400 hover:text-blue-500 underline ml-1">다시 조회</button>`
             : '';
         let html = `<p class="text-xs text-gray-400 mb-1">총 ${data.items.length}건 조회됨 (최신순)${badgeStr}${cachedNote}</p>${pblncWarn}`;
         html += `<div class="overflow-x-auto mt-2"><table class="w-full text-sm border-collapse">
@@ -1483,7 +1488,7 @@ function _showLoading(msg) {
 
 async function _pollResult(tenderId, generation) {
     try {
-        const resp = await fetch(`/api/tender/${tenderId}/analyze`);
+        const resp = await fetch(`/api/tender/${tenderId}/analyze?poll=1`);
         const data = await resp.json();
 
         // 이전 세대의 stale 응답 무시 (카운트다운 시작 후 오래된 fetch가 돌아오는 경우 방지)
@@ -1573,23 +1578,26 @@ async function runAnalysis(tenderId, force = false) {
     }
 }
 
-function _renderResult(data, tenderId) {
+function _renderResult(data, tenderId, collapsed = false) {
     const resultDiv = document.getElementById('analysis-result');
 
-        // 발견 파일
-        if (data.files_found && data.files_found.length > 0) {
-            document.getElementById('files-list').innerHTML = data.files_found
-                .map(n => `<span class="text-xs bg-gray-100 text-gray-700 px-2 py-1 rounded border">${safeHtml(n)}</span>`)
-                .join('');
-            document.getElementById('files-section').classList.remove('hidden');
-        }
+    const title = document.getElementById('analysis-title');
+    title.textContent = data.analysis_title || '첨부파일 AI 분석';
+    const label = data.cached ? '저장된 분석 결과' : '분석 결과';
+    document.getElementById('analysis-result-summary').textContent =
+        data.analysis_date ? label + ' · ' + data.analysis_date : label;
+    resultDiv.open = !collapsed;
 
-        // 캐시 / 모델 배지
-        if (data.cached) {
-            const cb = document.getElementById('cache-badge');
-            cb.classList.remove('hidden');
-            if (data.cached_at) cb.title = '캐시일시: ' + data.cached_at;
-        }
+    // 재분석 결과로 바뀔 때 이전 파일·모델·요약 카드가 남지 않도록 한다.
+    for (const id of ['files-section', 'model-badge', 'key-info-bar', 'key-contract', 'key-budget',
+                      'rule-section', 'gemini-tabs', 'no-gemini-notice']) {
+        document.getElementById(id).classList.add('hidden');
+    }
+    const files = data.files_read || [];
+    document.getElementById('files-list').innerHTML = files
+        .map(n => `<span class="text-xs bg-gray-100 text-gray-700 px-2 py-1 rounded border">${safeHtml(n)}</span>`)
+        .join('');
+    if (files.length) document.getElementById('files-section').classList.remove('hidden');
 
         // Gemini 4개 섹션 탭
         const gs = data.gemini_sections;
@@ -1665,4 +1673,10 @@ function _renderResult(data, tenderId) {
 
         resultDiv.classList.remove('hidden');
         _resetBtn(tenderId);
+}
+
+// 상세 화면에 포함된 완료 결과는 분석 API를 호출하지 않고 접힌 상태로 복원한다.
+const savedAnalysis = document.getElementById('saved-analysis');
+if (savedAnalysis) {
+    _renderResult(JSON.parse(savedAnalysis.textContent), TENDER_ID, true);
 }

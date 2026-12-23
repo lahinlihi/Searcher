@@ -21,19 +21,19 @@ def _run(expr):
 
 def test_score_tip_with_case():
     assert _run("m.hsScoreTip(83.7, {keyword: 36.9, type: 25, case: 79, agency: null, base: 88.4})") == \
-        '적합도 83.7 = 키워드·유형 88.4 와 담은 공고 닮음 79.0 의 평균'
+        '적합도 83.7 · 담은 공고와 닮음 79.0'
 
 
 def test_score_tip_without_case():
     assert _run("m.hsScoreTip(78.6, {keyword: 30, type: 25, case: null, agency: null, base: 78.6})") == \
-        '적합도 78.6 = 키워드·유형 78.6'
+        '적합도 78.6'
 
 
 def test_score_tip_never_mentions_agency():
     """발주처는 점수에 들어가지 않는다 — 구성 설명에도 나오지 않는다."""
     for mark in ('key', 'low'):
         tip = _run(f"m.hsScoreTip(78.6, {{keyword: 30, type: 25, case: null, agency: '{mark}', base: 78.6}})")
-        assert tip == '적합도 78.6 = 키워드·유형 78.6'
+        assert tip == '적합도 78.6'
 
 
 def test_score_tip_without_score_or_breakdown():
@@ -102,3 +102,9 @@ def test_dday_distinguishes_past_today_future_and_missing():
     # 시간 차이가 24시간 이내라도 날짜가 다르면 내일이다.
     assert _run("""m.hsDday({deadline_date:'2026-12-23T10:00:00',days_left:0},
                              new Date('2026-12-22T23:00:00+09:00')).label""") == 'D-1'
+
+
+def test_score_tip_names_actual_matches_and_type():
+    tip = _run("m.hsScoreTip(60.2, {base:60.2,case:null,type:25}, [{keyword:'AI'},{keyword:'교육'}], '교육운영')")
+    assert tip == '적합도 60.2 · 관심 키워드 AI, 교육 · 사업 유형 교육운영'
+    assert _run("m.hsScoreTip(51, {base:51,type:0,case:null}, [], '기타')") == '적합도 51.0 · 일치한 관심 키워드 없음'

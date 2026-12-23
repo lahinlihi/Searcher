@@ -102,9 +102,9 @@ function renderReviewList() {
 function renderReviewCard(tender) {
     const daysLeft = tender.days_left;
     const isExpired = daysLeft !== null && daysLeft < 0;
-    const deadlineText = daysLeft !== null ? hsDday(tender).label : '-';
-    const deadlineClass = isExpired ? 'text-gray-400' : (daysLeft <= 2 ? 'text-red-600 font-semibold' : 'text-gray-600');
-    const price = tender.estimated_price ? formatPrice(tender.estimated_price) : '미정';
+    const deadlineText = hsDday(tender).label;
+    const deadlineClass = isExpired ? 'text-gray-400' : (daysLeft != null && daysLeft <= 2 ? 'text-red-600 font-semibold' : 'text-gray-600');
+    const price = hsPrice(hsHeadlinePrice(tender));
     const statusBadge = tender.status === '사전규격'
         ? '<span class="tender-status-badge tender-status-pre">사전규격</span>'
         : '<span class="tender-status-badge tender-status-normal">일반</span>';
@@ -153,17 +153,6 @@ function renderReviewCard(tender) {
                 <p class="mt-0.5 text-gray-600 line-clamp-2">${escapeHtml(latestMemo.content)}</p>
             </div>` : ''}
         </div>`;
-}
-
-function formatPrice(price) {
-    if (!price) return '미정';
-    price = parseInt(price);
-    const eok = Math.floor(price / 100000000);
-    const man = Math.floor((price % 100000000) / 10000);
-    if (eok > 0 && man > 0) return `${eok}억 ${man}만원`;
-    if (eok > 0) return `${eok}억원`;
-    if (man > 0) return `${man}만원`;
-    return price.toLocaleString() + '원';
 }
 
 function escapeHtml(s) {
