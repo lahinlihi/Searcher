@@ -69,12 +69,31 @@ def test_partial_coverage_and_agency_search(api, login, make_user):
         c.execute("""INSERT INTO award_fetch_windows (api,window_start,window_end,status,rows_saved,error)
                      VALUES ('contract','2026-12-16','2026-12-22','partial',2,'drift')""")
     html = api.get('/awards').get_data(as_text=True)
-    assert '2026-12-16 ~ 12-22 자료' in html and '계속 채우는 중' in html
+    assert '2026-12-16 ~ 12-16 자료' in html and '계속 채우는 중' in html
     assert '수집 준비 중' not in html and 'drift' not in html
-    assert api.get('/api/awards/agencies?q=한강').json['items'] == [{'name': AGENCY}]
+    assert api.get('/api/awards/agencies?q=한강').json['items'] == [{'name': AGENCY, 'contract_count': 1}]
     result = api.get('/api/awards/agency?name=서울시&per_page=1&company_page=4').json
     assert (result['total'], result['company_total'], result['company_page']) == (1, 4, 4)
     assert result['items'][0]['change_order'] == 2
-    assert result['companies'][0]['unknown_amount'] == 1200
+    assert result['companies'][0]['total_amount'] == 132
     assert api.get('/api/awards/agency?name=서울시&company_page=0').status_code == 400
     assert api.get('/api/awards/agency?name=서울시&company_page=x').status_code == 400
+
+
+def test_filtered_lists_and_real_event_dates(api, login, make_user):
+    login(make_user())
+    with db.connect() as c:
+        db.save(c, 'award', award(fnlSucsfDate='20261223', sucsfbidAmt='100000000'))
+        db.save(c, 'contract', contract(totCntrctAmt='500000000'))
+        c.execute("""INSERT INTO award_fetch_windows (api,window_start,window_end,status,rows_saved)
+                     VALUES ('award','2026-12-16','2026-12-22','done',1)""")
+    html = api.get('/awards').get_data(as_text=True)
+    assert '2026-12-23' in html and '12-22' not in html
+    base = '/api/awards/'
+    for target in ['companies?q=부린', 'agencies?q=한강', 'company/' + BIZ + '?page=1', 'agency?code=1482034']:
+        assert api.get(base + target + '&year=2026&min_amount=5').json['total'] == 1
+        empty = api.get(base + target + '&year=2025')
+        assert empty.status_code == 200 and empty.json['total'] == 0
+        assert '12-23' in empty.json['range']
+        for bad in ('year=20', 'year=abc', 'min_amount=2', 'min_amount=-1'):
+            assert api.get(base + target + '&' + bad).status_code == 400

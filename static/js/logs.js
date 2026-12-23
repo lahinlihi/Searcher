@@ -263,7 +263,7 @@ async function loadNoticeAudit() {
 }
 
 function awardReason(reason) {
-    if (reason === 'drift') return '수집 중 새로 등록된 건이 있어 다음 회차에 다시 확인합니다.';
+    if (reason === 'drift') return '받은 고유 행 수가 총건수보다 적어 다음 회차에 다시 확인합니다.';
     if (reason === 'totalCount 불일치') return '조회 중 전체 건수가 줄었거나 응답 건수가 맞지 않습니다.';
     if (reason === 'totalCount 형식 오류') return '응답에서 전체 건수를 읽을 수 없습니다.';
     if (reason === 'HTTP 429') return '요청 한도에 도달했습니다 (HTTP 429).';
@@ -285,7 +285,10 @@ async function loadAwardCoverage() {
             const period = ranges.map(pair => pair.join(' ~ ')).join(', ') ||
                 (data[api].has_data ? '저장 자료의 기간 확인 중' : '저장된 자료 없음');
             const state = run?.status === 'done' ? '완료' : statusNames[run?.status] || '확인 필요';
-            return [label + ' · ' + period, '완료 ' + done + '회 · 미완료 ' + partial + '회',
+            const dates = data[api].event_range;
+            return [label + ' · 조회 구간 ' + period, dates?.[0] && '실적일 ' + dates.join(' ~ '),
+                '완료 ' + done + '회 · 미완료 ' + partial + '회',
+                '완료 중 총건수 미달 확정 ' + num(data[api].settled_short || 0) + '개 기간',
                 run && '최근 실행 ' + run.started_at + ' · ' + state + ' · 저장 ' + num(run.rows_saved) + '건 · 신규 ' + num(run.new_rows) + '건',
                 run?.skipped_rows > 0 && '최근 실행에서 건너뛴 항목 ' + num(run.skipped_rows) + '건',
                 data[api].unparsed_rows > 0 && '업체·기관 미판독 계약 ' + num(data[api].unparsed_rows) + '건',

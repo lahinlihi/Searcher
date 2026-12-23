@@ -1,3 +1,4 @@
+import sqlite3
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -221,3 +222,50 @@ class AwardDatabaseTests(unittest.TestCase):
             for key in ('bidNtceOrd', 'bidClsfcNo', 'rbidNo'):
                 assert db.save(c, 'award', award(**{key: '2'})) == 1
             assert sorted(r[0] for r in c.execute('select amount from award_results')) == [1100]*3 + [1300]
+
+    def test_agency_counts_migration_and_reopen_with_replacements_and_identity_repair(self):
+        from award_queries import agencies
+
+        def counts(c):
+            return {r['name']: r['contract_count'] for r in agencies(c, '기관', 1, 20)['items']}
+
+        with db.connect(self.path) as c:
+            db.save(c, 'contract', contract('old', dminsttList=DEMAND.replace(AGENCY, '옛기관') * 2))
+            db.save(c, 'contract', contract('new', dcsnCntrctNo=BASE+'02',
+                                            dminsttList=DEMAND.replace(AGENCY, '새기관') * 2))
+            db.save(c, 'award', award(dminsttNm='낙찰기관'))
+            c.execute('DROP TABLE agency_activity')
+            c.execute('ALTER TABLE award_fetch_windows DROP COLUMN settlement_key')
+        for _ in range(2):
+            with db.connect(self.path) as c:
+                self.assertEqual(counts(c), {'옛기관': 1, '새기관': 1, '낙찰기관': 0})
+        with db.connect(self.path) as c:
+            db.save(c, 'contract', contract('old', dcsnCntrctNo=BASE+'00'))
+            self.assertEqual(counts(c), {'새기관': 1, '낙찰기관': 0})
+            db.save(c, 'contract', contract('new', chgDt='20261224', dcsnCntrctNo=BASE+'02',
+                                           dminsttList=DEMAND.replace(AGENCY, '복구기관'), corpList='[1^미판독]'))
+            self.assertEqual(counts(c), {'낙찰기관': 0})
+            c.execute("UPDATE contracts SET corp_list_raw='' WHERE contract_no='new'")
+            self.assertEqual(db.reparse(c), 1)
+            self.assertEqual(counts(c), {'복구기관': 1, '낙찰기관': 0})
+
+    def test_parallel_first_open_of_non_wal_copy_populates_counts_once(self):
+        with db.connect(self.path) as c:
+            db.save(c, 'contract', contract())
+            c.execute('DROP TABLE agency_activity')
+        raw = sqlite3.connect(self.path)
+        try:
+            raw.execute('PRAGMA journal_mode=DELETE')
+        finally:
+            raw.close()
+        gate = Barrier(4)
+
+        def open_copy():
+            gate.wait(timeout=10)
+            with db.connect(self.path) as c:
+                return (c.execute('PRAGMA journal_mode').fetchone()[0],
+                        c.execute('SELECT sum(entries) FROM agency_activity').fetchone()[0])
+
+        with ThreadPoolExecutor(4) as pool:
+            opens = [pool.submit(open_copy) for _ in range(4)]
+            self.assertEqual([f.result() for f in opens], [('wal', 2)] * 4)

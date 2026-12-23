@@ -332,3 +332,40 @@ class CollectorTests(unittest.TestCase):
         self.assertNotIn('dummy-credential', out.getvalue())
         self.assertFalse(self.path.exists())
         self.assertEqual(self.get.call_count, 1)
+
+    def test_settlement_needs_two_complete_reads_with_the_same_source_identities(self):
+        end = date.today() - 31 * store.DAY
+        counts = []
+        for rows in (['A', 'B', 'B'], ['A', 'C', 'C'], ['A', 'C', 'C'], ['A', 'C', 'C']):
+            self.get.return_value = response([award(k) for k in rows], 3)
+            counts.append(store.fetch_window('award', end - store.SPAN, end)['status'])
+        self.assertEqual(counts, ['partial', 'partial', 'done', 'done'])
+        with db.connect(self.path) as c:
+            self.assertEqual(queries.coverage(c)['award']['settled_short'], 1)
+        self.get.return_value = response([award(k) for k in 'ABC'], 3)
+        store.fetch_window('award', end - store.SPAN, end)
+        with db.connect(self.path) as c:
+            self.assertEqual(queries.coverage(c)['award']['settled_short'], 0)
+
+    def test_old_truncated_or_empty_positive_pages_never_settle(self):
+        end = date.today() - 31 * store.DAY
+        for items in ([], [award()]):
+            self.get.return_value = response(items, 2)
+            for _ in range(2):
+                result = store.fetch_window('award', end - store.SPAN, end)
+                self.assertEqual((result['status'], result['error']), ('partial', 'drift'))
+
+    def test_missing_items_is_only_valid_for_zero_on_the_requested_page(self):
+        for total, page, reason in [(1, 1, '항목 형식'), (0, 2, '쪽 번호')]:
+            reply = response([], total, pageNo=page)
+            del reply.json()['response']['body']['items']
+            with self.assertRaisesRegex(store.StopRun, reason):
+                store._decode(reply, 1)
+
+    def test_zero_cannot_override_saved_rows_and_30_days_is_still_recent(self):
+        end = date.today() - 31 * store.DAY
+        self.get.side_effect = [response([award()])] + [response([], 0)] * 4
+        store.fetch_window('award', end - store.SPAN, end)
+        for last in (end, end + store.DAY):
+            for _ in range(2):
+                self.assertEqual(store.fetch_window('award', last - store.SPAN, last)['status'], 'partial')

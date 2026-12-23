@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 import re
 import sqlite3
+import time
 from urllib.parse import parse_qs, urlsplit
 
 DB_PATH = Path(__file__).resolve().parent / 'data' / 'awards.db'
@@ -22,6 +23,8 @@ CREATE INDEX IF NOT EXISTS award_winner ON award_results(winner_name COLLATE NOC
 CREATE INDEX IF NOT EXISTS award_agency ON award_results(agency_code);
 CREATE INDEX IF NOT EXISTS award_agency_name ON award_results(agency_name);
 CREATE INDEX IF NOT EXISTS award_date ON award_results(final_date);
+CREATE INDEX IF NOT EXISTS award_event_date
+    ON award_results(coalesce(nullif(final_date,''),substr(opening_at,1,10)));
 CREATE TABLE IF NOT EXISTS contracts (
     contract_no TEXT PRIMARY KEY NOT NULL, name TEXT, business_division TEXT, method TEXT,
     conclusion_date TEXT, period TEXT, total_amount INTEGER, this_term_amount INTEGER,
@@ -53,7 +56,7 @@ CREATE TABLE IF NOT EXISTS award_fetch_windows (
     status TEXT NOT NULL, total_count INTEGER, rows_saved INTEGER DEFAULT 0,
     new_rows INTEGER DEFAULT 0, pages INTEGER DEFAULT 0, started_at TEXT,
     finished_at TEXT, error TEXT, skipped_rows INTEGER NOT NULL DEFAULT 0,
-    has_saved INTEGER NOT NULL DEFAULT 0,
+    has_saved INTEGER NOT NULL DEFAULT 0, settlement_key TEXT,
     PRIMARY KEY(api, window_start, window_end)
 );
 """
@@ -62,7 +65,8 @@ CREATE TABLE IF NOT EXISTS award_fetch_windows (
 _UPGRADES = {
     'contracts': {'unparsed': 'INTEGER NOT NULL DEFAULT 0', 'decided_no': "TEXT NOT NULL DEFAULT ''",
                   'base_no': "TEXT NOT NULL DEFAULT ''", 'change_order': 'INTEGER NOT NULL DEFAULT 0'},
-    'award_fetch_windows': {'skipped_rows': 'INTEGER NOT NULL DEFAULT 0', 'has_saved': 'INTEGER NOT NULL DEFAULT 0'},
+    'award_fetch_windows': {'skipped_rows': 'INTEGER NOT NULL DEFAULT 0', 'has_saved': 'INTEGER NOT NULL DEFAULT 0',
+                            'settlement_key': 'TEXT'},
 }
 
 # 업체·수요기관 후보에서 시작해 해당 기본번호 안에서만 찾는다. 전체 이력에 순위를 매기지 않는다.
@@ -137,12 +141,89 @@ def _upgrade(c):
         for table, key, definition in missing:
             c.execute(f'ALTER TABLE {table} ADD COLUMN {key} {definition}')
         if any(key in ('decided_no', 'base_no', 'change_order') for _, key, _ in missing):
+            c.execute('DROP TABLE IF EXISTS agency_activity')
             rows = c.execute('SELECT contract_no, decided_no, detail_url FROM contracts ORDER BY rowid')
             while batch := rows.fetchmany(1000):
                 c.executemany('UPDATE contracts SET decided_no=?, base_no=?, change_order=? WHERE contract_no=?',
                               [(*_identity(no, decided, url or ''), no) for no, decided, url in batch])
         if not _has_names(c):
             _index_names(c)
+
+
+# 목록에 표시하는 날짜·금액을 필터와 기관 검색 집계에서도 그대로 쓴다.
+CONTRACT_AMOUNT = 'CASE WHEN c.total_amount>0 THEN c.total_amount ELSE c.this_term_amount END'
+AWARD_DATE = "coalesce(nullif(a.final_date,''),substr(a.opening_at,1,10))"
+AMOUNT_LEVELS = (1, 5, 10, 50)
+
+
+def _band(amount):
+    return 'CASE ' + ' '.join(f'WHEN {amount}>={n * 100_000_000} THEN {n}'
+                              for n in reversed(AMOUNT_LEVELS)) + ' ELSE 0 END'
+
+
+# 같은 계약에 같은 수요기관이 두 번 나와도 한 건이다. 낙찰은 분류·재입찰별로 한 건이다.
+_ACTIVITY = {
+    'contract': f"""SELECT c.contract_no, d.name, coalesce(substr(c.conclusion_date,1,4),''),
+                           {_band(CONTRACT_AMOUNT)}
+                    FROM current_contracts c CROSS JOIN contract_demand_agencies d USING(contract_no)
+                    WHERE d.name<>'' AND NOT EXISTS (
+                        SELECT 1 FROM contract_demand_agencies x WHERE x.contract_no=d.contract_no
+                        AND x.position<d.position AND x.name=d.name)""",
+    'award': f"""SELECT a.rowid, a.agency_name, coalesce(substr({AWARD_DATE},1,4),''), {_band('a.amount')}
+                 FROM award_results a WHERE a.agency_name<>''""",
+}
+
+
+def _upgrade_activity(c):
+    def exists():
+        return c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agency_activity'").fetchone()
+
+    if exists():
+        return
+    # 500만 행의 최초 집계는 일반 잠금 대기(10초)보다 길 수 있다.
+    with c:
+        c.execute('PRAGMA busy_timeout=120000')
+        c.execute('BEGIN IMMEDIATE')
+        c.execute('PRAGMA busy_timeout=10000')
+        if exists():
+            return
+        c.execute("""CREATE TABLE agency_activity (
+            name TEXT NOT NULL, year TEXT NOT NULL, band INTEGER NOT NULL, kind TEXT NOT NULL,
+            entries INTEGER NOT NULL, PRIMARY KEY(name,year,band,kind)) WITHOUT ROWID""")
+        for api, sql in _ACTIVITY.items():
+            c.execute(f"""WITH events(id,name,year,band) AS ({sql})
+                          INSERT INTO agency_activity SELECT name,year,band,?,count(*)
+                          FROM events GROUP BY name,year,band""", (api,))
+
+
+@contextmanager
+def _track_activity(c, api, data):
+    """원본 저장과 같은 트랜잭션에서 바뀐 기본번호(이전 번호 포함)나 낙찰 한 건만 대조한다."""
+    if not c.in_transaction:
+        c.execute('BEGIN IMMEDIATE')
+    if api == 'contract':
+        old = c.execute('SELECT base_no FROM contracts WHERE contract_no=:contract_no', data).fetchone()
+        params = dict(data, old_base=old[0] if old else data['base_no'])
+        condition = 'c.base_no IN (:base_no,:old_base)'
+    else:
+        params = data
+        condition = ('a.notice_no=:notice_no AND a.notice_order=:notice_order AND '
+                     'a.classification_no=:classification_no AND a.rebid_no=:rebid_no')
+
+    def snapshot():
+        return set(map(tuple, c.execute(_ACTIVITY[api] + ' AND ' + condition, params)))
+
+    before = snapshot()
+    yield
+    after = snapshot()
+    for _, name, year, band in before - after:
+        key = (name, year, band, api)
+        where = 'WHERE name=? AND year=? AND band=? AND kind=?'
+        c.execute('UPDATE agency_activity SET entries=entries-1 ' + where, key)
+        c.execute('DELETE FROM agency_activity ' + where + ' AND entries=0', key)
+    for _, name, year, band in after - before:
+        c.execute("""INSERT INTO agency_activity VALUES(?,?,?,?,1)
+                     ON CONFLICT DO UPDATE SET entries=entries+1""", (name, year, band, api))
 
 
 class _ShareTotal:
@@ -168,10 +249,19 @@ def connect(path=None):
         c.row_factory = sqlite3.Row
         c.create_aggregate('share_total', 2, _ShareTotal)
         c.execute('PRAGMA foreign_keys=ON')
-        c.execute('PRAGMA journal_mode=WAL')
+        # WAL이 아닌 사본을 동시에 열면 모드 전환에서 busy_timeout 없이 즉시 실패할 수 있다.
+        for attempt in range(4):
+            try:
+                c.execute('PRAGMA journal_mode=WAL')
+                break
+            except sqlite3.OperationalError as exc:
+                if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY or attempt == 3:
+                    raise
+                time.sleep(0.05)
         c.executescript(_SCHEMA)
         _upgrade(c)
         c.executescript(_CURRENT)
+        _upgrade_activity(c)
         with c:
             yield c
     finally:
@@ -319,8 +409,8 @@ def _replace_children(c, no, parties, agencies, *, inserted=False):
 def reparse(c):
     """저장한 원문으로 미판독 계약만 다시 읽는다. 양쪽 모두 복구한 계약 수를 반환한다."""
     recovered = 0
-    pending = c.execute('SELECT contract_no, corp_list_raw, demand_list_raw FROM contracts WHERE unparsed=1')
-    for no, corp, demand in pending.fetchall():
+    pending = c.execute('SELECT contract_no, base_no, corp_list_raw, demand_list_raw FROM contracts WHERE unparsed=1')
+    for no, base, corp, demand in pending.fetchall():
         parties, _, bad_corp = _parse_list(corp, corp=True)
         agencies, _, bad_demand = _parse_list(demand, corp=False)
         if bad_corp or bad_demand:
@@ -328,7 +418,8 @@ def reparse(c):
         # 판독 중 새 버전으로 교체된 계약은 덮어쓰지 않는다.
         if c.execute("""UPDATE contracts SET unparsed=0 WHERE contract_no=? AND unparsed=1
                         AND corp_list_raw=? AND demand_list_raw=?""", (no, corp, demand)).rowcount:
-            _replace_children(c, no, parties, agencies)
+            with _track_activity(c, 'contract', dict(contract_no=no, base_no=base)):
+                _replace_children(c, no, parties, agencies)
             recovered += 1
     return recovered
 
@@ -350,9 +441,17 @@ def save(c, api, row):
         version = 'max(registered_at,changed_at)'
     else:
         raise ValueError('unknown api')
-    cols = list(data)
     if not data[keys[0]]:
         raise InvalidItem('missing record id')
+    with _track_activity(c, api, data):
+        inserted, changed = _upsert(c, table, data, keys, version)
+        if api == 'contract' and changed:
+            _replace_children(c, data['contract_no'], parties, agencies, inserted=inserted)
+        return inserted
+
+
+def _upsert(c, table, data, keys, version):
+    cols = list(data)
     # SQL 식별자는 위의 고정 매핑에서만 온다. INSERT와 UPDATE를 구분해 신규 건수를 센다.
     inserted = c.execute(
         f"INSERT INTO {table} ({','.join(cols)}) VALUES ({','.join(':'+k for k in cols)}) "
@@ -362,12 +461,10 @@ def save(c, api, row):
         match = ' AND '.join(f'{k}=:{k}' for k in keys)
         data['version'] = max(data['registered_at'], data.get('changed_at', ''))
         if not c.execute(f'UPDATE {table} SET {changes} WHERE {match} AND {version}<:version', data).rowcount:
-            if api == 'contract' and data['decided_no']:
+            if table == 'contracts' and data['decided_no']:
                 # 구버전 DB가 상세 주소도 보관하지 못한 경우 같은 버전의 재수집으로 보완한다.
                 c.execute("""UPDATE contracts SET decided_no=:decided_no, base_no=:base_no,
                              change_order=:change_order WHERE contract_no=:contract_no AND decided_no=''
                              AND max(registered_at,changed_at)=:version""", data)
-            return 0
-    if api == 'contract':
-        _replace_children(c, data['contract_no'], parties, agencies, inserted=inserted)
-    return inserted
+            return 0, False
+    return inserted, True

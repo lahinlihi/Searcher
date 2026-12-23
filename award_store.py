@@ -3,6 +3,7 @@ import argparse
 import calendar
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -112,9 +113,9 @@ def _record(c, result):
     # 같은 기간을 다시 읽다가 첫 쪽에서 중단돼도 기존 저장분은 여전히 조회할 수 있다.
     c.execute("""INSERT OR REPLACE INTO award_fetch_windows
                  (api,window_start,window_end,status,total_count,rows_saved,new_rows,skipped_rows,
-                  pages,started_at,finished_at,error,has_saved)
+                  pages,started_at,finished_at,error,settlement_key,has_saved)
                  VALUES (:api,:window_start,:window_end,:status,:total_count,:rows_saved,:new_rows,
-                         :skipped_rows,:pages,:started_at,:finished_at,:error,
+                         :skipped_rows,:pages,:started_at,:finished_at,:error,:settlement_key,
                          :rows_saved>0 OR EXISTS (
                             SELECT 1 FROM award_fetch_windows WHERE api=:api AND window_start=:window_start
                             AND window_end=:window_end AND (rows_saved>0 OR has_saved=1)))""", result)
@@ -125,7 +126,7 @@ def _save_items(c, api, items):
     title_key = 'cntrctNm' if api == 'contract' else 'bidNtceNm'
     keys = (('untyCntrctNo', 'rgstDt', 'chgDt') if api == 'contract' else
             ('bidNtceNo', 'bidNtceOrd', 'bidClsfcNo', 'rbidNo', 'rgstDt'))
-    identities = set()
+    identities = []
     added = skipped = 0
     for item in items:
         try:
@@ -137,8 +138,8 @@ def _save_items(c, api, items):
                 raise StopRun('항목 형식 오류') from None
             skipped += 1
             continue
-        identities.add(tuple(str(item.get(k, '')) for k in keys))
-    return frozenset(identities), added, skipped
+        identities.append(tuple(str(item.get(k, '')) for k in keys))
+    return identities, added, skipped
 
 
 class _Run:
@@ -169,11 +170,10 @@ class _Run:
     def collect(self, api, start, end):
         r = dict(api=api, window_start=start.isoformat(), window_end=end.isoformat(),
                  status='running', total_count=None, rows_saved=0, new_rows=0, skipped_rows=0, pages=0,
-                 started_at=_now(), finished_at=None, error=None)
-        previous = self.conn.execute("""SELECT error,total_count,rows_saved FROM award_fetch_windows
+                 started_at=_now(), finished_at=None, error=None, settlement_key=None)
+        previous = self.conn.execute("""SELECT settlement_key,has_saved,rows_saved FROM award_fetch_windows
                                         WHERE api=? AND window_start=? AND window_end=?""",
                                      (api, r['window_start'], r['window_end'])).fetchone()
-        previous = tuple(previous) if previous else None
         with self.conn:
             _record(self.conn, r)
         try:
@@ -189,8 +189,10 @@ class _Run:
         except (ValueError, TypeError, OverflowError, sqlite3.Error):
             r['error'] = '항목 형식 또는 저장 오류'
             self.stopped = True
-        # 지난 기간은 건수가 더 변하지 않는다. 다시 읽어도 같은 결과면(원자료 중복 1건, 0건 기간) 확정하고 매일 재조회하지 않는다.
-        if (r['error'] in SETTLED and previous == (r['error'], r['total_count'], r['rows_saved'])
+        # 같은 건수라도 다른 번호가 들어오거나 응답이 잘렸으면 확정하지 않는다.
+        # 재조회가 실패해도 has_saved가 남으므로 이전 적재분과 모순되는 0건도 걸러낸다.
+        if (r['settlement_key'] and previous and previous['settlement_key'] == r['settlement_key']
+                and (r['total_count'] or not (previous['has_saved'] or previous['rows_saved']))
                 and (date.today() - end).days > SETTLE_DAYS):
             log.info('수주 이력 %s %s~%s 재조회 결과 동일(%s), 확정', api, start, end, r['error'])
             r['error'] = None
@@ -206,6 +208,7 @@ class _Run:
     def _pages(self, r, api, start, end):
         seen = set()
         seen_pages = set()
+        received = []
         while True:
             total, items = self.request(api, start, end, r['pages'] + 1)
             if r['total_count'] is not None and total < r['total_count']:
@@ -225,9 +228,11 @@ class _Run:
                     r['skipped_rows'] += skipped
                     raise StopRun('저장 불가 계약 1% 초과, 항목 형식 변경 확인 필요')
                 # 지연 등록으로 쪽 경계가 밀릴 수 있다. 같은 버전은 한 번 세고 쪽 전체가 반복되면 중단한다.
-                if identities in seen_pages:
+                page_ids = frozenset(identities)
+                if page_ids in seen_pages:
                     raise StopRun('같은 번호와 등록·변경 시각 반복')
-                seen_pages.add(identities)
+                seen_pages.add(page_ids)
+                received.extend(identities)
                 seen.update(identities)
                 saved = dict(r, pages=r['pages'] + 1, rows_saved=len(seen),
                              new_rows=r['new_rows'] + added, skipped_rows=r['skipped_rows'] + skipped)
@@ -237,6 +242,10 @@ class _Run:
                 break
         if r['rows_saved'] + r['skipped_rows'] < total:
             r['error'] = 'drift'
+        # 원천 행을 모두 받았고 중복만 있는 경우 또는 실제 0건만 후보로 남긴다.
+        # 순서와 무관하게 번호·등록/변경 시각 및 중복 횟수를 대조한다.
+        if r['error'] in SETTLED and len(received) == total and not r['skipped_rows']:
+            r['settlement_key'] = hashlib.sha256(json.dumps(sorted(received)).encode()).hexdigest()
 
 
 def _execute(windows, path=None):

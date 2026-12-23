@@ -9,7 +9,9 @@ function setup(fetch, search = '') {
         return elements[id] ??= {
             value:'', textContent:'', innerHTML:'', hidden:false, dataset:{},
             addEventListener(event, callback) { this[event] = callback; },
-            focus() {}
+            focus(options) { this.focused = true; this.focusOptions = options; },
+            scrollIntoView(options) { this.scroll = options; },
+            animate() { this.flashed = true; }
         };
     }};
     const read = name => fs.readFileSync(path.resolve(__dirname, '../static/js', name + '.js'), 'utf8');
@@ -95,6 +97,7 @@ test('blank, empty storage and no matches within saved coverage are distinct', a
     await ui.submit('   ');
     assert.match(status.textContent, /입력하세요/);
     assert.equal(calls, 0);
+    assert.ok(ui.elements['award-query'].focused && ui.elements['award-query'].flashed);
     await ui.submit('부린');
     assert.match(status.textContent, /아직 자료가 없습니다/);
     status.dataset.range = '계약 2026-12-16 ~ 12-22';
@@ -107,14 +110,14 @@ test('blank, empty storage and no matches within saved coverage are distinct', a
 });
 
 test('current version, separate unknown amounts, whole won and clickable agency names', async () => {
-    const s = {...company,total_amount:185934051728.95,unknown_count:1,unknown_amount:3800000000};
+    const s = {...company,contract_count:2,total_amount:185934051728.95,unknown_count:1,unknown_amount:3800000000};
     const ui = setup(async () => response({...page,summary:s,by_year:[{year:'2025',count:1,amount:null,
         unknown_count:1,unknown_amount:3800000000}],top_agencies:[{name:'<기관>',count:1}],top_classifications:[],
         items:[{kind:'contract',amount:3800000000,change_order:2,participation:'분담',share:0,
             agencies:['서울시, 본청','<기관>']},{kind:'contract',participation:'공동',share:54.13}]}));
     await ui.click({bizno:company.bizno});
-    for (const text of ['185,934,051,729원','지분 미상 1건 · 계약 금액 합계 38억 / 3,800,000,000원',
-        '변경 2차','분담 · 지분 미상','공동 · 지분 54.13%','data-agency="서울시, 본청"','data-agency="&lt;기관&gt;"']) {
+    for (const text of ['185,934,051,729원','지분 미공개 1건 · 공동수급체 전체 계약 금액 38억 / 3,800,000,000원',
+        '변경 2차','분담 · 지분 미공개','공동 · 지분 54.13%','data-agency="서울시, 본청"','data-agency="&lt;기관&gt;"']) {
         assert.ok(ui.html().includes(text), text);
     }
     assert.doesNotMatch(ui.html(), /지분 0%|\.95원|정보가 없으면 전액/);
@@ -126,9 +129,10 @@ test('agency mode, two pagers, drilldown and popstate keep the address and ignor
     let finish;
     const ui = setup(async url => {
         urls.push(url);
-        if (url.includes('agencies')) return response({...page,items:[{name}]});
+        if (url.includes('agencies')) return response({...page,items:[{name,contract_count:32}]});
         if (url.includes('companies')) return new Promise(resolve => { finish = resolve; });
-        return response({...page,companies:[{...company,unknown_count:1,unknown_amount:3800000000}],
+        return response({...page,summary:{contract_count:32,award_count:4,total_amount:3800000000,
+            start_date:'2021-12-30',end_date:'2026-12-23'},companies:[{...company,unknown_count:1,unknown_amount:3800000000}],
             company_total:3,company_page:1,items:[{kind:'contract',name:'사업',amount:3800000000,
                 parties:[{...company,participation:'분담',share:null}]}]});
     });
@@ -138,17 +142,26 @@ test('agency mode, two pagers, drilldown and popstate keep the address and ignor
     await ui.submit('서울 &');
     assert.match(urls.at(-1), /\/agencies\?/);
     assert.ok(ui.html().includes('data-agency="서울시, 본청 &amp; &lt;부서&gt;"'));
+    assert.match(ui.html(), /계약 32건/);
     const search = ui.pushed.at(-1);
     await ui.click({agency:name});
     const endpoint = new URL(urls.at(-1),'https://local');
     assert.equal(endpoint.pathname, '/api/awards/agency');
     assert.equal(endpoint.searchParams.get('name'), name);
     assert.match(ui.html(), /최근 계약 2026-12-16/);
-    assert.match(ui.html(), /분담 · 지분 미상/);
-    assert.match(ui.html(), /지분 미상 1건 · 계약 금액 합계/);
+    assert.match(ui.html(), /계약 32건 · 낙찰 4건/);
+    assert.match(ui.html(), /계약 전체 금액 38억/);
+    assert.match(ui.html(), /2021-12-30 ~ 2026-12-23/);
+    assert.ok(ui.html().indexOf('사업') < ui.html().indexOf('최근 계약'));
+    assert.match(ui.html(), /aria-label="계약·낙찰 쪽 이동"/);
+    assert.match(ui.html(), /aria-label="업체 순위 쪽 이동"/);
+    assert.match(ui.html(), /분담 · 지분 미공개/);
+    assert.match(ui.html(), /지분 미공개 1건 · 공동수급체 전체 계약 금액/);
     assert.match(ui.html(), /data-company-page="2"/);
     await ui.click({companyPage:'2'});
+    assert.equal(ui.elements['award-ranking'].scroll.block, 'start');
     await ui.click({page:'2'});
+    assert.equal(ui.elements['award-events'].scroll.block, 'start');
     const params = new URLSearchParams(ui.pushed.at(-1));
     assert.deepEqual(['mode','q','agency','page','company_page'].map(k => params.get(k)),
                      ['agency','서울 &',name,'2','2']);
@@ -186,6 +199,7 @@ test('a copied agency link past the last page recovers both lists without a new 
         const params = new URL(url, 'https://local').searchParams;
         const page = Number(params.get('page')), company_page = Number(params.get('company_page'));
         return response({page,company_page,total:1,company_total:2,per_page:1,
+            summary:{contract_count:1,award_count:0,total_amount:100},
             companies:company_page === 2 ? [company] : [],
             items:page === 1 ? [{kind:'contract',name:'마지막 계약',parties:[]}] : []});
     });
@@ -219,10 +233,10 @@ test('admin coverage loads only when expanded and shows gaps and failures', asyn
     let requests = 0;
     const fields = {'award-log':{open:false}, 'award-coverage':{}};
     const document = {getElementById:id => fields[id], addEventListener() {}};
-    const entry = {ranges:[['2026-12-01','2026-12-07'],['2026-12-15','2026-12-21']],
+    const entry = {event_range:['2026-12-02','2026-12-23'],ranges:[['2026-12-01','2026-12-07'],['2026-12-15','2026-12-21']],
         done:2,partial:1,last_run:{started_at:'2026-12-22',status:'partial',new_rows:10,rows_saved:25},
         last_error:'HTTP 429'};
-    const contract = {...entry, unparsed_rows:3, last_error:'drift', last_run:{...entry.last_run, skipped_rows:1}};
+    const contract = {...entry, settled_short:2, unparsed_rows:3, last_error:'drift', last_run:{...entry.last_run, skipped_rows:1}};
     const fetch = async () => { requests++; return response({award:entry,contract}); };
     const script = fs.readFileSync(path.resolve(__dirname,'../static/js/logs.js'),'utf8');
     const load = new Function('document','fetch',script + ';return loadAwardCoverage;')(document, fetch);
@@ -234,8 +248,78 @@ test('admin coverage loads only when expanded and shows gaps and failures', asyn
     for (const text of ['2026-12-07','2026-12-15','HTTP 429','신규 10건','저장 25건']) {
         assert.ok(fields['award-coverage'].textContent.includes(text));
     }
+    assert.match(fields['award-coverage'].textContent, /실적일 2026-12-02 ~ 2026-12-23/);
+    assert.match(fields['award-coverage'].textContent, /총건수 미달 확정 2개 기간/);
     assert.match(fields['award-coverage'].textContent, /미판독 계약 3건/);
     assert.match(fields['award-coverage'].textContent, /건너뛴 항목 1건/);
-    assert.match(fields['award-coverage'].textContent, /수집 중 새로 등록된 건이 있어 다음 회차에 다시 확인합니다/);
+    assert.match(fields['award-coverage'].textContent, /받은 고유 행 수가 총건수보다 적어 다음 회차에 다시 확인합니다/);
     assert.doesNotMatch(fields['award-coverage'].textContent, /drift/);
+});
+
+test('unpublished consortium total leads, earlier share and other linked members are explicit', async () => {
+    const summary = {...company, total_amount:null, unknown_count:1, unknown_amount:100000000};
+    const partners = Array.from({length:5}, (_, i) => ({name:'<동료'+i+'>',bizno:String(200+i)}));
+    const ui = setup(async () => response({...page,summary,by_year:[],top_agencies:[],top_classifications:[],
+        items:[{kind:'contract',amount:100000000,participation:'분담',share:null,partners}]}));
+    await ui.click({bizno:company.bizno});
+    assert.doesNotMatch(ui.html(), /지분 반영 금액 —|지분 미상/);
+    assert.match(ui.html(), /<strong>지분 미공개 1건 · 공동수급체 전체 계약 금액 1억/);
+    assert.match(ui.html(), /이 업체의 몫은 공개되지 않았습니다/);
+    assert.match(ui.html(), /분담 · 지분 미공개/);
+    const [visible, hidden] = ui.html().split('<details');
+    assert.match(visible, /data-bizno="202".*동료2/);
+    assert.doesNotMatch(visible, /동료3|<동료/);
+    assert.match(hidden, /2곳 더 보기/);
+    assert.match(hidden, /data-bizno="204".*&lt;동료4&gt;/);
+    await ui.click({bizno:'204'});
+    assert.equal(new URLSearchParams(ui.pushed.at(-1)).get('bizno'), '204');
+});
+
+test('award-only agency and count appear above rows and multiple winners and share source are labelled', async () => {
+    const ui = setup(async url => response({...page,summary:{...company,contract_count:url.includes('999') ? 0 : 1},
+        by_year:[],top_agencies:[{name:'낙찰기관',count:1}],top_classifications:[],
+        items:url.includes('999') ? [{kind:'award',multi_winner:true,name:'입찰'}] :
+            [{kind:'contract',share:60,share_inferred:true,participation:'공동'}]}));
+    await ui.click({bizno:'999'});
+    assert.match(ui.html(), /낙찰 1건[\s\S]*주요 수요기관[\s\S]*data-agency="낙찰기관"[\s\S]*복수 낙찰/);
+    await ui.click({bizno:company.bizno});
+    assert.ok(ui.html().includes('지분 60% (이전 차수 기준)'));
+    assert.doesNotMatch(ui.html(), /복수 낙찰/);
+});
+
+test('filters round trip through search, details, both pagers, empty result and history', async () => {
+    const urls = [];
+    const ui = setup(async url => {
+        const p = new URL(url,'https://local').searchParams;
+        urls.push(p);
+        return response({...page,total:p.get('min_amount') === '50' ? 0 : 8,summary:company,
+            company_total:8,company_page:Number(p.get('company_page') || 1),
+            by_year:[],top_agencies:[],top_classifications:[],companies:[company]});
+    });
+    await ui.submit('부린');
+    const year = ui.elements['award-year'], amount = ui.elements['award-min-amount'];
+    year.value = '2025';
+    await year.change();
+    await ui.click({page:'2'});
+    assert.equal(ui.elements['award-results'].scroll.block, 'start');
+    await ui.click({bizno:company.bizno});
+    await ui.click({agency:'서울시'});
+    await ui.click({page:'3'});
+    await ui.click({companyPage:'2'});
+    amount.value = '5';
+    await amount.change();
+    const address = ui.pushed.at(-1);
+    for (const params of [new URLSearchParams(address), urls.at(-1)]) {
+        assert.deepEqual(['year','min_amount','page','company_page'].map(k => params.get(k)), ['2025','5','1','1']);
+    }
+    amount.value = '50';
+    await amount.change();
+    assert.equal(ui.elements['award-filters'].hidden, false);
+    assert.match(ui.elements['award-status'].textContent, /조건/);
+    await ui.restore(address);
+    assert.deepEqual([year.value, amount.value], ['2025','5']);
+    await ui.click({back:'1'});
+    assert.equal(urls.at(-1).get('min_amount'), '5');
+    await ui.submit('새 검색');
+    assert.equal(urls.at(-1).has('year'), false);
 });

@@ -40,12 +40,20 @@ def _page(query, *args):
         return jsonify(error='쪽 번호와 쪽당 건수를 숫자로 입력하세요.'), 400
     if not (1 <= page <= 10_000_000 and 1 <= company_page <= 10_000_000 and 1 <= size <= 100):
         return jsonify(error='쪽 번호와 쪽당 건수(1~100)를 확인하세요.'), 400
+    year = request.args.get('year', '')
+    minimum = request.args.get('min_amount', '')
+    if year and not (len(year) == 4 and year.isascii() and year.isdigit() and year[0] != '0'):
+        return jsonify(error='연도를 네 자리 숫자로 입력하세요.'), 400
+    if minimum and minimum not in {str(n) for n in (0, *db.AMOUNT_LEVELS)}:
+        return jsonify(error='최소 금액은 전체 또는 1·5·10·50억 중에서 선택하세요.'), 400
+    options = dict(year=year, min_amount=int(minimum or 0))
+    if query is queries.agency:
+        options['company_page'] = company_page
     with db.connect() as c:
         c.execute('BEGIN')
-        options = {'company_page': company_page} if query is queries.agency else {}
         result = query(c, *args, page, size, **options)
         if result is not None and not result['total']:
-            result['range'] = _range_text(_periods(c))
+            result['range'] = _range_text(_periods(queries.event_ranges(c)))
     if result is None:
         return jsonify(error='해당 사업자번호의 수주 이력이 없습니다.'), 404
     if query in (queries.company, queries.agency):
@@ -53,15 +61,13 @@ def _page(query, *args):
     return jsonify(**result, page=page, per_page=size)
 
 
-def _periods(c):
+def _periods(ranges):
     periods = {}
-    report = queries.coverage(c)
     for api, label in [('contract', '계약'), ('award', '낙찰')]:
-        if not report[api]['has_data']:
-            continue
-        periods[label] = ', '.join(
-            f'{start} ~ {end[5:] if start[:4] == end[:4] else end}'
-            for start, end in report[api]['ranges']) or '기간 확인 중'
+        if api in ranges:
+            start, end = ranges[api]
+            periods[label] = (f'{start} ~ {end[5:] if start[:4] == end[:4] else end}'
+                              if start else '날짜 미상')
     return periods
 
 
@@ -73,8 +79,13 @@ def _range_text(periods):
 @login_required
 def awards():
     with db.connect() as c:
-        periods = _periods(c)
-    return render_template('awards.html', periods=periods, range_text=_range_text(periods))
+        c.execute('BEGIN')
+        ranges = queries.event_ranges(c)
+    periods = _periods(ranges)
+    bounds = [int(day[:4]) for pair in ranges.values() for day in pair if day]
+    years = range(max(bounds), min(bounds) - 1, -1) if bounds else []
+    return render_template('awards.html', periods=periods, range_text=_range_text(periods),
+                           years=years, amounts=db.AMOUNT_LEVELS)
 
 
 @bp.get('/api/awards/companies')
@@ -112,4 +123,5 @@ def agency():
 @admin_required
 def coverage():
     with db.connect() as c:
+        c.execute('BEGIN')
         return jsonify(queries.coverage(c))
