@@ -8,7 +8,7 @@ function setup(overrides = {}) {
     const document = {getElementById:id => fields[id] ??= {}, addEventListener() {}};
     const fetch = async url => ({ok:true, json:async () => overrides[url]});
     const js = ['common','logs'].map(n => fs.readFileSync(path.resolve(__dirname,'../static/js/'+n+'.js'),'utf8')).join('\n');
-    const ui = new Function('document','fetch',js+';return {logCard,loadLogs,renderCollection};')(document, fetch);
+    const ui = new Function('document','fetch',js+';return {logCard,loadLogs,renderCollection,loadHistoryDetail};')(document, fetch);
     return {fields, ...ui};
 }
 
@@ -63,4 +63,66 @@ test('missing storage cannot pass as no matches, and retry respects the original
     const row = {status:'failed',started_at:'2026-12-23T09:00:00',site_results:{a:{
         count:0,success:false,retry:false,reason:'요청 한도',detail:'token=[숨김]'}}};
     assert.doesNotMatch(ui.logCard(row,new Map()),/data-site="a"/);
+});
+
+test('three days threshold, alias freshness, bounded dates and display-only source label', async () => {
+    const rows = ['나라장터 API (용역)','둘','셋','미상'].map((name,i) =>
+        ({key:String(i), name, count:9, pages_read:0, state:'ok'}));
+    const storage = {'나라장터 API (용역)':{days_without_new:1,new_7d:4353,last_new:'2026-12-22'},
+        0:{days_without_new:20,new_7d:0,last_new:'2026-12-03'},1:{days_without_new:2,new_7d:1,last_new:'2026-12-21'},
+        2:{days_without_new:3,new_7d:1,last_new:'2026-12-20'}};
+    const ui = setup({'/api/logs?overview=1':{logs:[], storage}, '/api/notice-audit':{
+        collection:{rows,total:4,zero_bounds:{3:{before:'2026-12-14',days:9}}}}});
+    ui.fields['collection-filter'].value = '';
+    await ui.loadLogs();
+    const html = ui.fields['collection-list'].innerHTML;
+    assert.doesNotMatch(html,/신규 0건 [12]일째|최근 0쪽|나라장터 API/);
+    assert.match(html,/나라장터 \(용역\)[\s\S]*4,353건/);
+    assert.match(html,/신규 0건 3일째/);
+    assert.match(html,/12-14 이전.*9일 이상/);
+});
+
+test('history initially has no page rows, old sources, or retry for information', async () => {
+    const logs = [{id:2, status:'completed', started_at:'2026-12-23T13:00:00', site_results:{a:{
+        count:4458,success:false,has_pages:true,name:'나라장터 API (용역)',reasons:[{severity:'참고',text:'중복 1건'}]}}},
+        {id:1, status:'interrupted', started_at:'2026-07-08T13:00:00',site_count:30}];
+    const ui = setup({'/api/logs?overview=1':{logs,storage:{}}});
+    await ui.loadLogs();
+    const html = ui.fields['logs-list'].innerHTML;
+    assert.match(html,/참고.*중복 1건/);
+    assert.match(html,/확인 필요 0곳/);
+    assert.match(html,/data-run="1"/);
+    assert.match(html,/data-pages="a"/);
+    assert.doesNotMatch(html,/나라장터 API|data-site=|쪽별 공고 비교|둘째 쪽|<ol/);
+});
+
+test('expanding requests one run, then one source, with retry after a failed request', async () => {
+    const data = {'/api/logs?run=33':{id:33,started_at:'2026-12-11T09:00:00',status:'partial',
+        site_results:{a:{name:'자료',count:10,has_pages:true,success:true}}}};
+    const ui = setup(data);
+    const article = {};
+    await ui.loadHistoryDetail({dataset:{run:'33'},closest:() => article});
+    assert.match(article.outerHTML, /data-pages="a" data-log="33"/);
+    assert.doesNotMatch(article.outerHTML, /<ol/);
+    const button = {dataset:{pages:'a',log:'33'}};
+    data['/api/logs?run=33&site=a'] = [{new:2,repeated:3}];
+    await ui.loadHistoryDetail(button);
+    assert.match(button.outerHTML,/open>[\s\S]*반복 3건/);
+    const fail = {dataset:{before:'999'}};
+    await ui.loadHistoryDetail(fail);
+    assert.equal(fail.disabled,false);
+    assert.match(fail.textContent,/다시 시도/);
+});
+
+test('a recent recorded save prevents a stale cached zero-day warning', async () => {
+    const row = {key:'a',name:'기록',state:'ok',count:2};
+    const ui = setup({'/api/logs?overview=1':{logs:[],storage:{a:{
+        last_new:'2026-12-14',days_without_new:9,new_7d:0}}},
+        '/api/notice-audit':{collection:{rows:[row],total:1, recent_saves:{a:1}}}});
+    ui.fields['collection-filter'].value = '';
+    await ui.loadLogs();
+    assert.doesNotMatch(ui.fields['collection-list'].innerHTML, /신규 0건|최근 7일 신규 0건/);
+    ui.fields['collection-filter'].value = 'zero';
+    ui.renderCollection();
+    assert.match(ui.fields['collection-count'].textContent,/0개 표시/);
 });

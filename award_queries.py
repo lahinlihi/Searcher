@@ -1,6 +1,8 @@
 """수주 이력 조회. 목록은 계약 전체 금액, 업체·기관별 합계는 지분 반영 금액을 쓴다."""
 from datetime import date, timedelta
 from math import ceil
+import re
+import unicodedata
 
 from award_db import (AWARD_DATE, CONTRACT_AMOUNT, CONTRACT_WINDOWS, _ONE_PARTY, _SHARE,
                       bizno, history_floor)
@@ -38,6 +40,22 @@ def _completed_days(rows, start, today):
     return days
 
 
+def list_coverage(c, *, today=None):
+    """등록일 기준 수집 범위다. 일부 저장된 기간은 표시하되 완료 일수에는 넣지 않는다."""
+    today = today or date.today()
+    floor = history_floor(today)
+    rows = c.execute("""SELECT api,window_start,window_end,status FROM award_fetch_windows
+                        WHERE (status='done' OR rows_saved>0 OR has_saved=1) AND window_end>=?
+                          AND window_start<? ORDER BY window_start""", (str(floor), str(today))).fetchall()
+    contracts = [r for r in rows if r['api'] == 'contract']
+    if _completed_days(contracts, floor, today) == (today - floor).days:
+        return None
+    starts = {}
+    for row in rows:
+        starts.setdefault(row['api'], max(str(floor), row['window_start'])[:7])
+    return starts
+
+
 def coverage(c, *, today=None):
     today = today or date.today()
     floor = history_floor(today)
@@ -62,11 +80,12 @@ def coverage(c, *, today=None):
         latest = dict(rows[0]) if rows else None
         if latest:
             latest.pop('settlement_key', None)
+        gaps = [r['total_count'] - (r['rows_saved'] or 0) - r['skipped_rows'] for r in rows
+                if r['status'] == 'done' and (r['total_count'] or 0) > (r['rows_saved'] or 0) + r['skipped_rows']]
         report[api] = dict(
             ranges=ranges, event_range=dates.get(api), has_data=bool(ranges or api in dates),
             done=sum(r['status'] == 'done' for r in rows),
-            settled_short=sum(r['status'] == 'done' and
-                              (r['rows_saved'] or 0) + r['skipped_rows'] < (r['total_count'] or 0) for r in rows),
+            settled_short=len(gaps), short_range=[min(gaps), max(gaps)] if gaps else None,
             partial=sum(r['status'] == 'partial' for r in rows),
             last_run=latest, last_error=next((r['error'] for r in rows if r['error']), None))
     # 기간이 겹치거나 원문을 재판독해도 지금 남은 계약만 한 번 센다.
@@ -190,6 +209,54 @@ def companies(c, q, page, per_page, *, year=None, min_amount=0):
     return dict(items=items, total=total)
 
 
+_LEGAL_FORM = (
+    r'(?:\((?:재|사|주|유|합|복|학|의|재단법인|사단법인|주식회사|유한회사)\)|'
+    r'재단법인|사단법인|주식회사|유한책임회사|유한회사|합자회사|합명회사|학교법인|의료법인|사회복지법인)')
+_LEGAL = re.compile(rf'^(?:{_LEGAL_FORM}\s*)+|(?:\s*{_LEGAL_FORM})+$')
+_ACTIVE_NAME = {
+    'agency': 'SELECT 1 FROM agency_activity WHERE name=? LIMIT 1',
+    'company': """SELECT 1 FROM company_contracts WHERE name=? COLLATE NOCASE
+                  UNION ALL SELECT 1 FROM award_results WHERE winner_name=?1 COLLATE NOCASE LIMIT 1""",
+}
+
+
+def _words(name):
+    cleaned = _LEGAL.sub('', unicodedata.normalize('NFKC', name).strip())
+    return re.findall(r'[^\W_]+', cleaned.casefold())
+
+
+def suggestions(c, kind, query):
+    """실패한 검색만 고유 이름 색인에서 후보를 찾는다. 과거에만 남은 이름은 제외한다."""
+    words = _words(query)
+    target = ''.join(words)
+    if len(target) < 2 or target.isdecimal():
+        return []
+    tokens = sorted({w for w in words if len(w) >= 2 and not w.isdecimal()}, key=lambda w: (-len(w), w))
+    terms = [target, *tokens[:3]]
+    if kind == 'agency':
+        terms.extend(w[:-1] for w in tokens[:3] if len(w) >= 4 and w.endswith(('과', '실', '팀', '국', '부')))
+    terms = list(dict.fromkeys(terms))
+    # 구두점이 끼어 있어도 첫 글자는 남는다. 전체 계약·낙찰 테이블은 검색하지 않는다.
+    initials = sorted({t[0] for t in terms})
+    where = ' OR '.join('instr(lower(name), ?)' for _ in initials)
+    names = c.execute(f'SELECT name FROM award_search_names WHERE kind=? AND ({where})',
+                      (kind, *initials))
+    candidates = []
+    for (name,) in names:
+        compact = ''.join(_words(name))
+        for rank, term in enumerate(terms):
+            if term in compact:
+                candidates.append((compact != target, rank, not compact.startswith(term), len(compact), name))
+                break
+    result = []
+    for *_, name in sorted(candidates):
+        if name != query and c.execute(_ACTIVE_NAME[kind], (name,)).fetchone():
+            result.append(name)
+            if len(result) == 5:
+                break
+    return result
+
+
 def _mark_share(row):
     published = row.pop('raw_share')
     row['share_inferred'] = (row['participation'] != '단독' and row['share'] is not None
@@ -197,25 +264,58 @@ def _mark_share(row):
 
 
 def _listing(c, sql, params, total, *, projects=False):
-    # 복수 낙찰은 필터·쪽 밖도 보되, 화면에 올릴 행의 공고번호와 차수 안에서만 확인한다.
-    items = _rows(c, sql + """
-        SELECT e.*, CASE WHEN e.kind='award' THEN EXISTS (
-            SELECT 1 FROM award_results other
-            WHERE other.notice_no=e.notice_no AND other.notice_order=e.notice_order
-              AND CASE WHEN e.bizno<>'' AND other.winner_bizno<>''
-                       THEN other.winner_bizno<>e.bizno
-                       ELSE e.company_name<>'' AND other.winner_name<>''
-                            AND other.winner_name<>e.company_name END
-        ) ELSE 0 END multi_winner FROM (
+    # 양쪽 모두 필터를 통과한 일대일 대응만 묶는다. 수요기관 목록에서는 공동 참여사도 대조한다.
+    winner = """EXISTS (SELECT 1 FROM contract_parties p
+                        WHERE p.contract_no=k.ref AND p.bizno=a.bizno)""" if projects else 'k.bizno=a.bizno'
+    linked = sql + f"""
+        , candidates AS (
+            SELECT k.ref, a.item_id award_id,
+                   count(*) OVER (PARTITION BY k.ref) contracts,
+                   count(*) OVER (PARTITION BY a.item_id) awards
+            FROM entries k JOIN entries a ON a.notice_no=k.notice_no
+            WHERE k.kind='contract' AND a.kind='award' AND k.notice_no<>'' AND a.bizno<>''
+              AND {winner}
+        ), pairs AS MATERIALIZED (
+            SELECT ref,award_id FROM candidates WHERE contracts=1 AND awards=1
+        )
+    """
+    items = _rows(c, linked + f"""
+        SELECT e.*, (SELECT count(*) FROM pairs) pair_count,
+               a.amount award_amount, {AWARD_DATE} award_date, a.winner_bizno, a.winner_name,
+               a.notice_order award_order, a.agency_name award_agency, a.name award_name,
+               CASE WHEN a.rowid IS NOT NULL THEN EXISTS (
+                   SELECT 1 FROM award_results other
+                   WHERE other.notice_no=a.notice_no AND other.notice_order=a.notice_order
+                     AND CASE WHEN a.winner_bizno<>'' AND other.winner_bizno<>''
+                              THEN other.winner_bizno<>a.winner_bizno
+                              ELSE a.winner_name<>'' AND other.winner_name<>''
+                                   AND other.winner_name<>a.winner_name END
+               ) ELSE 0 END multi_winner
+        FROM (
             SELECT kind,ref,bizno,company_name,date,name,notice_no,notice_order,amount,
                    method,participation,share,raw_share,role,joint_flag,detail_url,classification_name,
-                   base_no,change_order,demand_name agency
-            FROM entries ORDER BY date DESC,kind DESC,ref DESC,item_id DESC
-            LIMIT :limit OFFSET :offset
-        ) e""", params)
+                   base_no,change_order,demand_name agency,item_id
+            FROM entries
+            WHERE kind='contract' OR item_id NOT IN (SELECT award_id FROM pairs)
+            ORDER BY date DESC,kind DESC,ref DESC,item_id DESC LIMIT :limit OFFSET :offset
+        ) e LEFT JOIN pairs p ON e.kind='contract' AND p.ref=e.ref
+            LEFT JOIN award_results a ON a.rowid=CASE WHEN e.kind='award' THEN e.item_id ELSE p.award_id END
+        ORDER BY e.date DESC,e.kind DESC,e.ref DESC,e.item_id DESC""", params)
+    if items:
+        total -= items[0]['pair_count']
+    elif total and params['offset']:
+        total -= c.execute(linked + 'SELECT count(*) FROM pairs', params).fetchone()[0]
     contracts = {}
     for row in items:
         _mark_share(row)
+        del row['item_id'], row['pair_count']
+        winner_no = row.pop('winner_bizno')
+        award = dict(kind='award', notice_no=row['notice_no'], notice_order=row.pop('award_order'),
+                     bizno=winner_no, company_name=row.pop('winner_name'), amount=row.pop('award_amount'),
+                     name=row.pop('award_name'), date=row.pop('award_date'), agency=row.pop('award_agency'),
+                     multi_winner=bool(row['multi_winner']))
+        if row['kind'] == 'contract' and winner_no:
+            row['award'] = award
         row['multi_winner'] = bool(row['multi_winner'])
         row['agencies'] = [row['agency']] if row['agency'] else []
         if row['kind'] == 'contract':
@@ -282,13 +382,14 @@ def agencies(c, q, page, per_page, *, year=None, min_amount=0):
         return dict(items=[], total=0)
     params = _page(page, per_page, year, min_amount, q=q)
     # 검색어는 고유 기관명에만 대조하고, 일치한 이름의 작은 연도·금액 집계만 읽는다.
-    sql = """SELECT n.name, sum(CASE WHEN g.kind='contract' THEN g.entries ELSE 0 END) contract_count
+    sql = """SELECT n.name, sum(CASE WHEN g.kind='contract' THEN g.entries ELSE 0 END) contract_count,
+                    sum(CASE WHEN g.kind='award' THEN g.entries ELSE 0 END) award_count
              FROM award_search_names n CROSS JOIN agency_activity g ON g.name=n.name
              WHERE n.kind='agency' AND instr(lower(n.name),lower(:q))
                AND (:year='' OR g.year=:year) AND g.band>=:min_amount
              GROUP BY n.name
-             ORDER BY lower(n.name)=lower(:q) DESC, instr(lower(n.name),lower(:q))=1 DESC,
-                      contract_count DESC,n.name"""
+             ORDER BY sum(g.entries) DESC, lower(n.name)=lower(:q) DESC,
+                      instr(lower(n.name),lower(:q))=1 DESC,n.name"""
     items, total = _groups(c, sql, params)
     return dict(items=items, total=total)
 
@@ -303,6 +404,10 @@ def agency(c, code, name, page, per_page, *, company_page=None, year=None, min_a
         SELECT count(*) FILTER (WHERE kind='contract') contract_count,
                count(*) FILTER (WHERE kind='award') award_count,
                sum(amount) FILTER (WHERE kind='contract') total_amount,
+               min(nullif(date,'')) FILTER (WHERE kind='contract') contract_start,
+               max(nullif(date,'')) FILTER (WHERE kind='contract') contract_end,
+               min(nullif(date,'')) FILTER (WHERE kind='award') award_start,
+               max(nullif(date,'')) FILTER (WHERE kind='award') award_end,
                min(nullif(date,'')) start_date, max(nullif(date,'')) end_date FROM entries""", params).fetchone())
     result = _listing(c, sql, params, summary['contract_count'] + summary['award_count'], projects=True)
     result['summary'] = summary

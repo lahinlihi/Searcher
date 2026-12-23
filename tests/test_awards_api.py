@@ -43,11 +43,12 @@ def test_company_and_agency_pages_with_tender_links(api, login, make_user, make_
     assert r['items'][0]['total_amount'] == 720
     detail = '/api/awards/company/' + BIZ
     page = api.get(detail + '?per_page=1').json
-    assert page['total'] == 2 and page['summary']['total_amount'] == 720
+    assert page['total'] == 1 and page['summary']['total_amount'] == 720
     assert page['items'][0]['amount'] == 1200 and page['items'][0]['share'] == 60
     assert page['items'][0]['tender_url'] == f'/tender/{t.id}'
     assert page['items'][0]['detail_url'] == URL
-    row = api.get(detail + '?page=2&per_page=1').json['items'][0]
+    assert api.get(detail + '?page=2&per_page=1').json['items'] == []
+    row = page['items'][0]['award']
     assert row['kind'] == 'award' and row['tender_url'] == f'/tender/{revised.id}'
     assert row['detail_url'] == revised.url
     agency = api.get('/api/awards/agency?code=1482034').json
@@ -71,7 +72,7 @@ def test_partial_coverage_and_agency_search(api, login, make_user):
     html = api.get('/awards').get_data(as_text=True)
     assert '2026-12-16 ~ 12-16 자료' in html and '계속 채우는 중' in html
     assert '수집 준비 중' not in html and 'drift' not in html
-    assert api.get('/api/awards/agencies?q=한강').json['items'] == [{'name': AGENCY, 'contract_count': 1}]
+    assert api.get('/api/awards/agencies?q=한강').json['items'] == [{'name': AGENCY, 'contract_count': 1, 'award_count': 0}]
     result = api.get('/api/awards/agency?name=서울시&per_page=1&company_page=4').json
     assert (result['total'], result['company_total'], result['company_page']) == (1, 4, 4)
     assert result['items'][0]['change_order'] == 2
@@ -123,8 +124,25 @@ def test_award_export_auth_filters_scope_and_sort(api, login, make_user):
         return list(csv.reader(io.StringIO(response.data.decode('utf-8-sig'))))[1:]
 
     assert download('companies?q=부린&year=2026&export=csv&page=2')[0][2] == '1'
-    assert download('agencies?q=서울&min_amount=5&export=csv') == [['서울시', '1']]
+    assert download('agencies?q=서울&min_amount=5&export=csv') == [['서울시', '1', '0']]
     assert len(download('company/' + BIZ + '?export=csv&year=2025')) == 1
     assert len(download('agency?name=서울시&export=csv&min_amount=5')) == 1
     assert download('agency?name=서울시&export=ranking&sort=amount')[0][0] == '동료사'
     assert download('agency?name=서울시&export=ranking&sort=count')[0][1] == BIZ
+
+
+def test_zero_suggestions_for_search_and_direct_agency_and_period_hints(api, login, make_user):
+    login(make_user())
+    with db.connect() as c:
+        db.save(c, 'award', award(dminsttNm='재단법인 광주정보.문화산업진흥원', bidwinnrNm='(주)미래'))
+        c.execute("""INSERT INTO award_fetch_windows(api,window_start,window_end,status,rows_saved)
+                     VALUES ('award','2026-12-09','2026-12-15','done',1)""")
+    for path in ('agency?name=', 'agencies?q='):
+        data = api.get('/api/awards/' + path + '광주정보문화산업진흥원').json
+        assert data['total'] == 0 and data['suggestions'] == ['재단법인 광주정보.문화산업진흥원']
+    assert api.get('/api/awards/companies?q=주식회사%20미래').json['suggestions'] == ['(주)미래']
+    assert api.get('/api/awards/companies?q=미래주식회사&year=2026').json['suggestions'] == ['(주)미래']
+    for path in ('agencies?q=광주', 'companies?q=미래', 'company/' + BIZ, 'agency?code=1482034'):
+        data = api.get('/api/awards/' + path).json
+        assert data['coverage'] == {'award': '2026-12'}
+        assert 'suggestions' not in data

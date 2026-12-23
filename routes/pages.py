@@ -96,7 +96,10 @@ def review_tenders_page():
 @legacy_staff_required
 def logs_page():
     """로그 페이지"""
-    return render_template('logs.html')
+    from digest_freshness import crawl_times
+    from notice_health import run_summary
+    conn = db.session.connection().connection.driver_connection
+    return render_template('logs.html', today=run_summary(conn, crawl_times(), datetime.now()))
 
 
 @bp.route('/quality')

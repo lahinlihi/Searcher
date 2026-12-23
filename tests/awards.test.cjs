@@ -236,7 +236,7 @@ test('admin coverage loads only when expanded and shows gaps and failures', asyn
     const entry = {event_range:['2026-12-02','2026-12-23'],ranges:[['2026-12-01','2026-12-07'],['2026-12-15','2026-12-21']],
         done:2,partial:1,last_run:{started_at:'2026-12-22',status:'partial',new_rows:10,rows_saved:25},
         last_error:'HTTP 429'};
-    const contract = {...entry, settled_short:2, unparsed_rows:3, last_error:'drift', last_run:{...entry.last_run, skipped_rows:1}};
+    const contract = {...entry, settled_short:2, short_range:[1,3], unparsed_rows:3, last_error:'drift', last_run:{...entry.last_run, skipped_rows:1}};
     const fetch = async () => { requests++; return response({award:entry,contract}); };
     const script = fs.readFileSync(path.resolve(__dirname,'../static/js/logs.js'),'utf8');
     const load = new Function('document','fetch',script + ';return loadAwardCoverage;')(document, fetch);
@@ -249,10 +249,10 @@ test('admin coverage loads only when expanded and shows gaps and failures', asyn
         assert.ok(fields['award-coverage'].textContent.includes(text));
     }
     assert.match(fields['award-coverage'].textContent, /실적일 2026-12-02 ~ 2026-12-23/);
-    assert.match(fields['award-coverage'].textContent, /총건수 미달 확정 2개 기간/);
+    assert.match(fields['award-coverage'].textContent, /중복.*1~3건.*2곳.*정상/);
     assert.match(fields['award-coverage'].textContent, /미판독 계약 3건/);
     assert.match(fields['award-coverage'].textContent, /건너뛴 항목 1건/);
-    assert.match(fields['award-coverage'].textContent, /받은 고유 행 수가 총건수보다 적어 다음 회차에 다시 확인합니다/);
+    assert.match(fields['award-coverage'].textContent, /저장한 건수가.*다음 수집 때 다시 확인합니다/);
     assert.doesNotMatch(fields['award-coverage'].textContent, /drift/);
 });
 
@@ -376,4 +376,32 @@ test('one visible line and a closed guide explain amounts before searching', () 
     assert.match(visible, /<\/fieldset>[\s\S]*업체 합계에는 확인된 몫만/);
     assert.doesNotMatch(visible, /지분 반영 금액|최신 차수/);
     assert.match(guide, /숫자 읽는 법[\s\S]*최신 차수[\s\S]*지분 반영 금액[\s\S]*3천만 원[\s\S]*<\/details>/);
+});
+
+test('per-kind coverage, combined project prices and agency activity are visible', async () => {
+    const data = {...page,summary:company,by_year:[],top_agencies:[],top_classifications:[],
+        companies:[company],company_total:1,company_page:1,coverage:{contract:'2026-06',award:'2022-01'},
+        items:[{kind:'contract', name:'사업', amount:99672228, award:{amount:99672220,date:'2026-02-01'}}]};
+    const ui = setup(async url => response(url.includes('/agencies?') ?
+        {...page,items:[{name:'서울',award_count:12,contract_count:0}]} : data));
+    await ui.restore('?mode=agency&q=서울');
+    assert.match(ui.html(), /낙찰 12건 · 계약 0건/);
+    await ui.click({agency:'서울'});
+    assert.match(ui.html(), /업체 순위[\s\S]*계약 2026-06 이후 · 낙찰 2022-01 이후/);
+    for (const url of ['?agency=서울','?bizno=1088197749']) {
+        await ui.restore(url);
+        assert.match(ui.html(), /계약 2026-06 이후 · 낙찰 2022-01 이후/);
+        for (const value of ['낙찰 → 계약','99,672,220원','99,672,228원']) assert.ok(ui.html().includes(value));
+    }
+});
+
+test('zero-result suggestions preserve search mode and escape unusual names', async () => {
+    const ui = setup(async () => response({total:0,items:[],range:'2026',suggestions:['(재)<광주>&산업']}));
+    for (const mode of ['agency','company']) {
+        await ui.restore('?mode=' + mode + '&q=광주');
+        assert.match(ui.html(), /혹시 이 (기관|업체)인가요/);
+        assert.ok(ui.html().includes('&lt;광주&gt;&amp;산업'));
+        assert.ok(!ui.html().includes('<광주>'));
+        assert.ok(ui.html().includes('mode=' + mode));
+    }
 });

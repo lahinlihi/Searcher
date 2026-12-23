@@ -12,10 +12,10 @@ class AwardExportTests(unittest.TestCase):
         return list(csv.reader(io.StringIO(result.decode('utf-8-sig'))))
 
     def test_agencies_have_a_hard_cap_and_escape_formulas_and_quotes(self):
-        rows = self.rows('agencies', (dict(name=f' =기관, "{n}"', contract_count=n) for n in range(5001)))
+        rows = self.rows('agencies', (dict(name=f' =기관, "{n}"', contract_count=n, award_count=n+1) for n in range(5001)))
         self.assertEqual(len(rows), 5001)
-        self.assertEqual(rows[0], ['수요기관', '계약 건수'])
-        self.assertEqual(rows[1], ["' =기관, \"0\"", '0'])
+        self.assertEqual(rows[0], ['수요기관', '계약 건수', '낙찰 건수'])
+        self.assertEqual(rows[1], ["' =기관, \"0\"", '0', '1'])
         self.assertEqual(rows[-1][1], '4999')
 
     def test_company_totals_and_events_do_not_attribute_the_whole_unknown_amount(self):
@@ -32,6 +32,9 @@ class AwardExportTests(unittest.TestCase):
         self.assertIn('지분 미공개', str(contract))
         self.assertEqual(award[:6], ['낙찰','2026-12-15','사업','기관','','40'])
         self.assertIn('업체', str(award))
+        entries[0]['award'] = entries[1]
+        self.assertEqual(self.rows('events', entries[:1])[1][:6],
+                         ['낙찰 → 계약', '2026-12-15 → 2026-12-16', '사업', '기관', '50', '40'])
 
     def test_company_event_also_lists_other_participants(self):
         row = dict(kind='contract', name='사업', date='2026-12-16', amount=50, agency='기관', company_name='주관사',

@@ -24,7 +24,7 @@ def test_page_comparison_shows_later_failures_but_no_internal_proof():
     result = subprocess.run([shutil.which('node'), '-e', script], check=True, text=True, encoding='utf-8',
                             cwd=Path(__file__).parents[1] / 'static' / 'js', capture_output=True)
     new, old = json.loads(result.stdout)
-    assert '쪽별 공고 비교' in new and '쪽별 공고 비교' not in old
+    assert '목록별 수집 내역' in new and '목록별 수집 내역' not in old
     assert '3쪽' in new and '판독 실패 1행' in new and '미확인 4행' in new
     assert '기간 밖 1건' in new and '반복 1건' in new
     assert 'secret' not in new and 'internal' not in new
