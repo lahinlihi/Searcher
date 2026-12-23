@@ -20,9 +20,27 @@
         {% else %}
         <p>아직 자료가 없습니다.</p>
         {% endfor %}
-        <p>최근 5년을 목표로 수집하고 있습니다. 저장된 자료가 있는 조회 기간에도 일부 실적이 빠질 수 있습니다.</p>
+        <p>최근 5년을 목표로 수집하고 있습니다. 표시한 기간은 저장된 계약일과 낙찰일 기준이며 일부 실적이 빠질 수 있습니다.</p>
     </div>
-    <p class="mt-6 text-sm text-gray-600" id="award-status" role="status"
+    <fieldset id="award-filters" class="mt-5" hidden>
+        <legend class="hs-sr">수주 이력 필터</legend>
+        <div class="flex flex-wrap gap-3 text-sm">
+            <label>연도
+                <select id="award-year" class="hs-input ml-1">
+                    <option value="">전체</option>
+                    {% for year in years %}<option value="{{ year }}">{{ year }}년</option>{% endfor %}
+                </select>
+            </label>
+            <label>최소 금액
+                <select id="award-min-amount" class="hs-input ml-1">
+                    <option value="">전체</option>
+                    {% for n in amounts %}<option value="{{ n }}">{{ n }}억 이상</option>{% endfor %}
+                </select>
+            </label>
+        </div>
+        <p class="mt-1 text-sm text-gray-600">목록의 계약일·낙찰일과 지분 적용 전 전체 금액으로 거릅니다.</p>
+    </fieldset>
+    <p class="mt-4 text-sm text-gray-600" id="award-status" role="status"
        data-range="{{ range_text }}">업체명이나 사업자번호를 입력하세요.</p>
     <div id="award-results" class="mt-2 scroll-mt-32 break-words" tabindex="-1"></div>
 </section>
