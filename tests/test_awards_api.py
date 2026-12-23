@@ -3,7 +3,7 @@ import pytest
 
 import award_db as db
 from routes.awards import bp
-from tests.award_fixtures import BIZ, URL, award, contract
+from tests.award_fixtures import AGENCY, BASE, BIZ, MIXED, URL, award, contract
 
 
 @pytest.fixture
@@ -14,12 +14,13 @@ def api(app, client, tmp_path, monkeypatch):
 
 
 def test_login_admin_and_empty_state(api, login, make_user):
-    for path in ('companies?q=x', 'company/123', 'agency?code=A', 'coverage'):
+    for path in ('companies?q=x', 'company/123', 'agencies?q=x', 'agency?code=A', 'coverage'):
         assert api.get('/api/awards/' + path).status_code == 401
     for role in ('user', 'moderator', 'admin'):
         login(make_user(role))
         html = api.get('/awards').get_data(as_text=True)
-        assert '수주 이력' in html and 'href="/awards"' in html and '수집 준비 중' in html
+        assert '수주 이력' in html and 'href="/awards"' in html and '아직 자료가 없습니다' in html
+        assert 'id="award-mode"' in html and '수요기관' in html
         assert api.get('/api/awards/companies?q=xx').json['items'] == []
         res = api.get('/api/awards/coverage')
         assert res.status_code == (200 if role == 'admin' else 403)
@@ -33,8 +34,8 @@ def test_company_and_agency_pages_with_tender_links(api, login, make_user, make_
     with db.connect() as c:
         db.save(c, 'contract', contract())
         db.save(c, 'award', award(bidNtceOrd='001'))
-        c.execute("""INSERT INTO award_fetch_windows (api,window_start,window_end,status)
-                     VALUES ('contract','2026-12-16','2026-12-22','done')""")
+        c.execute("""INSERT INTO award_fetch_windows (api,window_start,window_end,status,rows_saved)
+                     VALUES ('contract','2026-12-16','2026-12-22','done',1)""")
     html = api.get('/awards').get_data(as_text=True)
     assert '2026-12-16' in html and '최근 5년' in html
     r = api.get('/api/awards/companies?q=부린').json
@@ -52,8 +53,28 @@ def test_company_and_agency_pages_with_tender_links(api, login, make_user, make_
     agency = api.get('/api/awards/agency?code=1482034').json
     assert agency['company_total'] == 2
     assert [company['total_amount'] for company in agency['companies']] == [720, 480]
-    assert api.get('/api/awards/agency?name=서울시').json['total'] == 2
+    by_name = api.get('/api/awards/agency?name=서울시').json
+    assert (by_name['total'], by_name['company_total']) == (1, 2)   # 계약 1건(업체 둘) — 업체 수만큼 줄을 늘리지 않는다
     assert api.get('/api/awards/agency').status_code == 400
     assert api.get(detail + '?page=0').status_code == 400
     assert api.get('/api/awards/company/9999999999').status_code == 404
     assert api.get('/api/awards/company/---').status_code == 400
+
+
+def test_partial_coverage_and_agency_search(api, login, make_user):
+    login(make_user())
+    with db.connect() as c:
+        db.save(c, 'contract', contract('latest', dcsnCntrctNo=BASE+'02', corpList=MIXED))
+        db.save(c, 'contract', contract('first', dcsnCntrctNo=BASE+'00'))
+        c.execute("""INSERT INTO award_fetch_windows (api,window_start,window_end,status,rows_saved,error)
+                     VALUES ('contract','2026-12-16','2026-12-22','partial',2,'drift')""")
+    html = api.get('/awards').get_data(as_text=True)
+    assert '2026-12-16 ~ 12-22 자료' in html and '계속 채우는 중' in html
+    assert '수집 준비 중' not in html and 'drift' not in html
+    assert api.get('/api/awards/agencies?q=한강').json['items'] == [{'name': AGENCY}]
+    result = api.get('/api/awards/agency?name=서울시&per_page=1&company_page=4').json
+    assert (result['total'], result['company_total'], result['company_page']) == (1, 4, 4)
+    assert result['items'][0]['change_order'] == 2
+    assert result['companies'][0]['unknown_amount'] == 1200
+    assert api.get('/api/awards/agency?name=서울시&company_page=0').status_code == 400
+    assert api.get('/api/awards/agency?name=서울시&company_page=x').status_code == 400

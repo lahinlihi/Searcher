@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-function setup(fetch) {
+function setup(fetch, search = '') {
     const elements = {};
     const document = {getElementById(id) {
         return elements[id] ??= {
@@ -13,13 +13,27 @@ function setup(fetch) {
         };
     }};
     const read = name => fs.readFileSync(path.resolve(__dirname, '../static/js', name + '.js'), 'utf8');
-    new Function('document', 'fetch', read('common') + '\n' + read('awards'))(document, fetch);
+    const pushed = [], replaced = [];
+    const window = {
+        location:{search},
+        history:{replaceState(_state, _title, query) {
+            replaced.push(query);
+            window.location.search = query;
+        }, pushState(_state, _title, query) {
+            pushed.push(query);
+            window.location.search = query;
+        }},
+        addEventListener(event, callback) { this[event] = callback; }
+    };
+    new Function('document', 'fetch', 'window', read('common') + '\n' + read('awards'))(document, fetch, window);
     const submit = value => {
         elements['award-query'].value = value;
         return elements['award-search'].submit({preventDefault() {}});
     };
     const click = dataset => elements['award-results'].click({target:{closest:() => ({dataset})}});
-    return {elements, submit, click, html:() => elements['award-results'].innerHTML};
+    const restore = value => { window.location.search = value; return window.popstate(); };
+    const mode = value => { elements['award-mode'].value = value; return elements['award-mode'].change(); };
+    return {elements, submit, click, mode, pushed, replaced, restore, html:() => elements['award-results'].innerHTML};
 }
 
 const company = {bizno:'1088197749',name:'<부린>',contract_count:1,total_amount:720,
@@ -74,11 +88,131 @@ test('empty results and failed requests have distinct messages', async () => {
     assert.match(ui.elements['award-status'].textContent, /불러오지 못했습니다/);
 });
 
-test('search during initial collection does not suggest the company has no history', async () => {
-    const ui = setup(async () => response({...page,items:[],total:0}));
-    ui.elements['award-status'].dataset.pending = '1';
+test('blank, empty storage and no matches within saved coverage are distinct', async () => {
+    let calls = 0;
+    const ui = setup(async () => { calls++; return response({...page,items:[],total:0}); });
+    const status = ui.elements['award-status'];
+    await ui.submit('   ');
+    assert.match(status.textContent, /입력하세요/);
+    assert.equal(calls, 0);
     await ui.submit('부린');
-    assert.match(ui.elements['award-status'].textContent, /수집 중/);
+    assert.match(status.textContent, /아직 자료가 없습니다/);
+    status.dataset.range = '계약 2026-12-16 ~ 12-22';
+    await ui.submit('부린');
+    assert.match(status.textContent, /검색 결과가 없습니다.*자료 범위.*12-22/);
+    await ui.submit('');
+    await ui.mode('agency');
+    assert.match(status.textContent, /수요기관.*입력하세요/);
+    assert.equal(calls, 2);
+});
+
+test('current version, separate unknown amounts, whole won and clickable agency names', async () => {
+    const s = {...company,total_amount:185934051728.95,unknown_count:1,unknown_amount:3800000000};
+    const ui = setup(async () => response({...page,summary:s,by_year:[{year:'2025',count:1,amount:null,
+        unknown_count:1,unknown_amount:3800000000}],top_agencies:[{name:'<기관>',count:1}],top_classifications:[],
+        items:[{kind:'contract',amount:3800000000,change_order:2,participation:'분담',share:0,
+            agencies:['서울시, 본청','<기관>']},{kind:'contract',participation:'공동',share:54.13}]}));
+    await ui.click({bizno:company.bizno});
+    for (const text of ['185,934,051,729원','지분 미상 1건 · 계약 금액 합계 38억 / 3,800,000,000원',
+        '변경 2차','분담 · 지분 미상','공동 · 지분 54.13%','data-agency="서울시, 본청"','data-agency="&lt;기관&gt;"']) {
+        assert.ok(ui.html().includes(text), text);
+    }
+    assert.doesNotMatch(ui.html(), /지분 0%|\.95원|정보가 없으면 전액/);
+});
+
+test('agency mode, two pagers, drilldown and popstate keep the address and ignore stale data', async () => {
+    const urls = [];
+    const name = '서울시, 본청 & <부서>';
+    let finish;
+    const ui = setup(async url => {
+        urls.push(url);
+        if (url.includes('agencies')) return response({...page,items:[{name}]});
+        if (url.includes('companies')) return new Promise(resolve => { finish = resolve; });
+        return response({...page,companies:[{...company,unknown_count:1,unknown_amount:3800000000}],
+            company_total:3,company_page:1,items:[{kind:'contract',name:'사업',amount:3800000000,
+                parties:[{...company,participation:'분담',share:null}]}]});
+    });
+    const old = ui.submit('먼저');
+    await ui.submit('');
+    await ui.mode('agency');
+    await ui.submit('서울 &');
+    assert.match(urls.at(-1), /\/agencies\?/);
+    assert.ok(ui.html().includes('data-agency="서울시, 본청 &amp; &lt;부서&gt;"'));
+    const search = ui.pushed.at(-1);
+    await ui.click({agency:name});
+    const endpoint = new URL(urls.at(-1),'https://local');
+    assert.equal(endpoint.pathname, '/api/awards/agency');
+    assert.equal(endpoint.searchParams.get('name'), name);
+    assert.match(ui.html(), /최근 계약 2026-12-16/);
+    assert.match(ui.html(), /분담 · 지분 미상/);
+    assert.match(ui.html(), /지분 미상 1건 · 계약 금액 합계/);
+    assert.match(ui.html(), /data-company-page="2"/);
+    await ui.click({companyPage:'2'});
+    await ui.click({page:'2'});
+    const params = new URLSearchParams(ui.pushed.at(-1));
+    assert.deepEqual(['mode','q','agency','page','company_page'].map(k => params.get(k)),
+                     ['agency','서울 &',name,'2','2']);
+    const count = ui.pushed.length;
+    await ui.restore(search);
+    assert.equal(ui.pushed.length, count);
+    assert.equal(ui.elements['award-query'].value, '서울 &');
+    finish(response(page));
+    await old;
+    assert.match(ui.html(), /서울시/);
+    assert.doesNotMatch(ui.html(), /부린/);
+});
+
+test('copy or refresh loads the selected company and returns to the right results page', async () => {
+    const urls = [];
+    const ui = setup(async url => { urls.push(url); return response({...page,total:4,summary:company,
+        companies:[company],company_total:4,company_page:3,
+        by_year:[],top_agencies:[],top_classifications:[],items:[]}); },
+        '?mode=company&q=부린&bizno=1088197749&page=3&list_page=2');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(urls[0], /company\/1088197749\?.*page=3/);
+    assert.equal(ui.pushed.length, 0);
+    assert.match(ui.html(), /부린/);
+    await ui.click({back:'1'});
+    assert.equal(new URLSearchParams(ui.pushed.at(-1)).get('page'), '2');
+    await ui.click({bizno:company.bizno});
+    assert.equal(new URLSearchParams(ui.pushed.at(-1)).get('bizno'),company.bizno);
+    await ui.restore('?mode=agency&agency=서울시&page=2&company_page=3');
+    assert.equal(ui.elements['award-mode'].value,'agency');
+    assert.match(urls.at(-1), /agency\?.*company_page=3/);
+});
+
+test('a copied agency link past the last page recovers both lists without a new history entry', async () => {
+    const ui = setup(async url => {
+        const params = new URL(url, 'https://local').searchParams;
+        const page = Number(params.get('page')), company_page = Number(params.get('company_page'));
+        return response({page,company_page,total:1,company_total:2,per_page:1,
+            companies:company_page === 2 ? [company] : [],
+            items:page === 1 ? [{kind:'contract',name:'마지막 계약',parties:[]}] : []});
+    });
+    await ui.restore('?mode=agency&q=서울&agency=서울시&page=7&company_page=3');
+    assert.equal(ui.pushed.length, 0);
+    assert.equal(ui.replaced.length, 1);
+    const params = new URLSearchParams(ui.replaced[0]);
+    assert.deepEqual([params.get('page'),params.get('company_page')], ['1','2']);
+    assert.match(ui.html(), /마지막 계약/);
+    assert.match(ui.html(), /부린/);
+});
+
+test('company and agency links switch modes and browser back restores the original search', async () => {
+    const ui = setup(async () => response({...page,summary:company,by_year:[],top_agencies:[],
+        top_classifications:[],companies:[company],company_total:1,company_page:1,
+        items:[{kind:'contract',agencies:['서울시'],participation:'단독',amount:1000}]}));
+    await ui.submit('부린');
+    await ui.click({bizno:company.bizno});
+    const original = ui.pushed.at(-1);
+    await ui.click({agency:'서울시'});
+    assert.equal(ui.elements['award-mode'].value, 'agency');
+    assert.equal(new URLSearchParams(ui.pushed.at(-1)).get('agency'), '서울시');
+    await ui.click({bizno:company.bizno});
+    assert.equal(ui.elements['award-mode'].value, 'company');
+    await ui.restore(original);
+    assert.equal(ui.elements['award-query'].value, '부린');
+    assert.match(ui.html(), /data-agency="서울시"/);
 });
 
 test('admin coverage loads only when expanded and shows gaps and failures', async () => {
@@ -88,7 +222,7 @@ test('admin coverage loads only when expanded and shows gaps and failures', asyn
     const entry = {ranges:[['2026-12-01','2026-12-07'],['2026-12-15','2026-12-21']],
         done:2,partial:1,last_run:{started_at:'2026-12-22',status:'partial',new_rows:10,rows_saved:25},
         last_error:'HTTP 429'};
-    const contract = {...entry, unparsed_rows:3, last_run:{...entry.last_run, skipped_rows:1}};
+    const contract = {...entry, unparsed_rows:3, last_error:'drift', last_run:{...entry.last_run, skipped_rows:1}};
     const fetch = async () => { requests++; return response({award:entry,contract}); };
     const script = fs.readFileSync(path.resolve(__dirname,'../static/js/logs.js'),'utf8');
     const load = new Function('document','fetch',script + ';return loadAwardCoverage;')(document, fetch);
@@ -102,4 +236,6 @@ test('admin coverage loads only when expanded and shows gaps and failures', asyn
     }
     assert.match(fields['award-coverage'].textContent, /미판독 계약 3건/);
     assert.match(fields['award-coverage'].textContent, /건너뛴 항목 1건/);
+    assert.match(fields['award-coverage'].textContent, /수집 중 새로 등록된 건이 있어 다음 회차에 다시 확인합니다/);
+    assert.doesNotMatch(fields['award-coverage'].textContent, /drift/);
 });

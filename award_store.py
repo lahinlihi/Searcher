@@ -102,11 +102,15 @@ def _now():
 
 
 def _record(c, result):
+    # 같은 기간을 다시 읽다가 첫 쪽에서 중단돼도 기존 저장분은 여전히 조회할 수 있다.
     c.execute("""INSERT OR REPLACE INTO award_fetch_windows
                  (api,window_start,window_end,status,total_count,rows_saved,new_rows,skipped_rows,
-                  pages,started_at,finished_at,error)
+                  pages,started_at,finished_at,error,has_saved)
                  VALUES (:api,:window_start,:window_end,:status,:total_count,:rows_saved,:new_rows,
-                         :skipped_rows,:pages,:started_at,:finished_at,:error)""", result)
+                         :skipped_rows,:pages,:started_at,:finished_at,:error,
+                         :rows_saved>0 OR EXISTS (
+                            SELECT 1 FROM award_fetch_windows WHERE api=:api AND window_start=:window_start
+                            AND window_end=:window_end AND (rows_saved>0 OR has_saved=1)))""", result)
 
 
 def _save_items(c, api, items):

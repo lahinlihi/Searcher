@@ -262,6 +262,16 @@ async function loadNoticeAudit() {
     }
 }
 
+function awardReason(reason) {
+    if (reason === 'drift') return '수집 중 새로 등록된 건이 있어 다음 회차에 다시 확인합니다.';
+    if (reason === 'totalCount 불일치') return '조회 중 전체 건수가 줄었거나 응답 건수가 맞지 않습니다.';
+    if (reason === 'totalCount 형식 오류') return '응답에서 전체 건수를 읽을 수 없습니다.';
+    if (reason === 'HTTP 429') return '요청 한도에 도달했습니다 (HTTP 429).';
+    if (/^HTTP \d+$/.test(reason)) return `나라장터 요청에 실패했습니다 (${reason}).`;
+    if (/^결과 코드 /.test(reason)) return '나라장터에서 오류를 반환했습니다 (' + reason + ').';
+    return reason;
+}
+
 async function loadAwardCoverage() {
     if (!document.getElementById('award-log')?.open) return;
     const box = document.getElementById('award-coverage');
@@ -272,13 +282,14 @@ async function loadAwardCoverage() {
         const data = await response.json();
         box.textContent = [['award', '낙찰'], ['contract', '계약']].map(([api, label]) => {
             const {ranges, done, partial, last_run: run, last_error: error} = data[api];
-            const period = ranges.map(pair => pair.join(' ~ ')).join(', ') || '완료된 기간 없음';
-            const state = run?.status === 'done' ? '완료' : statusNames[run?.status];
+            const period = ranges.map(pair => pair.join(' ~ ')).join(', ') ||
+                (data[api].has_data ? '저장 자료의 기간 확인 중' : '저장된 자료 없음');
+            const state = run?.status === 'done' ? '완료' : statusNames[run?.status] || '확인 필요';
             return [label + ' · ' + period, '완료 ' + done + '회 · 미완료 ' + partial + '회',
                 run && '최근 실행 ' + run.started_at + ' · ' + state + ' · 저장 ' + num(run.rows_saved) + '건 · 신규 ' + num(run.new_rows) + '건',
                 run?.skipped_rows > 0 && '최근 실행에서 건너뛴 항목 ' + num(run.skipped_rows) + '건',
                 data[api].unparsed_rows > 0 && '업체·기관 미판독 계약 ' + num(data[api].unparsed_rows) + '건',
-                error && '최근 오류 ' + error].filter(Boolean).join('\n');
+                error && '최근 미완료 사유 · ' + awardReason(error)].filter(Boolean).join('\n');
         }).join('\n\n');
     } catch {
         box.textContent = '수주 이력 수집 상태를 불러오지 못했습니다. 새로고침해 주세요.';

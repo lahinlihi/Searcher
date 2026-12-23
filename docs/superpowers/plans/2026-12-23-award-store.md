@@ -19,6 +19,16 @@
 - [x] `tests/test_award_collector.py`에서 쪽별 누락 1%와 초과, 중복·중단을 대조한다. `award_store.py`에서 저장할 수 없는 항목만 건너뛰고 센다.
 - [x] `award_queries.coverage(c)`와 관리자 로그에서 미판독 계약 수와 최근 누락 수를 확인한다. 임시 DB와 모의 응답, Node 시험만 사용한다.
 
+### 실자료 한 주 검토 후속 작업
+
+[제품 계약 69절](../../product-contract.md)의 조회 기준을 아래 순서로 검증한다. 기존 목록의 글꼴·색상과 모바일 배치를 유지한다.
+
+- [x] `tests/test_award_store.py`에서 기존 DB 재개방과 URL 복원을 재현한다. `award_db.py`에서 원본을 보존하고 인덱스로 현재 차수를 찾는다.
+- [x] `tests/test_award_queries.py`에서 차수 도착 순서와 재등록, 혼합 지분, 기관 중복, 조회 범위의 빈틈을 재현한다. `award_queries.py`에서 현재 계약과 업체별 집계를 분리한다.
+- [x] `tests/awards.test.cjs`로 기관 검색, 자료 안내, 금액, 주소 복원과 이전 응답 무시를 검증한다. 조회 경로·화면과 관리자 문구를 맞춘다.
+- [x] 임시 SQLite와 모의 응답으로 회귀 시험 및 실행 계획을 확인한다. 실서비스·서버·운영 자료·커밋은 제외한다.
+- [ ] Flask와 pytest 설치 환경에서 `tests/test_awards_api.py`의 로그인·기관 검색·자료 범위·개별 쪽 이동을 검증한다.
+
 ## 저장 구조
 
 `data/awards.db`는 WAL 모드다. 금액은 원 단위 정수, 지분과 낙찰률은 백분율 실수다.
@@ -27,16 +37,32 @@
 | 표 | 기본키 | 나머지 열 |
 |---|---|---|
 | `award_results` | notice_no, notice_order, classification_no, rebid_no | name, winner_name, winner_bizno, amount, rate, participants, opening_at, agency_code, agency_name, final_date, registered_at |
-| `contracts` | contract_no | name, business_division, method, conclusion_date, period, total_amount, this_term_amount, notice_no, request_no, agency_code, agency_name, jurisdiction, classification_no, classification_name, middle_name, large_name, joint_flag, long_term, detail_url, registered_at, changed_at, corp_list_raw, demand_list_raw, unparsed |
+| `contracts` | contract_no | decided_no, base_no, change_order, name, business_division, method, conclusion_date, period, total_amount, this_term_amount, notice_no, request_no, agency_code, agency_name, jurisdiction, classification_no, classification_name, middle_name, large_name, joint_flag, long_term, detail_url, registered_at, changed_at, corp_list_raw, demand_list_raw, unparsed |
 | `contract_parties` | contract_no, position | bizno, name, role, participation, share |
 | `contract_demand_agencies` | contract_no, position | code, name, agency_type |
-| `award_fetch_windows` | api, window_start, window_end | status, total_count, rows_saved, new_rows, pages, started_at, finished_at, error, skipped_rows |
+| `award_fetch_windows` | api, window_start, window_end | status, total_count, rows_saved, new_rows, pages, started_at, finished_at, error, skipped_rows, has_saved |
+| `award_search_names` | kind, name | 업체·수요기관 검색용 고유 이름 |
 
 사업자번호·상호, 수요기관 코드·이름, 공고번호, 낙찰일·계약일에 인덱스를 둔다. 두 관계 표는 계약번호를 외래키로 쓴다.
 목록 원문의 대표자명·미상 칸과 기관의 연락처 칸은 저장 전에 비운다. 한 목록이라도 판독하지 못하면 계약과 가린 원문만 저장하고 두 관계 표는 비워 둔다.
 계약 총액이 양수일 때만 총액을 쓰고 그 외에는 이번 차수 금액을 쓴다. 목록에는 전체 금액과 공동 지분을 표시한다.
-업체·연도별 합계와 수요기관별 업체 합계에는 지분이 있으면 해당 비율을, 없으면 전액을 반영한다.
-같은 업체가 같은 계약에서 여러 역할을 맡아도 한 번만 센다.
+단독은 보고값과 관계없이 100%로 계산한다. 공동·분담·혼합방식에서 양수인 지분만 `share_total`로 십진 합산한 뒤 원 단위로 반올림한다.
+지분이 0이거나 빠지면 `unknown_count`와 `unknown_amount`에 건수와 계약 전체 금액을 따로 집계한다.
+확인된 지분 금액이 없으면 `total_amount`(연도별 `amount`)는 null이다. 같은 업체가 같은 계약에서 여러 역할을 맡아도 한 번만 센다.
+기관 계약 목록은 업체 수와 관계없이 한 행이고 참여 업체를 `parties`로 제공한다. 기관명은 쉼표를 포함할 수 있어 `agencies` 배열을 쓴다.
+
+### 기존 사본 이관과 조회 인덱스
+
+- `award_db.connect(path)`는 열이 빠져 있으면 쓰기 잠금을 잡고 다시 확인한 뒤 추가한다. 기존 사본에는 결정번호 원문이 없으므로 저장된 나라장터 상세 주소의 `ctrtNo`와 `ctrtChgOrd`로 1,000행씩 복원한다. 유효하지 않으면 `decided_no=''`, `base_no=contract_no`, `change_order=0`이다. 신규 적재는 13자리 영숫자와 2자리 숫자로 구성된 `dcsnCntrctNo`가 우선이다. 같은 버전을 다시 받아도 비어 있는 결정번호는 보완한다. 기존 통합번호와 업체·수요기관 행은 유지한다.
+- 최초 이관은 한 트랜잭션에서 기존 행을 갱신하고 고유 이름을 채운다. 큰 사본은 다른 접속이 10초 잠금 대기를 넘기지 않도록 최초 한 번 단독으로 연다. 새 열을 채운 뒤 인덱스와 뷰를 생성한다. 재개방 시 이관과 이름 초기 적재를 반복하지 않는다.
+- `current_contracts`는 `contract_versions(base_no, change_order DESC, registered_at DESC, contract_no DESC, conclusion_date)`로 기본번호별 첫 행을 찾는다. 등록 시각까지 같으면 통합번호 내림차순으로 결정한다. 연도는 같은 인덱스에서 날짜가 있는 00차 중 가장 이른 날, 없으면 저장된 모든 차수의 가장 이른 날로 정한다.
+- 업체·기관 후보는 기존 `party_biz`, `party_name`, `demand_code`, `demand_name` 및 낙찰 인덱스로 찾는다. 부분 문자열은 `award_search_names`의 해당 종류에 속한 고유 이름만 검사한다. 업체·기관·낙찰을 추가하거나 이름을 갱신할 때 트리거로 후보를 등록한다. 사라진 이름도 후보 표에 남을 수 있어 실제 최신 계약·낙찰에 일치해야 결과에 넣는다.
+- 조회 기간은 `rows_saved > 0`이거나 이전에 저장한 적 있는 구간(`has_saved`)만 합친다. 같은 기간 재시도가 첫 쪽에서 실패해도 기간은 유지한다. 관리자 실행별 저장 수·완료 판정과 재시도 기준은 그대로다.
+
+### 오프라인 대조 (2026-12-23)
+
+- `cb8fe01`의 저장 코드로 합성한 24,338행을 네 연결에서 동시에 열었다. 네 연결 모두 원본 24,338행과 기본번호 15,105개를 확인했다. 재개방 시 변경 0행, 무결성 검사 `ok`, 외래키 위반 0건이었다. 팀장 사본의 실제 계약 수를 뜻하지 않는다.
+- 별도 합성 DB에 원본 계약 500만 행, 기본번호 300만 개, 업체 5만 곳, 기관 5천 곳을 넣었다. 계약당 업체와 기관은 한 곳씩이고 낙찰은 제외했다. 첫 쪽 20건을 조회한 단일 측정에서 업체 상세 60건은 10.0ms, 기관 상세 600건은 19.9ms였다. 고유 이름 표를 추가하기 전후 업체명 한 곳 검색은 2,195.2 → 39.3ms, 사업자번호 한 곳은 2,367.8 → 40.9ms, 기관명 1,111곳은 2,244.9 → 35.2ms였다. 원본 생성과 색인 시간은 61.2 → 71.6초였다. 실제 이름 분포와 대규모 공동계약, 넓은 업체 검색어에 따라 달라질 수 있다.
 
 ## 실행과 재개
 

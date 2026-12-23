@@ -833,16 +833,6 @@ function extractKeyFromSummary(md) {
     return result;
 }
 
-/** 원화 금액(정수)을 한글로 읽기: 300000000 → "3억원" */
-function toKoreanAmount(won) {
-    const uk  = Math.floor(won / 100000000);
-    const man = Math.floor((won % 100000000) / 10000);
-    const parts = [];
-    if (uk  > 0) parts.push(uk.toLocaleString('ko-KR')  + '억');
-    if (man > 0) parts.push(man.toLocaleString('ko-KR') + '만');
-    return parts.length ? parts.join(' ') + '원' : '';
-}
-
 /** 계약기간 정규화: 한글 날짜 → 숫자 날짜, 조사 정리 */
 function normalizeContract(text) {
     if (!text) return text;

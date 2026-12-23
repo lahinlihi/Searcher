@@ -1,10 +1,11 @@
 """나라장터 용역 낙찰·계약 전용 저장소. Flask와 공고 DB에 의존하지 않는다."""
 from contextlib import contextmanager
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 import re
 import sqlite3
+from urllib.parse import parse_qs, urlsplit
 
 DB_PATH = Path(__file__).resolve().parent / 'data' / 'awards.db'
 
@@ -27,7 +28,9 @@ CREATE TABLE IF NOT EXISTS contracts (
     notice_no TEXT, request_no TEXT, agency_code TEXT, agency_name TEXT, jurisdiction TEXT,
     classification_no TEXT, classification_name TEXT, middle_name TEXT, large_name TEXT,
     joint_flag TEXT, long_term TEXT, detail_url TEXT, registered_at TEXT, changed_at TEXT,
-    corp_list_raw TEXT, demand_list_raw TEXT, unparsed INTEGER NOT NULL DEFAULT 0
+    corp_list_raw TEXT, demand_list_raw TEXT, unparsed INTEGER NOT NULL DEFAULT 0,
+    decided_no TEXT NOT NULL DEFAULT '', base_no TEXT NOT NULL DEFAULT '',
+    change_order INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS contract_notice ON contracts(notice_no);
 CREATE INDEX IF NOT EXISTS contract_date ON contracts(conclusion_date);
@@ -50,14 +53,110 @@ CREATE TABLE IF NOT EXISTS award_fetch_windows (
     status TEXT NOT NULL, total_count INTEGER, rows_saved INTEGER DEFAULT 0,
     new_rows INTEGER DEFAULT 0, pages INTEGER DEFAULT 0, started_at TEXT,
     finished_at TEXT, error TEXT, skipped_rows INTEGER NOT NULL DEFAULT 0,
+    has_saved INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(api, window_start, window_end)
 );
 """
 
 
+_UPGRADES = {
+    'contracts': {'unparsed': 'INTEGER NOT NULL DEFAULT 0', 'decided_no': "TEXT NOT NULL DEFAULT ''",
+                  'base_no': "TEXT NOT NULL DEFAULT ''", 'change_order': 'INTEGER NOT NULL DEFAULT 0'},
+    'award_fetch_windows': {'skipped_rows': 'INTEGER NOT NULL DEFAULT 0', 'has_saved': 'INTEGER NOT NULL DEFAULT 0'},
+}
+
+# 업체·수요기관 후보에서 시작해 해당 기본번호 안에서만 찾는다. 전체 이력에 순위를 매기지 않는다.
+_CURRENT = """
+CREATE INDEX IF NOT EXISTS contract_unparsed ON contracts(contract_no) WHERE unparsed=1;
+CREATE INDEX IF NOT EXISTS contract_versions
+    ON contracts(base_no, change_order DESC, registered_at DESC, contract_no DESC, conclusion_date);
+CREATE VIEW IF NOT EXISTS current_contracts AS
+SELECT c.*, (
+    SELECT coalesce(min(CASE WHEN v.change_order=0 THEN nullif(v.conclusion_date,'') END),
+                    min(nullif(v.conclusion_date,'')))
+    FROM contracts v WHERE v.base_no=c.base_no
+) AS origin_date
+FROM contracts c WHERE c.contract_no=(
+    SELECT v.contract_no FROM contracts v WHERE v.base_no=c.base_no
+    ORDER BY v.change_order DESC, v.registered_at DESC, v.contract_no DESC LIMIT 1
+);
+"""
+
+
+def _identity(no, decided, url):
+    if not re.fullmatch('[A-Za-z0-9]{13}[0-9]{2}', decided):
+        try:
+            params = parse_qs(urlsplit(url).query)
+        except ValueError:
+            params = {}
+        base = params.get('ctrtNo', [''])[0]
+        order = params.get('ctrtChgOrd', [''])[0]
+        if not re.fullmatch('[A-Za-z0-9]{13}', base) or not re.fullmatch('[0-9]{2}', order):
+            return '', no, 0
+        decided = base + order
+    return decided, decided[:13], int(decided[13:])
+
+
 def _missing_columns(c):
-    return [(table, column) for table, column in (('contracts', 'unparsed'), ('award_fetch_windows', 'skipped_rows'))
-            if column not in {r['name'] for r in c.execute(f'PRAGMA table_info({table})')}]
+    for table, columns in _UPGRADES.items():
+        existing = {r['name'] for r in c.execute(f'PRAGMA table_info({table})')}
+        for key, definition in columns.items():
+            if key not in existing:
+                yield table, key, definition
+
+
+def _has_names(c):
+    return c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='award_search_names'").fetchone()
+
+
+def _index_names(c):
+    # 부분 문자열 검사는 고유한 이름에만 한다. 실제 조회 때 최신 계약·낙찰과 다시 대조한다.
+    c.execute("""CREATE TABLE award_search_names (
+                 kind TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(kind,name)) WITHOUT ROWID""")
+    for table, field, kind in (
+        ('contract_parties', 'name', 'company'), ('contract_demand_agencies', 'name', 'agency'),
+        ('award_results', 'winner_name', 'company'), ('award_results', 'agency_name', 'agency'),
+    ):
+        c.execute(f"""INSERT OR IGNORE INTO award_search_names
+                      SELECT DISTINCT ?, {field} FROM {table} WHERE {field}<>''""", (kind,))
+        for action, event in [('add', 'INSERT'), ('edit', f'UPDATE OF {field}')]:
+            c.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_{field}_{action}
+                          AFTER {event} ON {table} WHEN new.{field}<>''
+                          BEGIN
+                              INSERT INTO award_search_names VALUES ('{kind}',new.{field}) ON CONFLICT DO NOTHING;
+                          END""")
+
+
+def _upgrade(c):
+    if not any(_missing_columns(c)) and _has_names(c):
+        return
+    # 수집기와 화면이 동시에 열 수 있어 쓰기 잠금 후 다시 확인한다.
+    with c:
+        c.execute('BEGIN IMMEDIATE')
+        missing = list(_missing_columns(c))
+        for table, key, definition in missing:
+            c.execute(f'ALTER TABLE {table} ADD COLUMN {key} {definition}')
+        if any(key in ('decided_no', 'base_no', 'change_order') for _, key, _ in missing):
+            rows = c.execute('SELECT contract_no, decided_no, detail_url FROM contracts ORDER BY rowid')
+            while batch := rows.fetchmany(1000):
+                c.executemany('UPDATE contracts SET decided_no=?, base_no=?, change_order=? WHERE contract_no=?',
+                              [(*_identity(no, decided, url or ''), no) for no, decided, url in batch])
+        if not _has_names(c):
+            _index_names(c)
+
+
+class _ShareTotal:
+    """REAL 지분을 십진수로 복원해 0.5원 경계에서 합산 오차를 피한다."""
+    def __init__(self):
+        self.total = None
+
+    def step(self, amount, share):
+        if amount is not None and share is not None:
+            self.total = (self.total or 0) + amount * Decimal(str(share))
+
+    def finalize(self):
+        if self.total is not None:
+            return int((self.total / 100).to_integral_value(rounding=ROUND_HALF_UP))
 
 
 @contextmanager
@@ -67,16 +166,12 @@ def connect(path=None):
     c = sqlite3.connect(path, timeout=10)
     try:
         c.row_factory = sqlite3.Row
+        c.create_aggregate('share_total', 2, _ShareTotal)
         c.execute('PRAGMA foreign_keys=ON')
         c.execute('PRAGMA journal_mode=WAL')
         c.executescript(_SCHEMA)
-        # 기존 DB를 수집기와 조회 화면이 동시에 열 수 있어 쓰기 잠금 후 다시 확인한다.
-        if _missing_columns(c):
-            with c:
-                c.execute('BEGIN IMMEDIATE')
-                for table, column in _missing_columns(c):
-                    c.execute(f'ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0')
-        c.execute('CREATE INDEX IF NOT EXISTS contract_unparsed ON contracts(contract_no) WHERE unparsed=1')
+        _upgrade(c)
+        c.executescript(_CURRENT)
         with c:
             yield c
     finally:
@@ -194,8 +289,10 @@ def _contract(row):
     def field(key):
         return _text(row.get(key))
 
-    url = field('cntrctDtlInfoUrl')
-    return dict(contract_no=field('untyCntrctNo'), name=field('cntrctNm'),
+    no, url = field('untyCntrctNo'), field('cntrctDtlInfoUrl')
+    url = url if url.startswith('https://www.g2b.go.kr/') else ''
+    decided, base, order = _identity(no, field('dcsnCntrctNo'), url)
+    return dict(contract_no=no, decided_no=decided, base_no=base, change_order=order, name=field('cntrctNm'),
                 business_division=field('bsnsDivNm'), method=field('cntrctCnclsMthdNm'),
                 conclusion_date=_day(field('cntrctCnclsDate')) or _day(field('cntrctDate')),
                 period=field('cntrctPrd'), total_amount=_number(field('totCntrctAmt')),
@@ -205,7 +302,7 @@ def _contract(row):
                 classification_no=field('pubPrcrmntClsfcNo'), classification_name=field('pubPrcrmntClsfcNm'),
                 middle_name=field('pubPrcrmntMidClsfcNm'), large_name=field('pubPrcrmntLrgClsfcNm'),
                 joint_flag=field('cmmnCntrctYn'), long_term=field('lngtrmCtnuDivNm'),
-                detail_url=url if url.startswith('https://www.g2b.go.kr/') else '',
+                detail_url=url,
                 registered_at=_stamp(field('rgstDt')), changed_at=_stamp(field('chgDt')))
 
 
@@ -265,6 +362,11 @@ def save(c, api, row):
         match = ' AND '.join(f'{k}=:{k}' for k in keys)
         data['version'] = max(data['registered_at'], data.get('changed_at', ''))
         if not c.execute(f'UPDATE {table} SET {changes} WHERE {match} AND {version}<:version', data).rowcount:
+            if api == 'contract' and data['decided_no']:
+                # 구버전 DB가 상세 주소도 보관하지 못한 경우 같은 버전의 재수집으로 보완한다.
+                c.execute("""UPDATE contracts SET decided_no=:decided_no, base_no=:base_no,
+                             change_order=:change_order WHERE contract_no=:contract_no AND decided_no=''
+                             AND max(registered_at,changed_at)=:version""", data)
             return 0
     if api == 'contract':
         _replace_children(c, data['contract_no'], parties, agencies, inserted=inserted)

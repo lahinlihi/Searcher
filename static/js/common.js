@@ -77,6 +77,16 @@ function cleanNoticeTitle(title) {
         .trim();
 }
 
+/** 공고 상세와 수주 이력의 한글 금액. 300000000 → "3억원" */
+function toKoreanAmount(won) {
+    const uk  = Math.floor(won / 100000000);
+    const man = Math.floor((won % 100000000) / 10000);
+    const parts = [];
+    if (uk  > 0) parts.push(uk.toLocaleString('ko-KR')  + '억');
+    if (man > 0) parts.push(man.toLocaleString('ko-KR') + '만');
+    return parts.length ? parts.join(' ') + '원' : '';
+}
+
 // 금액을 억원/천만원/만원 단위로. (공고 검토 화면은 'N억 M만원' 형식의 자체 함수를 쓴다)
 function formatPrice(price) {
     if (price >= 100000000) {

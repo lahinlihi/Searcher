@@ -11,7 +11,7 @@ import requests
 import award_db as db
 import award_queries as queries
 import award_store as store
-from tests.award_fixtures import award, contract
+from tests.award_fixtures import BASE, BIZ, MIXED, award, contract
 
 START, END = date(2026, 12, 16), date(2026, 12, 22)
 TODAY = date(2026, 12, 23)
@@ -73,6 +73,33 @@ class CollectorTests(unittest.TestCase):
                           result['new_rows'], result['pages']), ('done', 5, 5, 5, 3))
         with db.connect(self.path) as c:
             self.assertEqual(c.execute('SELECT count(*) FROM contracts').fetchone()[0], 5)
+
+    def test_failed_retry_preserves_coverage_of_saved_window(self):
+        self.get.side_effect = [response([contract()], 2), Mock(status_code=429)]
+        self.assertEqual(store.fetch_window('contract', START, END)['error'], 'drift')
+        self.assertEqual(store.fetch_window('contract', START, END)['rows_saved'], 0)
+        with db.connect(self.path) as c:
+            info = queries.coverage(c)['contract']
+            self.assertEqual(info['ranges'], [['2026-12-16', '2026-12-22']])
+            self.assertEqual(info['last_run']['rows_saved'], 0)
+
+    def test_backfilled_windows_do_not_revert_or_duplicate_latest_contract(self):
+        latest = contract('02', dcsnCntrctNo=BASE+'02', corpList=MIXED, rgstDt='20261217')
+        self.get.side_effect = [
+            response([latest]),
+            response([contract('00', dcsnCntrctNo=BASE+'00', cntrctCnclsDate='20251217', rgstDt='20251217')]),
+            response([contract('01', dcsnCntrctNo=BASE+'01', rgstDt='20261210')]),
+            response([latest]),
+        ]
+        windows = [(START, END), (date(2025, 12, 16), date(2025, 12, 22)),
+                   (date(2026, 12, 9), date(2026, 12, 15)), (START, END)]
+        self.assertEqual([store.fetch_window('contract', *dates)['new_rows'] for dates in windows], [1, 1, 1, 0])
+        with db.connect(self.path) as c:
+            detail = queries.company(c, BIZ, 1, 10)
+            self.assertEqual((detail['total'], detail['items'][0]['change_order'], detail['by_year'][0]['year']),
+                             (1, 2, '2025'))
+            self.assertEqual(queries.coverage(c)['contract']['ranges'],
+                             [['2025-12-16', '2025-12-22'], ['2026-12-09', '2026-12-22']])
 
     @patch.object(store, 'PAGE_SIZE', 2)
     def test_shifted_rows_drift_then_retry_same_window_before_older_dates(self):

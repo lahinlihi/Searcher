@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from threading import Barrier
 
 import award_db as db
-from tests.award_fixtures import CORP, PARTNER, DEMAND, BIZ, AGENCY, contract, award
+from tests.award_fixtures import BASE, DETAIL, CORP, PARTNER, DEMAND, BIZ, AGENCY, contract, award
 
 
 class AwardDatabaseTests(unittest.TestCase):
@@ -23,6 +23,42 @@ class AwardDatabaseTests(unittest.TestCase):
             '', '(주)부린', '주계약업체', '공동', None)
         assert db.parse_agencies('[x]' + DEMAND + '[2^B^서울시^지자체^^^]') == [
             ('1482034', AGENCY, '국가기관'), ('B', '서울시', '지자체')]
+
+    def test_identity_priority_url_and_invalid_fallback(self):
+        with db.connect(self.path) as c:
+            for no, decided, url in [('A', BASE+'07', DETAIL), ('B', 'bad', DETAIL),
+                                     ('C', BASE+'7X', DETAIL+'0'), ('D', '', 'not a URL'),
+                                     ('E', None, DETAIL.replace('ctrtChgOrd=02', 'ctrtChgOrd=00'))]:
+                db.save(c, 'contract', contract(no, dcsnCntrctNo=decided, cntrctDtlInfoUrl=url))
+            rows = c.execute('SELECT contract_no, decided_no, base_no, change_order FROM contracts ORDER BY 1')
+            self.assertEqual([tuple(r) for r in rows], [
+                ('A', BASE+'07', BASE, 7), ('B', BASE+'02', BASE, 2), ('C', '', 'C', 0),
+                ('D', '', 'D', 0), ('E', BASE+'00', BASE, 0)])
+
+    def test_legacy_identity_backfill_is_repeatable_and_keeps_parties(self):
+        with db.connect(self.path) as c:
+            db.save(c, 'contract', contract('old', cntrctDtlInfoUrl=DETAIL))
+            db.save(c, 'contract', contract('fallback'))
+            c.execute('DROP VIEW IF EXISTS current_contracts')
+            c.execute('DROP INDEX IF EXISTS contract_versions')
+            for name, in c.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
+                c.execute(f'DROP TRIGGER {name}')
+            c.execute('DROP TABLE IF EXISTS award_search_names')
+            c.execute('ALTER TABLE award_fetch_windows DROP COLUMN has_saved')
+            for key in ('decided_no', 'base_no', 'change_order'):
+                c.execute(f'ALTER TABLE contracts DROP COLUMN {key}')
+        for _ in range(2):
+            with db.connect(self.path) as c:
+                self.assertEqual([tuple(x) for x in c.execute(
+                    'SELECT decided_no, base_no, change_order FROM contracts ORDER BY contract_no')],
+                    [('', 'fallback', 0), (BASE+'02', BASE, 2)])
+                self.assertEqual(c.execute('SELECT count(*) FROM contract_parties').fetchone()[0], 4)
+                self.assertEqual(c.execute("SELECT count(*) FROM award_search_names WHERE kind='company'").fetchone()[0], 2)
+                self.assertFalse(c.execute('PRAGMA foreign_key_check').fetchall())
+        with db.connect(self.path) as c:
+            # 구버전에는 결정번호가 없었다. 같은 등록 시각으로 재수집해도 식별자를 복구한다.
+            self.assertEqual(db.save(c, 'contract', contract('fallback', dcsnCntrctNo=BASE+'00')), 0)
+            self.assertEqual([r[0] for r in c.execute('SELECT contract_no FROM current_contracts')], ['old'])
 
     def test_page_nine_bracketed_company_saves_and_redacts_both_names(self):
         corp = '[1^주계약업체^단독^톤 메이커스 [전남]^신OO^대한민국^100^톤 메이커스 [전남]^^6471702687]'

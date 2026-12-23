@@ -35,32 +35,58 @@ def _page(query, *args):
     try:
         page = int(request.args.get('page', '1'))
         size = int(request.args.get('per_page', '20'))
+        company_page = int(request.args.get('company_page', page)) if query is queries.agency else page
     except ValueError:
         return jsonify(error='쪽 번호와 쪽당 건수를 숫자로 입력하세요.'), 400
-    if not (1 <= page <= 10_000_000 and 1 <= size <= 100):
+    if not (1 <= page <= 10_000_000 and 1 <= company_page <= 10_000_000 and 1 <= size <= 100):
         return jsonify(error='쪽 번호와 쪽당 건수(1~100)를 확인하세요.'), 400
     with db.connect() as c:
         c.execute('BEGIN')
-        result = query(c, *args, page, size)
+        options = {'company_page': company_page} if query is queries.agency else {}
+        result = query(c, *args, page, size, **options)
+        if result is not None and not result['total']:
+            result['range'] = _range_text(_periods(c))
     if result is None:
         return jsonify(error='해당 사업자번호의 수주 이력이 없습니다.'), 404
-    if query is not queries.companies:
+    if query in (queries.company, queries.agency):
         _with_links(result['items'])
     return jsonify(**result, page=page, per_page=size)
+
+
+def _periods(c):
+    periods = {}
+    report = queries.coverage(c)
+    for api, label in [('contract', '계약'), ('award', '낙찰')]:
+        if not report[api]['has_data']:
+            continue
+        periods[label] = ', '.join(
+            f'{start} ~ {end[5:] if start[:4] == end[:4] else end}'
+            for start, end in report[api]['ranges']) or '기간 확인 중'
+    return periods
+
+
+def _range_text(periods):
+    return ' · '.join(f'{label} {dates}' for label, dates in periods.items())
 
 
 @bp.get('/awards')
 @login_required
 def awards():
     with db.connect() as c:
-        periods = {api: data['ranges'] for api, data in queries.coverage(c).items()}
-    return render_template('awards.html', periods=periods)
+        periods = _periods(c)
+    return render_template('awards.html', periods=periods, range_text=_range_text(periods))
 
 
 @bp.get('/api/awards/companies')
 @login_required
 def companies():
     return _page(queries.companies, request.args.get('q', '').strip())
+
+
+@bp.get('/api/awards/agencies')
+@login_required
+def agencies():
+    return _page(queries.agencies, request.args.get('q', '').strip())
 
 
 @bp.get('/api/awards/company/<bizno>')
