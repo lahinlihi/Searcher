@@ -13,9 +13,16 @@ const collectionFilters = {
 };
 let collectionRows = [];
 let storage = null;
+let zeroBounds = {}, recentSaves = {};
+const ZERO_MARK_DAYS = 3;
+const displayName = name => name === '나라장터 API (용역)' ? '나라장터 (용역)' : name;
 
-function errorText(reason, detail) {
-    return `<p class="mt-1 break-words text-amber-800">${safeHtml(reason || '수집 결과를 확인해 주세요.')}</p>` +
+function errorText(reason, detail, reasons) {
+    const messages = reasons?.length ? reasons.map(r => {
+        const color = r.severity === '참고' ? 'text-gray-600' : r.severity === '오류' ? 'text-red-700' : 'text-amber-800';
+        return `<p class="mt-1 break-words ${color}"><b>${safeHtml(r.severity)}</b> · ${safeHtml(r.text)}</p>`;
+    }).join('') : `<p class="mt-1 break-words text-amber-800">${safeHtml(reason || '수집 결과를 확인해 주세요.')}</p>`;
+    return messages +
         (detail ? `<details class="mt-1"><summary class="cursor-pointer hs-link">자세히</summary>
             <pre class="mt-1 whitespace-pre-wrap break-all text-xs text-gray-600">${safeHtml(detail)}</pre></details>` : '');
 }
@@ -47,7 +54,11 @@ function storageInfo(row) {
     // 초기 저장분은 기관명 대신 설정 키가 들어 있다. 이름이 키와 같을 때는 한 번만 센다.
     const sources = [...new Set([row.key, row.name])].filter(key => Object.hasOwn(storage, key)).map(key => storage[key]);
     const latest = sources.sort((a,b) => a.days_without_new - b.days_without_new)[0];
-    return {last:latest?.last_new, days:latest?.days_without_new ?? Infinity,
+    // 회차 저장 직후에는 60초 캐시가 뒤처질 수 있다. 오래된 숫자를 사실처럼 표시하지 않는다.
+    const observed = recentSaves[row.key];
+    if (observed < (latest?.days_without_new ?? Infinity)) return {pending:true, days:observed};
+    const bound = !latest && zeroBounds[row.key];
+    return {last:latest?.last_new, before:bound?.before, days:latest?.days_without_new ?? bound?.days ?? Infinity,
         count:sources.reduce((sum, source) => sum + source.new_7d, 0)};
 }
 
@@ -55,20 +66,22 @@ function collectionLine(row) {
     const label = collectionFilters.recovered(row) ? '과거 실패·주의 후 정상' : collectionLabels[row.state];
     const tone = row.state === 'ok' ? 'hs-chip-other' : row.state === 'failed' ? 'hs-chip-bad' : 'hs-chip-warn';
     const stats = [`실행 ${num(row.attempts)}회`, `실패·주의 ${num(row.failures)}회`];
-    if (row.pages_read != null) stats.push('최근 ' + num(row.pages_read) + '쪽 확인');
+    if (row.pages_read > 0) stats.push('확인한 목록 ' + num(row.pages_read) + '쪽');
     if (row.streak >= 2) stats.push(`연속 ${num(row.streak)}회`);
     if (row.last_success && row.state !== 'ok') stats.push('직전 정상 ' + row.last_success);
     const saved = storageInfo(row);
-    const storageText = saved ? `마지막 신규 저장일 ${saved.last || '기록 없음'} · 최근 7일 신규 ${num(saved.count)}건` +
-        (saved.last && saved.days > 0 ? ` · 신규 0건 ${num(saved.days)}일째` : '') : '신규 저장 통계 확인 불가';
+    const last = saved?.before ? saved.before.slice(5) + ' 이전' : saved?.last || '기록 없음';
+    const mark = Number.isFinite(saved?.days) && saved.days >= ZERO_MARK_DAYS
+        ? ` · 신규 0건 ${num(saved.days)}${saved.before ? '일 이상' : '일째'}` : '';
+    const storageText = saved?.pending ? '회차의 신규 저장 기록과 현재 보관 자료가 다릅니다.' : saved ? `마지막 신규 저장일 ${last} · 최근 7일 신규 ${num(saved.count)}건${mark}` : '신규 저장 통계 확인 불가';
     return `<li class="py-3 break-words">
         <div class="flex flex-wrap items-center gap-2">
-            <strong>${safeHtml(row.name)}</strong><span class="hs-chip ${tone}">${safeHtml(label)}</span>
+            <strong>${safeHtml(displayName(row.name))}</strong><span class="hs-chip ${tone}">${safeHtml(label)}</span>
             ${row.last_at ? `<span class="text-gray-600 sm:ml-auto">${safeHtml(row.last_at)} · ${num(row.count)}건</span>` : ''}
         </div>
         <p class="mt-1 text-gray-600">${safeHtml(stats.join(' · '))}</p>
         <p class="mt-1 text-gray-700 tabular-nums">${safeHtml(storageText)}</p>
-        ${row.reason ? errorText(row.reason, row.detail) : ''}
+        ${row.reason ? errorText(row.reason, row.detail, row.reasons) : ''}
     </li>`;
 }
 
@@ -86,7 +99,7 @@ function renderCollection() {
     }
     const match = filter === 'zero' ? row => row.count > 0 && storageInfo(row)?.days >= days :
         collectionFilters[filter] || (row => !filter || row.state === filter);
-    const rows = collectionRows.filter(r => match(r) && compact(r.name + ' ' + r.key).includes(query));
+    const rows = collectionRows.filter(r => match(r) && compact(r.name + ' ' + displayName(r.name) + ' ' + r.key).includes(query));
     document.getElementById('collection-count').textContent = `총 ${num(collectionRows.length)}개 경로 중 ${num(rows.length)}개 표시`;
     document.getElementById('collection-list').innerHTML = rows.length
         ? rows.map(collectionLine).join('')
@@ -95,6 +108,8 @@ function renderCollection() {
 
 function updateCollection(data) {
     collectionRows = data?.rows || [];
+    zeroBounds = data?.zero_bounds || {};
+    recentSaves = data?.recent_saves || {};
     document.getElementById('collection-summary').textContent = data
         ? `전체 ${num(data.total)}개 · 정상 ${num(data.normal)} · 수집 실패 ${num(data.stopped)} · 일부 수집·경고 ${num(data.partial)} · 72시간 초과 ${num(data.stale)} · 기록 없음 ${num(data.untried)}`
         : '기관별 상태를 불러오지 못했습니다. 아래 회차별 수집 기록을 확인하세요.';
@@ -111,7 +126,7 @@ function updateCollection(data) {
     renderCollection();
 }
 
-function pageComparison(pages) {
+function pageComparison(pages, open = false) {
     if (!Array.isArray(pages) || !pages.length) return '';
     const rows = pages.map((p, index) => {
         const text = [`처음 본 번호 ${num(p.new)}건`, `반복 ${num(p.repeated)}건`];
@@ -121,21 +136,19 @@ function pageComparison(pages) {
         const tone = p.skipped || p.unread || !p.new ? 'text-amber-800' : 'text-gray-600';
         return `<li class="py-1 ${tone}"><b>${index + 1}쪽</b> · ${text.join(' · ')}</li>`;
     });
-    return `<details class="mt-1 hs-page-comparison">
-        <summary class="cursor-pointer text-gray-700">쪽별 공고 비교</summary>
+    return `<details class="mt-1 hs-page-comparison"${open ? ' open' : ''}>
+        <summary class="cursor-pointer text-gray-700">목록별 수집 내역</summary>
         <p class="mt-2 text-gray-600">처음 본 번호는 이번 수집에서 처음 나온 공고입니다. 이미 저장된 공고도 포함합니다.</p>
         <ol class="mt-1">${rows.join('')}</ol></details>`;
 }
 
-function siteLine([key, site], attention, recovered = false) {
-    const name = safeHtml(site.name || legacyNames[key] || key);
+function siteLine([key, site], attention, recovered = false, run = null) {
+    const name = safeHtml(displayName(site.name || legacyNames[key] || key));
     const counts = [`읽음 ${num(site.count)}건`];
     if (site.new_count != null) counts.push(`신규 ${num(site.new_count)}건`, `중복 ${num(site.duplicate_count)}건`);
     if (site.expected_count != null) counts.push(`예정 ${num(site.expected_count)}건`);
     if (site.retries) counts.push(`재시도 ${num(site.retries)}회`);
     if (site.pages_read) counts.push(`목록 ${num(site.pages_read)}쪽`);
-    const second = site.page_checks?.[1];
-    if (second) counts.push(`둘째 쪽에서 처음 본 번호 ${num(second.new)}건 · 반복 ${num(second.repeated)}건`);
     if (site.unlinked_expired) counts.push(`원문이 닫힌 종료 공고 ${num(site.unlinked_expired)}건`);
     if (site.activity_note) counts.push(safeHtml(site.activity_note));
     if (site.latest_date) counts.push(`최근 게시 ${safeHtml(site.latest_date)}`);
@@ -153,21 +166,29 @@ function siteLine([key, site], attention, recovered = false) {
           <span class="text-gray-600">${counts.join(' · ')}</span>
           ${attention && retry ? `<button type="button" class="hs-link ml-auto" data-site="${safeHtml(key)}">이곳만 다시 수집</button>` : ''}
         </div>
-        ${attention ? errorText(site.reason, note) : ''}
-        ${pageComparison(site.page_checks)}
+        ${attention || site.reasons?.length ? errorText(site.reason, note, site.reasons) : ''}
+        ${site.has_pages ? `<button type="button" class="hs-link mt-1" data-pages="${safeHtml(key)}" data-log="${run}">목록별 수집 내역 보기</button>` : pageComparison(site.page_checks)}
     </li>`;
 }
 
 function logCard(log, latest) {
-    const ok = [], attention = [];
+    const start = new Date(log.started_at).toLocaleString('ko-KR');
+    if (!log.site_results) {
+        return `<article class="card"><div class="card-body flex flex-wrap gap-3 items-center text-sm">
+            <strong>${start}</strong><span>${statusNames[log.status] || '확인 필요'}</span>
+            <span>신규 ${num(log.new_tenders)}건 · 읽음 ${num(log.total_found)}건 · 수집처 ${num(log.site_count)}곳 중 확인 필요 ${num(log.attention_count)}곳</span>
+            <button type="button" class="hs-link ml-auto" data-run="${log.id}">회차 상세 보기</button>
+        </div></article>`;
+    }
+    const ok = [], attention = [], notes = [];
     for (const row of Object.entries(log.site_results || {})) {
         const s = row[1];
-        const good = Boolean(s.success && s.count && !s.warning && !s.errors?.length);
+        const good = s.reasons?.length ? s.reasons[0].severity === '참고' :
+            Boolean(s.success && s.count && !s.warning && !s.errors?.length);
         if (!latest.has(row[0])) latest.set(row[0], good);
-        (good ? ok : attention).push(row);
+        (good && s.reasons?.length ? notes : good ? ok : attention).push(row);
     }
     const badge = log.status === 'completed' ? 'success' : ['failed','interrupted'].includes(log.status) ? 'danger' : 'warning';
-    const start = new Date(log.started_at).toLocaleString('ko-KR');
     const finished = log.completed_at ? new Date(log.completed_at).toLocaleTimeString('ko-KR') : '';
     return `<article class="card"><div class="card-body">
         <div class="flex items-center gap-3 flex-wrap">
@@ -175,10 +196,11 @@ function logCard(log, latest) {
             <span class="badge badge-${badge}">${statusNames[log.status] || '확인 필요'}</span>
             <span class="text-sm text-gray-500">${finished ? finished + ' 종료' : ''}</span>
         </div>
-        <div class="mt-3 text-sm text-gray-700">신규 <strong>${num(log.new_tenders)}건</strong> · 읽음 ${num(log.total_found)}건 · 수집처 ${ok.length+attention.length}곳 중 확인 필요 ${attention.length}곳</div>
+        <div class="mt-3 text-sm text-gray-700">신규 <strong>${num(log.new_tenders)}건</strong> · 읽음 ${num(log.total_found)}건 · 수집처 ${ok.length+attention.length+notes.length}곳 중 확인 필요 ${attention.length}곳</div>
         ${log.error_message ? errorText(log.reason, log.error_message) : ''}
-        <ul>${attention.map(row => siteLine(row, true, latest.get(row[0]))).join('')}</ul>
-        ${ok.length ? `<details class="mt-2"><summary class="cursor-pointer text-sm text-gray-600">자료를 읽은 수집처 ${ok.length}곳</summary><ul>${ok.map(row => siteLine(row, false)).join('')}</ul></details>` : ''}
+        <ul>${attention.map(row => siteLine(row, true, latest.get(row[0]), log.id)).join('')}</ul>
+        ${notes.length ? `<ul>${notes.map(row => siteLine(row, false, false, log.id)).join('')}</ul>` : ''}
+        ${ok.length ? `<details class="mt-2"><summary class="cursor-pointer text-sm text-gray-600">자료를 읽은 수집처 ${ok.length}곳</summary><ul>${ok.map(row => siteLine(row, false, false, log.id)).join('')}</ul></details>` : ''}
     </div></article>`;
 }
 
@@ -204,7 +226,7 @@ function auditHistory(history) {
     if (!repeated.length) return header + '<p class="mt-1 text-gray-600">기록된 반복 오류가 없습니다.</p>';
     return header + `<p class="mt-2 text-amber-800">같은 단계에서 반복된 오류</p>
         <ul class="max-h-52 overflow-auto">${repeated.map(row =>
-            `<li class="mt-1 break-words"><strong>${safeHtml(row.site)}</strong> · ${safeHtml(row.stage)} 연속 ${num(row.streak)}회 · ${safeHtml(row.reason)}</li>`
+            `<li class="mt-1 break-words"><strong>${safeHtml(displayName(row.site))}</strong> · ${safeHtml(row.stage)} 연속 ${num(row.streak)}회 · ${safeHtml(row.reason)}</li>`
         ).join('')}</ul>`;
 }
 
@@ -233,7 +255,7 @@ function auditIssues(issues) {
                 <summary class="cursor-pointer font-medium">${category} ${num(count)}건</summary>
                 <p class="mt-1 text-gray-600">${issueTips[category]}</p>
                 <ul class="max-h-56 overflow-auto">${rows.map(row =>
-                    `<li class="mt-2 break-words"><strong>${safeHtml(row.site)}</strong> · ${safeHtml(row.reason)} <span class="text-amber-800">${num(row.count)}건</span></li>`
+                    `<li class="mt-2 break-words"><strong>${safeHtml(displayName(row.site))}</strong> · ${safeHtml(row.reason)} <span class="text-amber-800">${num(row.count)}건</span></li>`
                 ).join('')}</ul>
             </details>`;
         }).join('');
@@ -258,7 +280,7 @@ function auditQueue(queue) {
     const activity = [`새 공고 ${num(hour.arrived)}건`, `첫 점검 ${num(hour.processed)}건`,
                       `원문 일치 ${num(hour.matched)}건`, `마감 근거 ${num(hour.deadlines)}건`];
     const sites = Array.isArray(top) ? top.slice(0, 3).filter(row => row?.site && row.count > 0).map(row =>
-        `<li class="break-words">${safeHtml(row.site)} <strong>${num(row.count)}건</strong></li>`).join('') : '';
+        `<li class="break-words">${safeHtml(displayName(row.site))} <strong>${num(row.count)}건</strong></li>`).join('') : '';
     return {
         summary: `현재 대기 ${num(remaining + incoming)}건 · 이 중 보류 ${num(held)}건`,
         quick: `<span class="mt-2 block font-medium">${progress}</span>
@@ -315,7 +337,7 @@ async function loadNoticeAudit() {
 }
 
 function awardReason(reason) {
-    if (reason === 'drift') return '받은 고유 행 수가 총건수보다 적어 다음 회차에 다시 확인합니다.';
+    if (reason === 'drift') return '저장한 건수가 원자료보다 적어 다음 수집 때 다시 확인합니다.';
     if (reason === 'totalCount 불일치') return '조회 중 전체 건수가 줄었거나 응답 건수가 맞지 않습니다.';
     if (reason === 'totalCount 형식 오류') return '응답에서 전체 건수를 읽을 수 없습니다.';
     if (reason === 'HTTP 429') return '요청 한도에 도달했습니다 (HTTP 429).';
@@ -324,10 +346,16 @@ function awardReason(reason) {
     return '수집에 문제가 생겼습니다 · 담당자에게 알려 주세요.';
 }
 
+function settledNote(entry) {
+    if (!entry.settled_short) return '';
+    const [low, high] = entry.short_range || [];
+    const gap = low ? (low === high ? num(low) : num(low) + '~' + num(high)) + '건 ' : '';
+    return `원자료에 같은 건이 중복돼 ${gap}적게 저장된 기간 ${num(entry.settled_short)}곳 (정상)`;
+}
+
 async function loadAwardCoverage() {
     if (!document.getElementById('award-log')?.open) return;
     const box = document.getElementById('award-coverage');
-    box.textContent = '수주 이력 수집 상태를 불러오는 중입니다.';
     try {
         const response = await fetch('/api/awards/coverage');
         if (!response.ok) throw Error();
@@ -343,7 +371,7 @@ async function loadAwardCoverage() {
             const dates = data[api].event_range;
             return [label + ' · 조회 구간 ' + period, dates?.[0] && '실적일 ' + dates.join(' ~ '),
                 '완료 ' + done + '회 · 미완료 ' + partial + '회',
-                '완료 중 총건수 미달 확정 ' + num(data[api].settled_short || 0) + '개 기간',
+                settledNote(data[api]),
                 run && '최근 실행 ' + run.started_at + ' · ' + state + ' · 저장 ' + num(run.rows_saved) + '건 · 신규 ' + num(run.new_rows) + '건',
                 run?.skipped_rows > 0 && '최근 실행에서 건너뛴 항목 ' + num(run.skipped_rows) + '건',
                 data[api].unparsed_rows > 0 && '업체·기관 미판독 계약 ' + num(data[api].unparsed_rows) + '건',
@@ -370,19 +398,51 @@ function loadLogs() {
     return logsLoading;
 }
 
+let latestSites = new Map();
+
+function historyHtml(logs, before) {
+    const next = before ? `<button type="button" class="hs-link" data-before="${before}">이전 회차 더 보기</button>` : '';
+    return logs.map(log => logCard(log, latestSites)).join('') + next;
+}
+
+async function loadHistoryDetail(button) {
+    const {run, pages, log, before} = button.dataset;
+    const params = new URLSearchParams(before ? {before} : pages != null ? {run:log, site:pages} : {run});
+    button.disabled = true;
+    try {
+        const res = await fetch('/api/logs?' + params);
+        if (!res.ok) throw Error();
+        const data = await res.json();
+        if (button.isConnected === false) return;
+        if (before) button.outerHTML = historyHtml(data.logs, data.before);
+        else if (pages != null) button.outerHTML = pageComparison(data, true) || '확인한 목록이 없습니다.';
+        else {
+            const latest = new Map(latestSites);
+            for (const row of collectionRows) {
+                if (!latest.has(row.key) && row.last_at && new Date(row.last_at.replace(' ', 'T')) > new Date(data.started_at)) {
+                    latest.set(row.key, row.state === 'ok' || row.state === 'stale');
+                }
+            }
+            button.closest('article').outerHTML = logCard(data, latest);
+        }
+    } catch {
+        button.disabled = false;
+        button.textContent = '불러오지 못했습니다 · 다시 시도';
+    }
+}
+
 async function loadCrawlLogs() {
     const box = document.getElementById('logs-list');
     try {
         const res = await fetch('/api/logs?overview=1');
         if (!res.ok) throw new Error();
-        const {logs, today, storage:stats} = await res.json();
+        const {logs, today, storage:stats, before} = await res.json();
         showRuns(today);
         storage = stats;
         // 최근 회차부터 조회하므로 처음 만나는 경로의 상태가 가장 최신이다.
-        const latest = new Map();
-        box.innerHTML = logs.length ? logs.map(log => logCard(log, latest)).join('') : '<p>아직 수집 기록이 없습니다.</p>';
+        latestSites = new Map();
+        box.innerHTML = logs.length ? historyHtml(logs, before) : '<p>아직 수집 기록이 없습니다.</p>';
     } catch {
-        showRuns(null);
         storage = null;
         box.textContent = '수집 이력을 불러오지 못했습니다. 다시 시도해 주세요.';
     } finally {
@@ -397,6 +457,8 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('collection-filter').addEventListener('change', renderCollection);
     loadLogs();
     document.getElementById('logs-list').addEventListener('click', async event => {
+        const detail = event.target.closest('button[data-run],button[data-pages],button[data-before]');
+        if (detail) return loadHistoryDetail(detail);
         const btn = event.target.closest('button[data-site]');
         if (!btn) return;
         btn.disabled = true;

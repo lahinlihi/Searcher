@@ -7,7 +7,7 @@ LIMIT = 5000
 _HEADERS = {
     'companies': ['업체명', '사업자등록번호', '계약 건수', '낙찰 건수', '확인된 업체 몫(원)',
                   '지분 미공개 건수', '지분 미공개 계약 전체 금액(원)', '최근 계약일'],
-    'agencies': ['수요기관', '계약 건수'],
+    'agencies': ['수요기관', '계약 건수', '낙찰 건수'],
     'events': ['구분', '계약일·낙찰일', '사업명', '수요기관', '계약 전체 금액(원)', '낙찰 금액(원)',
                '업체 및 참여 지분', '공고번호', '변경 차수', '공동 참여 업체'],
 }
@@ -23,7 +23,7 @@ def _party(p):
 
 def _values(kind, row):
     if kind == 'agencies':
-        return row['name'], row['contract_count']
+        return row['name'], row['contract_count'], row['award_count']
     if kind == 'companies':
         return (row['name'], row['bizno'], row['contract_count'], row['award_count'], row['total_amount'],
                 row['unknown_count'], row['unknown_amount'], row['last_contract_date'])
@@ -33,8 +33,10 @@ def _values(kind, row):
         companies = ' / '.join(_party(p) for p in parties)
     else:
         companies = ' '.join(filter(None, (row['company_name'], row['bizno'])))
-    return ('계약' if contract else '낙찰', row['date'], row['name'], row['agency'],
-            row['amount'] if contract else '', '' if contract else row['amount'],
+    award = row.get('award')
+    date = f"{award['date'] or '미상'} → {row['date'] or '미상'}" if award else row['date']
+    return ('낙찰 → 계약' if award else '계약' if contract else '낙찰', date, row['name'], row['agency'],
+            row['amount'] if contract else '', award['amount'] if award else '' if contract else row['amount'],
             companies, row.get('notice_no'), row.get('change_order') if contract else '',
             ' / '.join(' '.join(filter(None, (p['name'], p['bizno']))) for p in row.get('partners', ())))
 

@@ -82,27 +82,53 @@
         return `<div class="mt-1">공동 참여 업체 · ${names.slice(0, 3).join(', ')}${more}</div>`;
     }
 
+    function coverageText(coverage) {
+        if (!coverage) return '';
+        const periods = [['contract','계약'], ['award','낙찰']].map(([kind, name]) =>
+            name + (coverage[kind] ? ' ' + label(coverage[kind]) + ' 이후' : ' 수집 기간 미확인'));
+        return `<p class="mt-1 text-sm font-normal text-gray-600">수집 범위 · ${periods.join(' · ')} (일부 기간 수집 중)</p>`;
+    }
+
+    function suggestions(names) {
+        if (!names?.length) return '';
+        const agency = state.mode === 'agency';
+        return `<section class="mt-3"><h3 class="font-semibold">혹시 이 ${agency ? '기관' : '업체'}인가요?</h3>
+            ${state.year || state.min_amount ? '<p class="text-sm text-gray-600">추천 이름은 연도와 금액 조건 없이 조회합니다.</p>' : ''}
+            <ul>${names.map(name => {
+                const params = new URLSearchParams({mode:state.mode, q:name});
+                if (agency) params.set('agency', name);
+                return `<li><a class="hs-link inline-block py-2" href="/awards?${safeHtml(params.toString())}">${label(name)}</a></li>`;
+            }).join('')}</ul></section>`;
+    }
+
     function project(row) {
         const contract = row.kind === 'contract';
+        const award = row.award;
         const names = row.agencies || (row.agency ? [row.agency] : []);
         const details = [names.map(agencyLink).join(', ') || '수요기관 미상', safeHtml(row.method)];
         if (contract && !row.parties) details.push(safeHtml(row.role), participation(row));
         if (!contract && state.agency) details.push(companyLink(row.company_name, row.bizno));
         const parties = (row.parties || []).map(p =>
             `<p>${companyLink(p.name, p.bizno)} · ${participation(p)}</p>`).join('');
+        const winner = award && state.agency
+            ? `<p class="mt-1">낙찰 업체 · ${companyLink(award.company_name, award.bizno)}</p>` : '';
+        const awardLink = award?.tender_url && award.tender_url !== row.tender_url
+            ? `<a class="hs-link" href="${safeUrl(award.tender_url)}">낙찰 공고 보기</a>` : '';
         const tender = row.tender_url ? `<a class="hs-link" href="${safeUrl(row.tender_url)}">공고 보기</a>` : '';
         const g2b = row.detail_url ? `<a class="hs-link" target="_blank" rel="noopener noreferrer" href="${safeUrl(row.detail_url)}">나라장터 상세 ↗</a>` : '';
         return `<li class="py-4 md:flex md:justify-between gap-6">
             <div class="min-w-0">
-                <p><span class="hs-chip ${contract ? 'hs-chip-other' : 'hs-chip-warn'}">${contract ? '계약' : '낙찰'}</span>
-                    ${!contract && row.multi_winner ? '<span class="hs-chip hs-chip-warn">복수 낙찰</span>' : ''}
+                <p><span class="hs-chip ${contract ? 'hs-chip-other' : 'hs-chip-warn'}">${award ? '낙찰 → 계약' : contract ? '계약' : '낙찰'}</span>
+                    ${row.multi_winner ? '<span class="hs-chip hs-chip-warn">복수 낙찰</span>' : ''}
                     ${row.change_order > 0 ? `<span class="hs-chip hs-chip-other">변경 ${num(row.change_order)}차</span>` : ''}
                     <strong class="ml-1 text-base">${label(row.name)}</strong></p>
                 <p class="text-gray-600 mt-1">${details.filter(Boolean).join(' · ')}</p>
-                ${parties}${partners(row.partners)}
-                ${tender || g2b ? `<div class="mt-2 flex gap-4">${tender}${g2b}</div>` : ''}
+                ${winner}${parties}${partners(row.partners)}
+                ${tender || awardLink || g2b ? `<div class="mt-2 flex flex-wrap gap-4">${tender}${awardLink}${g2b}</div>` : ''}
             </div>
             <div class="mt-2 md:mt-0 md:max-w-xs md:shrink-0 md:text-right tabular-nums">
+                ${award ? `<strong class="block">낙찰 ${money(award.amount)}</strong>
+                    <p class="mb-1 text-gray-600">${label(award.date)}</p>` : ''}
                 <strong class="text-base">${contract ? '계약 전체 ' : ''}${money(row.amount)}</strong>
                 <p class="text-gray-600">${label(row.date)}</p>
             </div></li>`;
@@ -128,10 +154,12 @@
     function detail(data, path, params) {
         const s = data.summary;
         const back = state.q ? '<button class="hs-link py-2 text-sm" data-back="1">← 검색 결과</button>' : '';
+        const coverage = coverageText(data.coverage);
         const counts = `계약 ${num(s.contract_count)}건 · 낙찰 ${num(s.award_count)}건`;
+        const merged = s.contract_count + s.award_count - data.total;
         const projects = `<section id="award-events" tabindex="-1" class="mt-6 scroll-mt-32">
             <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-                <h3 class="font-semibold">계약·낙찰 ${num(data.total)}건</h3>
+                <h3 class="font-semibold">계약·낙찰 ${num(data.total)}건${merged > 0 ? ` · 낙찰과 계약 ${num(merged)}쌍을 묶어 표시` : ''}</h3>
                 ${download(path, params, data.total)}
             </div>
             <ul class="divide-y border-y text-sm">${data.items.map(project).join('')}</ul>
@@ -139,13 +167,16 @@
         if (state.agency) {
             const period = s.start_date ? `${label(s.start_date)} ~ ${label(s.end_date)}` : '날짜 미상';
             return `${back}<h2 class="mt-3 text-xl font-bold">${label(state.agency)}</h2>
-                <p class="mt-2 tabular-nums">${counts}</p>
+                <p class="mt-2 tabular-nums">${counts}</p>${coverage}
                 <p class="mt-1 text-lg tabular-nums"><strong>계약 전체 금액 ${s.contract_count ? money(s.total_amount) : '0원'}</strong></p>
-                <p class="text-sm text-gray-600">실적 기간 ${period}</p>
+                <p class="text-sm text-gray-600">${s.contract_start || s.award_start
+                    ? [s.contract_start && '계약일 ' + label(s.contract_start) + ' ~ ' + label(s.contract_end),
+                       s.award_start && '낙찰일 ' + label(s.award_start) + ' ~ ' + label(s.award_end)].filter(Boolean).join(' · ')
+                    : '실적 기간 ' + period}</p>
                 ${projects}
                 <section id="award-ranking" tabindex="-1" class="mt-8 scroll-mt-32">
                     <div class="mb-3 flex flex-wrap items-center gap-2">
-                        <h3 class="font-semibold mr-auto">업체 순위 · ${num(data.company_total)}곳</h3>
+                        <div class="mr-auto"><h3 class="font-semibold">업체 순위 · ${num(data.company_total)}곳</h3>${coverage}</div>
                         <div role="group" class="flex gap-1" aria-label="업체 순위 정렬">
                             ${sortButton('count','계약 건수순')}${sortButton('amount','금액순')}
                         </div>
@@ -164,7 +195,7 @@
             + breakdown('주요 분류', data.top_classifications);
         return `${back}
             <h2 class="mt-3 text-xl font-bold">${label(s.name)} <span class="text-sm font-normal text-gray-600">${label(s.bizno)}</span></h2>
-            <p class="mt-2 tabular-nums">${counts}</p>
+            <p class="mt-2 tabular-nums">${counts}</p>${coverage}
             ${s.contract_count ? `<div class="mt-1 text-lg tabular-nums">${totals(s, s.total_amount)}</div>` : ''}
             ${stats ? `<div class="my-5 grid gap-5 lg:grid-cols-4 bg-gray-50 p-4 rounded-lg text-sm">${stats}</div>` : ''}
             ${projects}`;
@@ -172,9 +203,9 @@
 
     function searchResults(data, path, params) {
         const rows = state.mode === 'company' ? companies(data.items)
-            : `<ul class="divide-y border-y">${data.items.map(x => `<li class="py-2 flex justify-between gap-4 items-baseline">
-                ${agencyLink(x.name)}<span class="text-sm tabular-nums shrink-0">계약 ${num(x.contract_count)}건</span></li>`).join('')}</ul>`;
-        return `<div class="flex justify-end">${download(path, params, data.total)}</div>` + rows + paging(data, '검색 결과');
+            : `<ul class="divide-y border-y">${data.items.map(x => `<li class="py-2 flex flex-wrap justify-between gap-x-4 items-baseline">
+                ${agencyLink(x.name)}<span class="text-sm tabular-nums">낙찰 ${num(x.award_count)}건 · 계약 ${num(x.contract_count)}건</span></li>`).join('')}</ul>`;
+        return `<div class="flex flex-wrap justify-between items-center">${coverageText(data.coverage)}${download(path, params, data.total)}</div>` + rows + paging(data, '검색 결과');
     }
 
     function filterValues(y, min) {
@@ -252,7 +283,7 @@
             const data = await res.json();
             if (id !== requestId) return;
             if (!data.total) {
-                results.innerHTML = '';
+                results.innerHTML = suggestions(data.suggestions);
                 if (state.year || state.min_amount) {
                     status.textContent = '선택한 조건에 맞는 실적이 없습니다. 연도나 최소 금액을 바꿔 보세요.';
                     return;

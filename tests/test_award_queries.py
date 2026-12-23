@@ -113,7 +113,7 @@ class LogicalContractTests(unittest.TestCase):
         self.assertEqual(queries.companies(self.c, 'old', 1, 20)['total'], 0)
         self.assertEqual(queries.agencies(self.c, 'old', 1, 20)['total'], 0)
         self.assertEqual(queries.companies(self.c, 'NEW', 1, 20)['total'], 1)
-        self.assertEqual(queries.agencies(self.c, 'NEW', 1, 20)['items'], [{'name':'New office', 'contract_count':0}])
+        self.assertEqual(queries.agencies(self.c, 'NEW', 1, 20)['items'], [{'name':'New office', 'contract_count':0, 'award_count':1}])
 
     def test_all_window_orders_and_later_registration_only_count_current_parties(self):
         for order in permutations(('00', '01', '02')):
@@ -237,9 +237,9 @@ class LogicalContractTests(unittest.TestCase):
         def names(**filters):
             return [(r['name'], r['contract_count']) for r in
                     queries.agencies(self.c, '서울', 1, 10, **filters)['items']]
-        self.assertEqual(names(), [('서울',1), ('서울나',2), ('서울가',1), ('서울다',0), ('가서울',3)])
+        self.assertEqual(names(), [('가서울',3), ('서울나',2), ('서울',1), ('서울가',1), ('서울다',0)])
         self.assertEqual(names(year=2025), [('서울다', 0)])
-        self.assertEqual(names(min_amount=5), [('서울나',1), ('가서울',2)])
+        self.assertEqual(names(min_amount=5), [('가서울',2), ('서울나',1)])
         db.save(self.c, 'contract', contract('서울0', chgDt='20261223', dminsttList=''))
         self.assertNotIn(('서울', 1), names())
         db.save(self.c, 'award', award(dminsttNm='새 기관', rgstDt='20261224'))
@@ -265,12 +265,15 @@ class LogicalContractTests(unittest.TestCase):
         filters = dict(year=2026, min_amount=5)
         result = queries.agency(self.c, '1482034', '', 1, 1, **filters)
         self.assertEqual(result['summary'], dict(contract_count=1, award_count=1, total_amount=500000000,
-                                                start_date='2026-12-16', end_date='2026-12-23'))
-        self.assertEqual((result['total'], result['company_total']), (2, 2))
+                                                start_date='2026-12-16', end_date='2026-12-23',
+                                                contract_start='2026-12-16', contract_end='2026-12-16',
+                                                award_start='2026-12-23', award_end='2026-12-23'))
+        self.assertEqual((result['total'], result['company_total']), (1, 2))
         self.assertEqual(result['companies'][0]['total_amount'], 300000000)
         self.assertEqual(queries.companies(self.c, BIZ, 1, 10, **filters)['items'][0]['contract_count'], 1)
         detail = queries.company(self.c, BIZ, 1, 10, **filters)
-        self.assertEqual([r['ref'] for r in detail['items']], ['N1', '1'])
+        self.assertEqual([r['ref'] for r in detail['items']], ['1'])
+        self.assertEqual(detail['items'][0]['award']['notice_no'], 'N1')
         self.assertEqual(detail['summary']['award_count'], 1)
         self.assertEqual(detail['by_year'][0]['year'], '2024')
         self.assertEqual(queries.company(self.c, BIZ, 1, 10, min_amount=10)['total'], 0)
@@ -379,3 +382,72 @@ class LogicalContractTests(unittest.TestCase):
         self.assertEqual(ranking('amount')['companies'][0]['unknown_amount'], 5000)
         self.assertEqual(ranking('amount', 2)['companies'][0]['bizno'], BIZ)
         self.assertEqual(ranking('count')['items'], ranking('amount')['items'])
+
+
+class AdministratorTests(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(TemporaryDirectory())
+        self.c = self.enterContext(db.connect(Path(tmp) / 'awards.db'))
+
+    def test_exact_pair_is_merged_before_paging_counts_and_filters_are_independent(self):
+        db.save(self.c, 'contract', contract(totCntrctAmt='99672228'))
+        db.save(self.c, 'award', award(sucsfbidAmt='99672220', bidNtceOrd='001'))
+        db.save(self.c, 'award', award('N3', fnlSucsfDate='20261215'))
+        for fn, args in [(queries.company, (BIZ,)), (queries.agency, ('', AGENCY))]:
+            first = fn(self.c, *args, 1, 1)
+            self.assertEqual(first['total'], 2)
+            self.assertEqual((first['summary']['award_count'], first['summary']['contract_count']), (2, 1))
+            item, = first['items']
+            self.assertEqual((item['amount'], item['award']['amount'], item['award']['notice_order']),
+                             (99672228, 99672220, '001'))
+            self.assertEqual(fn(self.c, *args, 2, 1)['items'][0]['ref'], 'N3')
+            self.assertEqual(fn(self.c, *args, 3, 1)['total'], 2)
+        db.save(self.c, 'award', award(bidNtceOrd='001', fnlSucsfDate='20250101', rgstDt='20261225'))
+        self.assertNotIn('award', queries.company(self.c, BIZ, 1, 1, year=2026)['items'][0])
+
+    def test_missing_or_different_identifiers_and_ambiguous_links_do_not_collapse(self):
+        db.save(self.c, 'contract', contract())
+        db.save(self.c, 'award', award(bidwinnrBizno='1234'))
+        db.save(self.c, 'contract', contract('no-id', ntceNo='N2', corpList=CORP.replace(BIZ, '')))
+        db.save(self.c, 'award', award('N2', bidwinnrBizno=''))
+        db.save(self.c, 'contract', contract('no-number', ntceNo=''))
+        db.save(self.c, 'award', award('N3'))
+        self.assertEqual(queries.agency(self.c, '', AGENCY, 1, 10)['total'], 6)
+        db.save(self.c, 'contract', contract('a', ntceNo='N3'))
+        db.save(self.c, 'contract', contract('b', ntceNo='N3'))
+        self.assertEqual(queries.agency(self.c, '', AGENCY, 1, 10)['total'], 8)
+
+    def test_coverage_reports_saved_kinds_until_all_five_years_are_done(self):
+        from datetime import date
+        self.c.executemany("""INSERT INTO award_fetch_windows(api,window_start,window_end,status,rows_saved)
+                            VALUES(?,?,?,?,?)""", [
+            ('award','2021-12-23','2026-12-22','done',6),
+            ('contract','2026-06-10','2026-12-22','partial',4),
+            ('contract','2022-01-01','2022-01-07','running',0)])
+        period = lambda: queries.list_coverage(self.c, today=date(2026,12,23))
+        self.assertEqual(period(), {'contract':'2026-06', 'award':'2021-12'})
+        self.c.execute("""INSERT INTO award_fetch_windows(api,window_start,window_end,status)
+                           VALUES ('contract','2021-12-23','2026-12-22','done')""")
+        self.assertIsNone(period())
+
+    def test_agencies_rank_by_combined_filtered_activity(self):
+        db.save(self.c, 'contract', contract(dminsttList=DEMAND.replace(AGENCY,'서울')))
+        for i in range(2):
+            db.save(self.c, 'award', award(str(i), dminsttNm='동서울'))
+        self.assertEqual(queries.agencies(self.c, '서울', 1, 1)['items'],
+                         [dict(name='동서울', award_count=2, contract_count=0)])
+
+    def test_suggestions_strip_forms_and_punctuation_and_check_current_names(self):
+        for i in range(8):
+            db.save(self.c, 'award', award(str(i), bidwinnrNm=f'(주)사람 {i}', dminsttNm=f'가{i} 경제일자리진흥원'))
+        name = '재단법인 광주정보.문화산업진흥원'
+        db.save(self.c, 'award', award('first', bidwinnrNm='(사)미래.연구소', dminsttNm=name))
+        db.save(self.c, 'award', award('old', dminsttNm='(재)광주정보문화산업진흥원'))
+        db.save(self.c, 'award', award('old', dminsttNm='이전과 다름', rgstDt='20261228'))
+        self.assertEqual(queries.suggestions(self.c, 'agency', '(재)광주정보문화산업진흥원'), [name])
+        self.assertEqual(queries.suggestions(self.c, 'company', '사단법인 미래연구소'), ['(사)미래.연구소'])
+        self.assertEqual(queries.suggestions(self.c, 'company', '미래연구소주식회사'), ['(사)미래.연구소'])
+        self.assertEqual(len(queries.suggestions(self.c, 'agency', '경제정책실 경제일자리과')), 5)
+        self.assertEqual(len(queries.suggestions(self.c, 'company', '주식회사 사람')), 5)
+        for q in ('(재)', '주식회사', '123-45', '%_'):
+            self.assertFalse(queries.suggestions(self.c, 'company', q))

@@ -62,8 +62,14 @@ def _page(query, *args):
     with db.connect() as c:
         c.execute('BEGIN')
         result = query(c, *args, page, size, **options)
-        if result is not None and not result['total']:
-            result['range'] = _range_text(_periods(queries.event_ranges(c)))
+        if result is not None and not export:
+            if not result['total']:
+                result['range'] = _range_text(_periods(queries.event_ranges(c)))
+                if query is not queries.company:
+                    kind = 'company' if query is queries.companies else 'agency'
+                    result['suggestions'] = queries.suggestions(c, kind, args[-1])
+            else:
+                result['coverage'] = queries.list_coverage(c)
     if result is None:
         return jsonify(error='해당 사업자번호의 수주 이력이 없습니다.'), 404
     if export:
@@ -75,7 +81,8 @@ def _page(query, *args):
                         headers={'Content-Disposition': f'attachment; filename="awards_{kind}.csv"',
                                  'Cache-Control': 'private, no-store'})
     if query in (queries.company, queries.agency):
-        _with_links(result['items'])
+        items = result['items']
+        _with_links(items + [row['award'] for row in items if 'award' in row])
     return jsonify(**result, page=page, per_page=size)
 
 
@@ -99,11 +106,12 @@ def awards():
     with db.connect() as c:
         c.execute('BEGIN')
         ranges = queries.event_ranges(c)
+        filling = queries.list_coverage(c) is not None
     periods = _periods(ranges)
     bounds = [int(day[:4]) for pair in ranges.values() for day in pair if day]
     years = range(max(bounds), min(bounds) - 1, -1) if bounds else []
     return render_template('awards.html', periods=periods, range_text=_range_text(periods),
-                           years=years, amounts=db.AMOUNT_LEVELS)
+                           years=years, amounts=db.AMOUNT_LEVELS, filling=filling)
 
 
 @bp.get('/api/awards/companies')

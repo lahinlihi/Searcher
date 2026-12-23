@@ -107,31 +107,48 @@ def api_filter_detail(filter_id):
 @admin_required
 @legacy_staff_required
 def api_logs():
-    """크롤링 로그 조회"""
+    """기본 호출은 기존 형식을 유지하고 화면에서는 요약과 상세를 나눠 읽는다."""
     from digest_freshness import crawl_times
-    from notice_health import StorageStats, display_log, run_summary
+    from notice_health import StorageStats, comparison, display_log, history_entry, run_summary
 
-    logs = CrawlLog.query.order_by(CrawlLog.started_at.desc(), CrawlLog.id.desc()).limit(20).all()
-    overview = request.args.get('overview') == '1'
-    now = datetime.now() if overview else None
-    history = []
-    for log in logs:
+    def as_dict(log):
         try:
-            row = log.to_dict()
+            return log.to_dict()
         except (ValueError, TypeError, AttributeError):
-            # 깨진 과거 JSON 한 건 때문에 오늘의 경고와 다른 회차를 숨기지 않는다.
-            row = dict(id=log.id, started_at=log.started_at.isoformat(), status=log.status,
-                       completed_at=log.completed_at.isoformat() if log.completed_at else None,
-                       total_found=log.total_found, new_tenders=log.new_tenders, site_results={},
-                       error_message='기관별 수집 결과를 읽지 못했습니다.')
-        history.append(display_log(row, now))
-    if not overview:
-        return jsonify(history)
-    conn = db.session.connection().connection.driver_connection
-    cache = current_app.extensions.setdefault('logs_storage', StorageStats())
-    return jsonify(logs=history,
-                   today=run_summary(conn, crawl_times(), now),
-                   storage=cache.get(conn, now.date()))
+            return dict(id=log.id, started_at=log.started_at.isoformat(), status=log.status,
+                        completed_at=log.completed_at.isoformat() if log.completed_at else None,
+                        total_found=log.total_found, new_tenders=log.new_tenders, site_results={},
+                        error_message='기관별 수집 결과를 읽지 못했습니다.')
+
+    now = datetime.now()
+    query = CrawlLog.query.order_by(CrawlLog.started_at.desc(), CrawlLog.id.desc())
+    if 'run' in request.args or 'before' in request.args:
+        field = 'run' if 'run' in request.args else 'before'
+        key = request.args.get(field, type=int)
+        if not key or not 0 < key < 2**63:
+            return jsonify(error='회차 번호를 확인해 주세요.'), 400
+        anchor = db.session.get(CrawlLog, key)
+        if not anchor:
+            return jsonify(error='해당 회차가 없습니다.'), 404
+        if field == 'run':
+            row = as_dict(anchor)
+            if 'site' in request.args:
+                return jsonify(comparison(row, request.args['site']))
+            return jsonify(history_entry(row, now))
+        query = query.filter((CrawlLog.started_at < anchor.started_at) |
+                             ((CrawlLog.started_at == anchor.started_at) & (CrawlLog.id < key)))
+    elif request.args.get('overview') != '1':
+        return jsonify([display_log(as_dict(log)) for log in query.limit(20)])
+
+    logs = query.limit(21).all()
+    history = [history_entry(as_dict(log), now, summary=i > 0 or 'before' in request.args)
+               for i, log in enumerate(logs[:20])]
+    data = dict(logs=history, before=logs[19].id if len(logs) > 20 else None)
+    if 'before' not in request.args:
+        conn = db.session.connection().connection.driver_connection
+        cache = current_app.extensions.setdefault('logs_storage', StorageStats())
+        data.update(today=run_summary(conn, crawl_times(), now), storage=cache.get(conn, now.date()))
+    return jsonify(data)
 
 
 @bp.route('/api/stats')
