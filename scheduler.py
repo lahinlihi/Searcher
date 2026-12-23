@@ -446,6 +446,9 @@ class CrawlScheduler:
         #  아래 _schedule_catch_up 이 보충한다.)
         self._add_crawl_jobs()
         self._add_hr_news_job()
+        self.scheduler.add_job(func=self.run_award_backfill, trigger='cron', hour=1, minute=30,
+                               id='award_backfill', name='수주 이력 보충', coalesce=True,
+                               max_instances=1, replace_existing=True, misfire_grace_time=1800)
         self.scheduler.add_job(func=self.run_notice_audit, trigger='cron', minute='*/2',
                                id='notice_audit', name='공고 원문 분산 점검', coalesce=True,
                                max_instances=1, replace_existing=True, misfire_grace_time=90)
@@ -917,6 +920,27 @@ class CrawlScheduler:
                     'errors': [f'타임아웃 {elapsed}초 — {hint}'],
                 }, 'timeout'
 
+    def _run_awards(self, *, night=False):
+        """호출자가 수집 잠금을 보유한다. 수주 이력 오류는 기존 수집 결과에 영향을 주지 않는다."""
+        try:
+            import award_store
+            if night:
+                award_store.backfill()
+            else:
+                award_store.daily()
+        except Exception as exc:
+            print(f"[수주 이력] 실행 중단 ({type(exc).__name__})")
+
+    def run_award_backfill(self):
+        if not settings_manager.get('awards.backfill_enabled', True):
+            return
+        if not self._crawl_lock.acquire(blocking=False):
+            return
+        try:
+            self._run_awards(night=True)
+        finally:
+            self._crawl_lock.release()
+
     def run_crawl_job(self, scheduled_slot=None):
         """예약 크롤 진입점. 이미 크롤이 돌고 있으면 이번 회차는 건너뛴다."""
         if not self._crawl_lock.acquire(blocking=False):
@@ -925,6 +949,8 @@ class CrawlScheduler:
         try:
             git_sync.pull()          # 크롤 전: 최신 코드 받기 (크롤 자체와는 무관)
             self._run_crawl_job_locked(scheduled_slot)
+            if scheduled_slot == '09:00' and self.scheduler.running and not self._stop_event.is_set():
+                self._run_awards()
         finally:
             self._crawl_lock.release()
         git_sync.push()              # 크롤 후: 코드 변경 자동 커밋·업로드. 크롤 성패와 무관하게 돈다

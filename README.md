@@ -10,6 +10,7 @@
 
 | 기능 | 화면 | 설명 |
 |------|------|------|
+| 수주 이력 | `/awards` | 로그인 후 회사명·사업자번호로 나라장터 용역 계약과 낙찰을 찾는다. 목록에서 계약 전체 금액과 공동 지분을, 업체별·연도별 합계에서 지분 반영 금액을 확인한다. 관리자는 `/logs`에서 미판독 계약과 건너뛴 항목 수도 확인한다. |
 | 서비스 이용 현황 | `/admin/usage` | 최고관리자가 회원·메뉴·검색·공고 활동과 개인 메일 반응을 기간별로 조회한다. |
 | 내 메일 | `/digest` | 공용 발신자를 이용한 본인 이메일 인증, 뉴스·공고별 키워드와 미리보기, 받을 요일, 정기 수집 완료 후 신규 공고 발송과 회차별 전체 목록, 동의와 중단 |
 | 개인 메일 현황 | `/admin/digest` | 최고관리자만 발송 단계와 회원이 확인한 메일·공고를 구분해 본다. |
@@ -124,6 +125,30 @@ docker_update.bat 더블클릭
 ---
 
 ### 폴더 구조
+
+수주 이력은 `award_db.py`에서 별도 WAL 저장소(`data/awards.db`)와 개인정보를 제외한 적재를,
+`award_store.py`에서 수집·보충과 실행 잠금을, `award_queries.py`에서 조회·집계를 담당한다.
+`routes/awards.py`, `templates/awards.html`, `static/js/awards.js`는 조회 API와 화면이다.
+`/api/awards/companies?q=`, `/api/awards/company/<bizno>`, `/api/awards/agency?code=` 또는 `?name=`는
+페이지 번호 `page`와 쪽당 건수 `per_page`를 받는다. `/api/awards/coverage`는 관리자 전용이다.
+
+계약 총액이 양수이면 총액을, 그 외에는 이번 차수 금액을 쓴다. 업체별·연도별·수요기관별 업체 합계는
+지분이 있으면 해당 비율만큼, 없으면 전액을 더한다. 낙찰 금액은 계약 합계에서 제외한다.
+
+09시 정기 수집 직후 어제까지 7일을 다시 읽고 01시 30분에는 최근 60개월(5년) 중 빠진 기간을 낙찰부터 채운다.
+수집 도중 총건수가 늘면 최신 건수까지 조회한다. 계약번호 누락 등으로 저장할 수 없는 항목은 별도로 센다.
+한 쪽에서 실제 받은 항목의 1%를 초과하면 그 쪽을 되돌리고 실행을 중단한다. 고유 저장 수와 건너뛴 수의 합이
+총건수보다 적으면 `partial`(`drift`)로 남기고 다음 보충 때 첫 쪽부터 재조회한다.
+
+업체·수요기관 목록 중 하나라도 판독할 수 없으면 계약과 개인정보를 가린 원문만 저장한다. 이 계약은 수집 건수에
+포함되며 업체·기관 집계에서는 빠진다. `award_db.connect()`로 연 연결에서 `award_db.reparse(c)`를 호출하면
+외부 요청 없이 미판독 계약만 다시 읽고 두 목록을 모두 복구한 계약 수를 반환한다. 관리자 수집 현황의
+`contract.unparsed_rows`는 현재 미판독 계약 수, `contract.last_run.skipped_rows`는 최근 실행에서 건너뛴 수다.
+
+`settings.json`에 `"awards": {"backfill_enabled": false}`를 설정하면 야간 보충만 멈춘다.
+팀장의 단일 기간 실조회 시험은 `python -m award_store --api award --start 20261216 --end 20261222`로 한다.
+실제 키의 호출량을 쓰며 같은 기간의 다음 쪽도 조회할 수 있다. 시험 결과는 임시 DB에만 쓴다.
+[저장 열과 호출 예산](docs/superpowers/plans/2026-12-23-award-store.md)
 
 `usage_monitor.py`는 서비스 이용 기록·집계와 조회 권한을 관리한다. `templates/usage.html`, `static/js/usage.js`, `static/css/usage.css`는 회원별 이용 현황 화면을 구성한다. `digest_freshness.py`는 정기 수집이 끝난 회차와 해당 신규 공고를 개인 메일에 연결한다.
 

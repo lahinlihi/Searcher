@@ -55,7 +55,8 @@
             <nav class="hs-nav" aria-label="주 메뉴">
                 {% set current = '/recommendations' if p == '/' else p %}
                 {% set menu = [('/recommendations', '추천공고'), ('/search', '상세검색'),
-                               ('/bookmarks', '관심공고'), ('/cases', '놓친 공고'), ('/review-tenders', '검토공고')] %}
+                               ('/bookmarks', '관심공고'), ('/cases', '놓친 공고'), ('/review-tenders', '검토공고'),
+                               ('/awards', '수주 이력')] %}
                 {% if g.user and g.user.can_view_trends %}
                     {% set menu = menu + [('/trends', '사업동향')] %}
                 {% endif %}

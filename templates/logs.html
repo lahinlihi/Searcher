@@ -58,6 +58,14 @@
         </details>
     </section>
 
+    {% if is_admin %}
+    <details id="award-log" class="hs-panel text-sm">
+        <summary class="cursor-pointer text-base font-semibold">수주 이력 수집</summary>
+        <p class="mt-3 text-gray-600">수집 목표는 최근 5년입니다. 아래 기간은 건수 확인을 마친 조회 구간입니다.</p>
+        <p id="award-coverage" class="mt-3 whitespace-pre-line text-gray-600" role="status"></p>
+    </details>
+    {% endif %}
+
     <details id="notice-audit" class="hs-panel text-sm">
         <summary class="cursor-pointer">
             <strong class="text-base">공고 원문 점검</strong>

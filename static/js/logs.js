@@ -262,6 +262,29 @@ async function loadNoticeAudit() {
     }
 }
 
+async function loadAwardCoverage() {
+    if (!document.getElementById('award-log')?.open) return;
+    const box = document.getElementById('award-coverage');
+    box.textContent = '수주 이력 수집 상태를 불러오는 중입니다.';
+    try {
+        const response = await fetch('/api/awards/coverage');
+        if (!response.ok) throw Error();
+        const data = await response.json();
+        box.textContent = [['award', '낙찰'], ['contract', '계약']].map(([api, label]) => {
+            const {ranges, done, partial, last_run: run, last_error: error} = data[api];
+            const period = ranges.map(pair => pair.join(' ~ ')).join(', ') || '완료된 기간 없음';
+            const state = run?.status === 'done' ? '완료' : statusNames[run?.status];
+            return [label + ' · ' + period, '완료 ' + done + '회 · 미완료 ' + partial + '회',
+                run && '최근 실행 ' + run.started_at + ' · ' + state + ' · 저장 ' + num(run.rows_saved) + '건 · 신규 ' + num(run.new_rows) + '건',
+                run?.skipped_rows > 0 && '최근 실행에서 건너뛴 항목 ' + num(run.skipped_rows) + '건',
+                data[api].unparsed_rows > 0 && '업체·기관 미판독 계약 ' + num(data[api].unparsed_rows) + '건',
+                error && '최근 오류 ' + error].filter(Boolean).join('\n');
+        }).join('\n\n');
+    } catch {
+        box.textContent = '수주 이력 수집 상태를 불러오지 못했습니다. 새로고침해 주세요.';
+    }
+}
+
 // 원문 점검과 수집 이력은 한쪽의 오류가 다른 화면을 가리지 않게 따로 갱신한다.
 let logsLoading = null;
 function loadLogs() {
@@ -269,7 +292,7 @@ function loadLogs() {
     const button = document.getElementById('refresh-logs');
     button.disabled = true;
     button.textContent = '불러오는 중…';
-    logsLoading = Promise.all([loadCrawlLogs(), loadNoticeAudit()]).finally(() => {
+    logsLoading = Promise.all([loadCrawlLogs(), loadNoticeAudit(), loadAwardCoverage()]).finally(() => {
         logsLoading = null;
         button.disabled = false;
         button.textContent = '새로고침';
@@ -292,6 +315,7 @@ async function loadCrawlLogs() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('award-log')?.addEventListener('toggle', loadAwardCoverage);
     document.getElementById('collection-search').addEventListener('input', renderCollection);
     document.getElementById('collection-filter').addEventListener('change', renderCollection);
     loadLogs();

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}수주 이력 - HIGH-SEARCH{% endblock %}
+{% block content %}
+<section class="max-w-5xl mx-auto" aria-labelledby="award-heading">
+    <h1 id="award-heading" class="text-2xl font-bold">수주 이력</h1>
+    <p class="mt-2 text-gray-600">나라장터 용역 계약과 낙찰을 업체별로 확인하세요.</p>
+    <form id="award-search" role="search" class="mt-5 flex gap-2 max-w-2xl">
+        <label for="award-query" class="hs-sr">업체명 또는 사업자등록번호</label>
+        <input id="award-query" type="search" class="hs-input min-w-0 flex-1" placeholder="업체명 또는 사업자등록번호" required>
+        <button class="hs-btn-primary shrink-0" type="submit">검색</button>
+    </form>
+    <div class="mt-3 space-y-1 text-sm text-gray-600">
+        {% for key,label in [('contract','계약'),('award','낙찰')] %}
+        <p><strong class="mr-2">{{ label }}</strong>
+            {% for start,end in periods[key] %}
+            <span class="inline-block">{{ start }} ~ {{ end }}</span>{% if not loop.last %}, {% endif %}
+            {% else %}수집 준비 중{% endfor %}
+        </p>
+        {% endfor %}
+        <p>최근 5년을 목표로 자료를 채우고 있습니다. 위 기간은 건수 확인을 마친 조회 구간이며 일부 실적이 빠질 수 있습니다.</p>
+    </div>
+    <p class="mt-6 text-sm text-gray-600" id="award-status" role="status"
+       data-pending="{{ 1 if not periods.contract and not periods.award else 0 }}">
+        {% if not periods.contract and not periods.award %}아직 수집을 마친 기간이 없습니다. 자료가 쌓이면 검색 결과에 표시됩니다.{% endif %}
+    </p>
+    <div id="award-results" class="mt-2 scroll-mt-32 break-words" tabindex="-1"></div>
+</section>
+{% endblock %}
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/awards.js') }}"></script>
+{% endblock %}
