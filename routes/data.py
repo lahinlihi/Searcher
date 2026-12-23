@@ -1,6 +1,7 @@
 from flask import Blueprint, request, jsonify, make_response, current_app, g
 from database import db, Tender
-from decorators import login_required, admin_required
+from access import sharing_scope
+from decorators import login_required, admin_required, site_write_required
 from excel_exporter import excel_exporter
 from settings_manager import settings_manager
 from notice_kinds import NOTICE_KINDS, filter_by_kind
@@ -20,6 +21,7 @@ def _export_kind_filter(query, kind):
 
 @bp.route('/api/data/delete-old', methods=['POST'])
 @admin_required
+@site_write_required
 def api_delete_old_tenders():
     """오래된 공고 삭제"""
     try:
@@ -32,6 +34,7 @@ def api_delete_old_tenders():
 
 @bp.route('/api/data/clear-tenders', methods=['POST'])
 @admin_required
+@site_write_required
 def api_clear_tenders():
     """크롤링 데이터(공고)만 삭제 - 설정, 필터, 북마크 유지"""
     try:
@@ -46,6 +49,7 @@ def api_clear_tenders():
 
 @bp.route('/api/data/reset', methods=['POST'])
 @admin_required
+@site_write_required
 def api_reset_database():
     """데이터베이스 초기화"""
     try:
@@ -68,7 +72,7 @@ def api_reset_database():
 def api_database_stats():
     """데이터베이스 통계"""
     try:
-        stats = current_app.data_manager.get_database_stats()
+        stats = current_app.data_manager.get_database_stats(sharing_scope(g.user.id))
         if stats:
             return jsonify(stats)
         else:
@@ -79,6 +83,7 @@ def api_database_stats():
 
 @bp.route('/api/data/cleanup', methods=['POST'])
 @admin_required
+@site_write_required
 def api_cleanup_data():
     """데이터 정리 (중복 제거)"""
     try:

@@ -6,6 +6,7 @@ import sqlite3
 from flask import Blueprint, current_app, g, jsonify, render_template, request, session
 
 from decorators import login_required, role_forbidden
+from access import sharing_scope
 import digest_store as store
 
 
@@ -157,20 +158,21 @@ def _period(args, today):
     return today - timedelta(days=int(days)-1), today
 
 
-def _report(c, start, end):
+def _report(c, start, end, *, scope):
     since = c.execute('SELECT tracking_since FROM usage_coverage WHERE id=1').fetchone()[0]
     daily = {str(start + timedelta(days=n)): dict(active=0,views=0,searches=0,visits=0)
              for n in range((end-start).days+1)}
     members = {}
     # 같은 발송일 기준으로 메일 현황과 수치가 일치해야 한다. 이메일 주소는 응답에서 뺀다.
-    for row in store.member_totals(c, str(start), str(end)):
+    for row in store.member_totals(c, str(start), str(end), scope=scope):
         members[row['user_id']] = {**dict.fromkeys(ACTIONS, 0), 'last_seen': None,
                                   **{k: row[k] for k in ('user_id','name',*MAIL)}}
     menus = Counter()
     users_by_day = set()
-    events = c.execute("""SELECT d.*,coalesce(nullif(u.nickname,''),u.username) name
+    events = c.execute(f"""SELECT d.*,coalesce(nullif(u.nickname,''),u.username) name
                           FROM usage_daily d JOIN users u ON u.id=d.user_id
-                          WHERE d.day BETWEEN ? AND ?""", (str(start), str(end)))
+                          WHERE d.day BETWEEN :start AND :end AND {scope.sql('u.id')}""",
+                       dict(scope.params, start=str(start), end=str(end)))
     for row in events:
         uid, day, metric, hits = row['user_id'], row['day'], row['metric'], row['hits']
         # 메일이 없고 현재 정지된 회원도 정지 전의 이용 실적까지 사라지지는 않는다.
@@ -197,9 +199,11 @@ def _report(c, start, end):
     summary = {k: sum(row[k] for row in rows) for k in (*ACTIONS, *MAIL)}
     summary.update(members=len(rows), active=sum(bool(row['last_seen']) for row in rows))
     # 기존 기록은 마지막 열람·현재 남은 관심/메모 수다. 과거 방문 횟수로 합산하지 않는다.
-    existing = dict(c.execute("""SELECT (SELECT count(*) FROM tender_views) AS views,
-                            (SELECT count(*) FROM bookmarks) AS bookmarks,
-                            (SELECT count(*) FROM tender_memos) AS memos""").fetchone())
+    owned = scope.sql('user_id')
+    existing = dict(c.execute(f"""SELECT (SELECT count(*) FROM tender_views WHERE {owned}) AS views,
+                            (SELECT count(*) FROM bookmarks WHERE {owned}) AS bookmarks,
+                            (SELECT count(*) FROM tender_memos WHERE {owned}) AS memos""",
+                              scope.params).fetchone())
     return dict(start=str(start), end=str(end), tracking_since=since, summary=summary,
                 daily=[dict(day=k, **v) for k,v in daily.items()], members=rows, existing=existing,
                 menus=[dict(name=name, count=n) for name,n in menus.most_common()])
@@ -213,4 +217,4 @@ def api():
         return jsonify(error='최근 90일 안에서 조회 기간을 선택해 주세요.'), 400
     with store.connect() as c:
         c.execute('BEGIN')
-        return jsonify(_report(c, start, end))
+        return jsonify(_report(c, start, end, scope=sharing_scope(g.user.id, conn=c)))

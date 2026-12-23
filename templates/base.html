@@ -30,8 +30,8 @@
     {# 관리 메뉴의 묶음 두 개. 메뉴에는 묶음 이름만 두고, 그 안의 방은 화면 위 탭(hs-rooms)으로 오간다.
        편집실은 발송까지 가는 순서다: 편집실 → 입찰동향 조건 → 발송 설정 → 발송 #}
     {% set nl_rooms = [('/newsletter/review', '편집실'), ('/newsletter/brief', '입찰동향 조건'), ('/newsletter/settings', '발송 설정'), ('/newsletter/send', '발송')] %}
-    {% set ops_rooms = ([('/admin/users', '회원관리')] if is_mod else []) + ([('/settings', '설정'), ('/logs', '로그'), ('/quality', '수집 품질'), ('/conflicts', '공고 정보 충돌')] if is_admin else []) %}
-    {% set in_nl = is_mod and p in nl_rooms | map(attribute=0) | list %}
+    {% set ops_rooms = ([('/admin/users', '회원관리')] if is_mod else []) + ([('/settings', '설정'), ('/logs', '로그'), ('/quality', '수집 품질'), ('/conflicts', '공고 정보 충돌')] if is_admin and legacy_staff else []) %}
+    {% set in_nl = legacy_staff and p in nl_rooms | map(attribute=0) | list %}
     {% set in_ops = p in ops_rooms | map(attribute=0) | list %}
     {% macro digest_links() %}
         <a href="/digest" class="{% if p == '/digest' %}active{% endif %}">내 메일</a>
@@ -72,7 +72,7 @@
                     <div class="hs-nav-menu">
                         {{ digest_links() }}
                         <a href="/filters" class="{% if p == '/filters' %}active{% endif %}">필터관리</a>
-                        {% if is_mod %}
+                        {% if legacy_staff %}
                         <a href="/newsletter/review" class="{% if in_nl %}active{% endif %}">편집실</a>
                         {% endif %}
                         {% if ops_rooms %}
@@ -106,7 +106,7 @@
             <div class="hs-menu-label">관리</div>
             {{ digest_links() }}
             <a href="/filters" class="{% if p == '/filters' %}active{% endif %}">필터관리</a>
-            {% if is_mod %}
+            {% if legacy_staff %}
             <a href="/newsletter/review" class="{% if in_nl %}active{% endif %}">편집실</a>
             {% endif %}
             {% if ops_rooms %}
@@ -222,18 +222,19 @@
     </div>
 
     <script>
+    const memoToastKey = 'memoToastDismissed{% if sharing and not sharing.legacy %}_u{{ g.user.id }}{% endif %}';
     function dismissMemoToast() {
         const toast = document.getElementById('memo-toast');
         if (toast) {
             toast.style.animation = 'none';
             toast.classList.add('hidden');
         }
-        sessionStorage.setItem('memoToastDismissed', '1');
+        sessionStorage.setItem(memoToastKey, '1');
     }
 
     (async function loadMemoNotification() {
         // 이미 이번 세션에서 닫은 경우 표시 안 함
-        if (sessionStorage.getItem('memoToastDismissed')) return;
+        if (sessionStorage.getItem(memoToastKey)) return;
         try {
             const res = await fetch('/api/memos/unread-count');
             if (!res.ok) return;

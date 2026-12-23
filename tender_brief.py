@@ -282,7 +282,7 @@ class _Row:
 
 
 def scoring_config(conn, preset):
-    """점수 계산 설정. 프리셋에 없으면 공고검색기 설정(user_id=1)을 상속한다.
+    """최초 회사 공용 편집실의 점수 설정. 같은 회사의 1번 회원만 상속 원본이 된다.
 
     뉴스레터는 전원 동일 1종이므로 수신자별 개인화는 없다. 대신 '대상 업체가
     관심 있을 사업' 의 기준을 관리자가 공고검색기에서 이미 튜닝해 두었으므로
@@ -290,9 +290,11 @@ def scoring_config(conn, preset):
     """
     base = {'core_keywords': [], 'type_weights': {}}
     try:
-        row = conn.execute(
-            'SELECT interest_keywords, type_weights, core_keywords '
-            'FROM user_preferences WHERE user_id=1').fetchone()
+        from access import sharing_scope
+        row = None
+        if sharing_scope(1, conn=conn).legacy_owner:
+            row = conn.execute(
+                'SELECT type_weights, core_keywords FROM user_preferences WHERE user_id=1').fetchone()
         if row:
             base['core_keywords'] = json.loads(row['core_keywords'] or '[]')
             base['type_weights'] = json.loads(row['type_weights'] or '{}')

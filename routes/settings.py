@@ -1,6 +1,7 @@
 from flask import Blueprint, request, jsonify, g, current_app
+from access import company_users
 from database import db, UserPreference, UserPreferenceHistory
-from decorators import login_required, admin_required
+from decorators import legacy_staff_required, login_required, admin_required, site_write_required
 from settings_manager import settings_manager
 from email_notifier import email_notifier, EmailNotifier
 import json
@@ -10,6 +11,7 @@ bp = Blueprint('settings_bp', __name__)
 
 @bp.route('/api/supported-crawlers', methods=['GET'])
 @admin_required
+@legacy_staff_required
 def api_supported_crawlers():
     """구현된 크롤러 타입 목록 반환 (프론트엔드 동적 배지 표시용)"""
     from scheduler import SUPPORTED_CRAWLER_TYPES, LEGACY_CRAWLERS
@@ -21,6 +23,8 @@ def api_supported_crawlers():
 
 @bp.route('/api/settings', methods=['GET', 'POST'])
 @admin_required
+@legacy_staff_required
+@site_write_required
 def api_settings():
     """설정 조회/저장"""
     if request.method == 'GET':
@@ -100,6 +104,8 @@ def api_settings():
 
 @bp.route('/api/settings/validate', methods=['POST'])
 @admin_required
+@legacy_staff_required
+@site_write_required
 def api_validate_settings():
     """설정 유효성 검사"""
     try:
@@ -123,6 +129,7 @@ def api_validate_settings():
 
 @bp.route('/api/settings/gemini-key', methods=['GET', 'POST'])
 @admin_required
+@legacy_staff_required
 def api_gemini_key():
     """Gemini API 키 조회/저장"""
     if request.method == 'GET':
@@ -143,6 +150,7 @@ def api_gemini_key():
 
 @bp.route('/api/settings/groq-key', methods=['GET', 'POST'])
 @admin_required
+@legacy_staff_required
 def api_groq_key():
     """Groq API 키 조회/저장"""
     if request.method == 'GET':
@@ -163,6 +171,7 @@ def api_groq_key():
 
 @bp.route('/api/settings/gemini-model-priority', methods=['GET', 'POST'])
 @admin_required
+@legacy_staff_required
 def api_gemini_model_priority():
     """Gemini 분석 모델 우선순위 조회/저장"""
     if request.method == 'GET':
@@ -182,6 +191,7 @@ def api_gemini_model_priority():
 
 @bp.route('/api/settings/ai-engine', methods=['GET', 'POST'])
 @admin_required
+@legacy_staff_required
 def api_ai_engine():
     """AI 엔진 조회/저장 — gemini(기본) | local(사내 Local LLM). 판독은 llm_local.engine()."""
     import llm_local
@@ -208,6 +218,7 @@ def api_ai_engine():
 
 @bp.route('/api/email-settings', methods=['GET', 'POST'])
 @admin_required
+@legacy_staff_required
 def api_email_settings():
     """이메일 알림 설정 조회/저장"""
     if request.method == 'GET':
@@ -251,6 +262,7 @@ def api_email_settings():
 
 @bp.route('/api/test-email', methods=['POST'])
 @admin_required
+@legacy_staff_required
 def api_test_email():
     """테스트 이메일 발송"""
     try:
@@ -397,6 +409,7 @@ def api_interest_keywords():
 @admin_required
 def api_keyword_history(target_user_id):
     """관리자: 특정 사용자의 키워드 변경 이력 조회"""
+    company_users(g.user.id).filter_by(id=target_user_id).first_or_404()
     try:
         snaps = (UserPreferenceHistory.query
                  .filter_by(user_id=target_user_id)
@@ -411,6 +424,7 @@ def api_keyword_history(target_user_id):
 @admin_required
 def api_keyword_restore(target_user_id, history_id):
     """관리자: 특정 히스토리 스냅샷으로 키워드 복원"""
+    company_users(g.user.id).filter_by(id=target_user_id).first_or_404()
     try:
         from datetime import datetime
         snap = UserPreferenceHistory.query.filter_by(
@@ -456,6 +470,9 @@ def api_keyword_restore(target_user_id, history_id):
 @admin_required
 def api_keyword_copy(target_user_id, source_user_id):
     """관리자: 특정 사용자의 키워드를 다른 사용자에게 복사"""
+    members = company_users(g.user.id)
+    members.filter_by(id=source_user_id).first_or_404()
+    members.filter_by(id=target_user_id).first_or_404()
     try:
         from datetime import datetime
         src = UserPreference.query.filter_by(user_id=source_user_id).first()

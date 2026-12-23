@@ -106,7 +106,7 @@ class DataManager:
                 print(f"[데이터 관리] 데이터베이스 초기화 실패: {str(e)}")
                 return None
 
-    def get_database_stats(self):
+    def get_database_stats(self, scope):
         """
         데이터베이스 통계 조회
 
@@ -123,9 +123,9 @@ class DataManager:
                         Tender.deadline_date < datetime.now()).count(),
                     'pre_announcement': Tender.query.filter_by(
                         status='사전규격').count(),
-                    'total_filters': Filter.query.count(),
+                    'total_filters': Filter.query.filter(scope.includes(Filter.user_id)).count(),
                     'total_logs': CrawlLog.query.count(),
-                    'total_bookmarks': Bookmark.query.count(),
+                    'total_bookmarks': Bookmark.query.filter(scope.includes(Bookmark.user_id)).count(),
                     'latest_crawl': None}
 
                 # 최근 크롤링 시간

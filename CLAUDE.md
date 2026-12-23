@@ -164,6 +164,19 @@ print('신규 코드 적용 확인')
 **Step 6: 사용자에게 보고**
 Step 1~5가 모두 통과한 이후에만 "적용 완료"를 보고한다.
 
+#### 서버 감시 (2026-12-23 등록)
+
+윈도우 예약 작업 `HighSearch Watchdog` 이 5분마다 `tools/watchdog.py` 를 돌린다. `app.py` 프로세스가 없으면
+20초 뒤 다시 확인하고 `start_server.vbs` 로 서버를 띄운 뒤 알림 메일을 보낸다 (기록: `logs/watchdog.log`).
+
+- **Claude 세션에서 `Start-Process` 로 띄운 서버는 Claude 데스크톱 앱이 재시작될 때 함께 내려간다**
+  (2026-12-23 08:20 확인: 오류 기록 없이 종료, 같은 시각 앱 서비스 재시작). 감시 작업이 띄운 서버는 앱과 무관하다.
+- 그래서 Step 3 은 `Start-Process` 대신 **`Start-ScheduledTask -TaskName "HighSearch Watchdog"`** 로 해도 된다
+  (2026-12-23 시험: 종료 후 26초 만에 복구). 이 경우에도 Step 1·2·4·5 는 그대로 한다.
+- Step 1 에서 서버를 내리고 Step 3 까지 20초 넘게 걸리면 감시가 먼저 서버를 띄울 수 있다. Step 3 전에
+  `app.py` 프로세스가 이미 있는지 보고, 있으면 새로 띄우지 않는다 (두 개가 뜨면 5002 포트를 두고 충돌한다).
+- 서버를 일부러 오래 내려 둘 때는 먼저 `Disable-ScheduledTask -TaskName "HighSearch Watchdog"` 하고, 끝나면 다시 켠다.
+
 ---
 
 ## Searcher 프로젝트 — 공공데이터포털(G2B) API 규칙

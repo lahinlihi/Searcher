@@ -1,4 +1,5 @@
 from flask import Blueprint, request, jsonify, g
+from access import sharing_scope
 from routes import format_deadline
 from database import db, Tender, Bookmark, TenderMemo, AgencyWeight, UserPreference
 from decorators import login_required
@@ -34,7 +35,8 @@ def api_bookmarks():
         if _bm_ids:
             _bm_rows = db.session.query(
                 TenderMemo.tender_id, _sql_func2.count(TenderMemo.id).label('cnt')
-            ).filter(TenderMemo.tender_id.in_(_bm_ids)).group_by(TenderMemo.tender_id).all()
+            ).filter(sharing_scope(uid).includes(TenderMemo.user_id),
+                     TenderMemo.tender_id.in_(_bm_ids)).group_by(TenderMemo.tender_id).all()
             _bm_memo_counts = {r[0]: r[1] for r in _bm_rows}
 
         saved = [b.tender for b in bookmarks if b.tender]
@@ -78,7 +80,7 @@ def _new_memo_conditions(user):
 @bp.route('/api/memos/tenders')
 @login_required
 def api_memo_tenders():
-    """메모가 있는 공고 목록 (전체 사용자 공개, 최신 메모순 + 열람 여부 포함)"""
+    """같은 회사의 메모가 있는 공고 목록 (최신 메모순 + 개인 열람 여부 포함)"""
     try:
         from sqlalchemy import func as _sql_func3
         from database import TenderView, AgencyWeight
@@ -88,12 +90,13 @@ def api_memo_tenders():
         _uprefs = load_user_prefs(uid)
         include_keywords = _uprefs['interest_keywords']
 
+        visible = sharing_scope(uid).includes(TenderMemo.user_id)
         subq = db.session.query(
             TenderMemo.tender_id,
             _sql_func3.count(TenderMemo.id).label('memo_count'),
             _sql_func3.max(TenderMemo.created_at).label('latest_memo_at'),
             _sql_func3.max(TenderMemo.created_at).filter(*_new_memo_conditions(g.user)).label('latest_other_at')
-        ).group_by(TenderMemo.tender_id).subquery()
+        ).filter(visible).group_by(TenderMemo.tender_id).subquery()
 
         rows = db.session.query(Tender, subq.c.memo_count, subq.c.latest_memo_at, subq.c.latest_other_at)\
             .join(subq, Tender.id == subq.c.tender_id)\
@@ -114,7 +117,7 @@ def api_memo_tenders():
         _latest_memos = {}
         if _mt_ids:
             _all_memos = TenderMemo.query\
-                .filter(TenderMemo.tender_id.in_(_mt_ids))\
+                .filter(visible, TenderMemo.tender_id.in_(_mt_ids))\
                 .order_by(TenderMemo.tender_id, TenderMemo.created_at.desc()).all()
             _seen = set()
             for m in _all_memos:
@@ -212,7 +215,8 @@ def api_memos_unread_count():
         pref = UserPreference.query.filter_by(user_id=uid).first()
         last_seen = pref.memos_last_seen_at if pref else None
 
-        query = db.session.query(TenderMemo).filter(*_new_memo_conditions(g.user))
+        query = db.session.query(TenderMemo).filter(
+            sharing_scope(uid).includes(TenderMemo.user_id), *_new_memo_conditions(g.user))
         if last_seen:
             query = query.filter(TenderMemo.created_at > last_seen)
 

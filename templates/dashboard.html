@@ -105,7 +105,10 @@ function gotoSearch(filter) {
     window.open('/search?filter=' + filter, '_blank');
 }
 </script>
-<script>const HS_USER_ID = {{ g.user.id }};</script>
+<script>
+const HS_USER_ID = {{ g.user.id }};
+window.HS_PERSONAL_DASHBOARD = {{ 'false' if sharing and sharing.legacy_owner else 'true' }};
+</script>
 <script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
-<script src="{{ url_for('static', filename='js/dashboard.js', v='20261216-1') }}"></script>
+<script src="{{ url_for('static', filename='js/dashboard.js', v='20261223-1') }}"></script>
 {% endblock %}
