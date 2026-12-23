@@ -339,7 +339,7 @@ def test_filters_page_has_reason_rules_section(full_app, client, login, make_use
 def test_cases_page_has_no_sort_switch(full_app, client, login, make_user):
     _, html = _get(client, login, make_user(role='admin'), '/cases')
     assert 'id="sort-toggle"' not in html
-    assert '사례 점수는 적합도에 항상 절반 반영됩니다' in html
+    assert '제목을 비교할 수 있는 사례가 5건 이상' in html and '절반' in html
 
 
 def test_filters_page_has_mark_choice(full_app, client, login, make_user):
@@ -463,3 +463,17 @@ def test_missing_page_and_api_have_different_404_responses(full_app, client, log
         assert 'href="/"' in html and '홈으로 돌아가기' in html
         api = client.get('/api/no-such-endpoint')
         assert api.status_code == 404 and api.json == {'error': 'Not found'}
+
+
+def test_evidence_explanation_uses_current_setting(full_app, client, login, make_user,
+                                                   make_tender, make_prefs, monkeypatch):
+    import relevance
+    monkeypatch.setattr(relevance, 'blend_mode', lambda: relevance.BLEND_EVIDENCE)
+    user = make_user()
+    make_prefs(user, interest=['교육'])
+    tender = make_tender(title='교육 운영 용역')
+    for path in ('/cases', '/filters', f'/tender/{tender.id}'):
+        code, html = _get(client, login, user, path)
+        assert code == 200
+        assert '1건부터' in html and '사례가 늘수록' in html
+        assert '5건 이상 담으면' not in html

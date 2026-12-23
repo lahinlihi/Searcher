@@ -161,3 +161,41 @@ def test_shared_browser_does_not_load_staff_sort_or_pre_migration_recommendation
     assert.notEqual(u[0],b[0]);
     """
     subprocess.run([node, '-e', script], cwd=ROOT, check=True)
+
+
+def test_scored_keyword_chips_escape_confirm_and_save_one_exclusion():
+    script = r"""
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs'), vm = require('node:vm');
+    global.document = {addEventListener(){}, getElementById(){return {}}};
+    global.window = {addEventListener(){}};
+    global.HS_USER_ID = 8;
+    for (const name of ['common','tender-row','dashboard'])
+        vm.runInThisContext(fs.readFileSync('static/js/' + name + '.js','utf8'));
+    const word = 'AI"><img>';
+    const html = renderTenderRow({id:7,title:'교육',business_type:'교육운영',relevance_score:55,
+        score_breakdown:{type:25,base:55},score_matches:[{keyword:word}]}, {explain:true});
+    assert.match(html,/이 낱말 제외/);
+    assert.match(html,/교육운영/);
+    assert.ok(!html.includes('<img>'));
+    const saved = [], button = {dataset:{keyword:word}};
+    let refreshes=0;
+    refreshRecommendations = async () => { refreshes++; };
+    global.fetch = async (path, options) => {
+        assert.equal(path,'/api/interest-keywords');
+        saved.push(JSON.parse(options.body));
+        return {ok:true, json:async()=>({exclude_keywords:[word]})};
+    };
+    (async () => {
+        global.confirm = () => false;
+        await excludeMatchedKeyword(button);
+        assert.equal(saved.length,0);
+        global.confirm = () => true;
+        await excludeMatchedKeyword(button);
+        assert.deepEqual(saved,[{add_exclude_keyword:word}]);
+        assert.equal(refreshes,1);
+    })();
+    """
+    if not shutil.which('node'):
+        pytest.skip('Node.js 미설치')
+    subprocess.run(['node', '-e', script], cwd=ROOT, check=True)

@@ -210,7 +210,7 @@
                 <span class="text-xs font-bold text-gray-700">새 메모 알림</span>
                 <span id="toast-count" class="text-xs font-bold bg-red-500 text-white px-1.5 py-0.5 rounded-full"></span>
             </div>
-            <button onclick="dismissMemoToast()" class="text-gray-400 hover:text-gray-600 text-lg leading-none">×</button>
+            <button type="button" aria-label="새 메모 알림 닫기" onclick="dismissMemoToast()" class="text-gray-400 hover:text-gray-600 text-lg leading-none">×</button>
         </div>
         <!-- 메모 목록 -->
         <div id="toast-memo-list" class="divide-y divide-gray-50 max-h-64 overflow-y-auto"></div>
@@ -223,18 +223,18 @@
 
     <script>
     const memoToastKey = 'memoToastDismissed{% if sharing and not sharing.legacy %}_u{{ g.user.id }}{% endif %}';
+    const accountKey = memoToastKey === 'memoToastDismissed' ? memoToastKey + '_u{{ g.user.id }}' : memoToastKey;
+    let memoPopup;
     function dismissMemoToast() {
         const toast = document.getElementById('memo-toast');
         if (toast) {
             toast.style.animation = 'none';
             toast.classList.add('hidden');
         }
-        sessionStorage.setItem(memoToastKey, '1');
+        memoPopup?.dismiss();
     }
 
     (async function loadMemoNotification() {
-        // 이미 이번 세션에서 닫은 경우 표시 안 함
-        if (sessionStorage.getItem(memoToastKey)) return;
         try {
             const res = await fetch('/api/memos/unread-count');
             if (!res.ok) return;
@@ -251,7 +251,9 @@
                 });
             });
 
-            if (count === 0) return;
+            if (!count || !data.tenders?.length) return;
+            memoPopup = memoNotification(accountKey, data.tenders[0]);
+            if (memoPopup.dismissed()) return;
 
             // 토스트 내용 채우기
             const listEl = document.getElementById('toast-memo-list');
@@ -284,7 +286,7 @@
             // 0.5초 뒤에 등장 (페이지 로딩 완료 후)
             setTimeout(() => {
                 const toast = document.getElementById('memo-toast');
-                if (toast) toast.classList.remove('hidden');
+                if (toast && !memoPopup.dismissed()) toast.classList.remove('hidden');
             }, 500);
 
         } catch (_) {}

@@ -335,13 +335,31 @@ def api_interest_keywords():
             budget_range = data.get('budget_range', None)
             type_weights = data.get('type_weights', None)
 
+            # 추천에서 한 단어만 추가할 때는 저장 시점의 개인 설정을 기준으로 합친다.
+            adding = 'add_exclude_keyword' in data
+            if adding:
+                word = data['add_exclude_keyword']
+                if not isinstance(word, str) or not word.strip() or len(data) != 1:
+                    return jsonify(error='제외할 낱말 하나를 입력하세요.'), 400
+                word = word.strip()
+
             pref = UserPreference.query.filter_by(user_id=g.user.id).first()
             if not pref:
-                pref = UserPreference(user_id=g.user.id,
-                                      interest_keywords='[]',
-                                      exclude_keywords='[]')
+                pref = UserPreference(user_id=g.user.id, interest_keywords='[]', exclude_keywords='[]')
+                if adding:
+                    # 파일에서 상속하던 기존 키워드와 예산도 개인 설정으로 보존한다.
+                    from scoring import load_user_prefs
+                    inherited = load_user_prefs(g.user.id)
+                    pref.interest_keywords = json.dumps(inherited['interest_keywords'], ensure_ascii=False)
+                    pref.exclude_keywords = json.dumps(inherited['exclude_keywords'], ensure_ascii=False)
+                    pref.budget_min = inherited['budget_range'].get('min')
+                    pref.budget_max = inherited['budget_range'].get('max')
                 db.session.add(pref)
-                db.session.flush()  # pref.id 확보
+                db.session.flush()
+            if adding:
+                exclude_kws = pref.get_exclude_keywords()
+                if not any(k.casefold() == word.casefold() for k in exclude_kws):
+                    exclude_kws.append(word)
 
             # ── 변경 전 상태를 히스토리에 스냅샷 ──────────────────────
             # interest_keywords 또는 exclude_keywords 또는 core_keywords가 실제로 바뀔 때만 기록

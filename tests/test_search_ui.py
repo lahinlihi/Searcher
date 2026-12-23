@@ -119,6 +119,7 @@ def test_separate_unconfirmed_closed_and_cancelled_rows_and_link_other_sources()
     const rows = page.fields['results-container'].innerHTML;
     assert.deepEqual([...rows.matchAll(/class="hs-list-label">([^<]+)|data-id="(\d+)"/g)].map(m => m[1] || m[2]),
         ['접수 중 1건', '3', '마감일 미확인 1건', '1', '마감된 일반공고 1건', '2', '결과 발표 1건', '6', '취소·변경 전 공고 2건', '4', '7']);
+    assert.match(rows, /접수 중 1건<span[^>]*>현재 페이지 기준/);
     assert.match(rows, /href="\/tender\/3"[^>]*>출처 2곳<\/a>/);
     assert.doesNotMatch(rows, /<img>|출처 1곳/);
     """)
@@ -176,4 +177,17 @@ def test_search_link_restores_exact_request_once():
     assert.equal(interest.last().get('include_keywords'), '개인 관심어');
     assert.equal(new URLSearchParams(interest.url()).has('include_keywords'), false);
     assert.deepEqual([...(await openSearch(interest.url())).last()], [...interest.last()]);
+    """)
+
+
+def test_new_dashboard_preset_includes_only_yesterday_and_today_even_on_monday():
+    run_search(r"""
+    const RealDate = Date;
+    global.Date = class extends RealDate {
+        constructor(...args) { super(...(args.length ? args : ['2026-12-20T16:00:00Z'])); }
+    };
+    const page = await openSearch('?filter=new');
+    assert.equal(page.last().get('announced_date_from'), '2026-12-20');
+    assert.equal(page.last().get('announced_date_to'), '2026-12-21');
+    assert.equal(page.fields['result-count'].textContent, '전체 0');
     """)

@@ -2,7 +2,8 @@ from flask import Blueprint, request, jsonify, g, current_app
 from database import db, Tender, TenderAnalysis
 from decorators import login_required
 from settings_manager import settings_manager
-from datetime import datetime
+from datetime import datetime, timedelta
+import re
 import json
 import threading
 
@@ -11,6 +12,47 @@ bp = Blueprint('analysis', __name__)
 # 분석 진행 중인 tender_id 추적 (중복 실행 방지)
 _analysis_in_progress = set()
 _analysis_lock = threading.Lock()
+
+
+def _analysis_payload(row, *, cached):
+    """같은 DB 행도 새 작업의 완료 응답과 이전 결과 조회를 구별한다."""
+    from document_analyzer import clean_analysis_sections
+
+    data = row.to_dict()
+    data['gemini_sections'] = clean_analysis_sections(data['gemini_sections'])
+    data['cached'] = cached
+    # 분석 시각은 UTC로 저장한다. 표시일은 한국 날짜로 통일한다.
+    data['analysis_date'] = (row.updated_at + timedelta(hours=9)).date().isoformat() if row.updated_at else None
+
+    # 기존 files_found에는 읽은 파일(★) 뒤에 발견만 한 파일도 들어 있다.
+    names = data['files_found'] or []
+    read = [name[2:] for name in names if isinstance(name, str) and name.startswith('★ ')]
+    data['files_read'] = read
+    compact = [''.join(name.split()).lower() for name in read]
+    if any(re.search(r'제안요청|rfp|과업(?:지시|내용|설명|명세)서', name) for name in compact):
+        data['analysis_title'] = '제안요청서(RFP) AI 분석'
+    elif any('공고' in name for name in compact):
+        data['analysis_title'] = '공고서 AI 분석 (제안요청서 없음)'
+    else:
+        data['analysis_title'] = '첨부파일 AI 분석'
+    return data
+
+
+@bp.app_template_global()
+def saved_analysis(row):
+    """상세 페이지를 열 때는 완료된 결과만 보여 주며 분석을 실행하지 않는다."""
+    if not row or row.error:
+        return None
+    try:
+        data = _analysis_payload(row, cached=True)
+    except (TypeError, ValueError):
+        return None  # 손상된 과거 JSON 때문에 공고 상세 전체가 열리지 않는 상황을 피한다.
+    sections = data['gemini_sections']
+    if not isinstance(sections, dict) or sections.get('error'):
+        return None
+    if not any(sections.get(key) for key in ('summary', 'kpi', 'proposal_requirements', 'special_notes')):
+        return None
+    return data
 
 
 def _run_analysis_background(tender_id, tender_url, tender_title, source_site, api_key, model_priority='quality', groq_api_key=None, _app=None):
@@ -134,8 +176,11 @@ def api_analyze_tender(tender_id):
         # ── 캐시 조회 (분석 중이 아닐 때만) ───────────────────────────────
         if not force:
             cached = TenderAnalysis.query.filter_by(tender_id=tender_id).first()
+            polling = request.args.get('poll') == '1'
             if cached:
-                return jsonify(cached.to_dict())
+                return jsonify(_analysis_payload(cached, cached=not polling))
+            if polling:
+                return jsonify({'error': '분석 결과가 저장되지 않았습니다. 다시 분석해 주세요.'})
 
         # ── 새 분석 작업 등록 ─────────────────────────────────────────────
         with _analysis_lock:

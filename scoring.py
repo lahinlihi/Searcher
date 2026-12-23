@@ -552,6 +552,15 @@ def is_excluded(tender):
     return any(p in cleaned for p in _EXCLUDE_PATTERNS)
 
 
+def _keyword_weights(cleaned, keywords, core_keywords):
+    low = cleaned.lower()
+    core = set(core_keywords) if core_keywords else _CORE_KEYWORDS
+    for kw in keywords:
+        if kw.lower() in low:
+            is_core = kw in core
+            yield kw, is_core, (2.0 if is_core else 1.0) * _keyword_match_weight(kw, cleaned)
+
+
 def explain_keywords(tender, include_keywords, core_keywords=None):
     """화면의 '왜 이 점수?' 용 — 제목에서 걸린 관심 키워드와 그 가중치.
 
@@ -563,20 +572,14 @@ def explain_keywords(tender, include_keywords, core_keywords=None):
     cleaned = _clean_title_for_scoring(tender.title, tender.agency)
     if any(p in cleaned for p in _EXCLUDE_PATTERNS):
         return []
-    low = cleaned.lower()
-    core = set(core_keywords) if core_keywords else _CORE_KEYWORDS
-    out = []
-    for kw in include_keywords:
-        if kw.lower() not in low:
-            continue
-        is_core = kw in core
-        out.append({'keyword': kw, 'core': is_core,
-                    'weight': round((2.0 if is_core else 1.0) * _keyword_match_weight(kw, cleaned), 2)})
+    out = [dict(keyword=kw, core=core, weight=round(weight, 2))
+           for kw, core, weight in _keyword_weights(cleaned, include_keywords, core_keywords)]
     out.sort(key=lambda m: -m['weight'])
     return out
 
 
-def _score_and_type(tender, include_keywords, type_weights=None, agency_weights=None, core_keywords=None, embed_sim=None):
+def _score_and_type(tender, include_keywords, type_weights=None, agency_weights=None, core_keywords=None,
+                    embed_sim=None, *, matches=None):
     """
     적합도 점수(소수점 1자리, 최대 100.0점) + 사업 유형 계산
 
@@ -608,19 +611,16 @@ def _score_and_type(tender, include_keywords, type_weights=None, agency_weights=
         if pattern in cleaned:
             return 0, '기타', 0.0, 0.0, 0.0
 
-    cleaned_lower = cleaned.lower()
-
-    # ── A×B: 가중치 적용 키워드 밀도 점수 (최대 30점) ──────────────────
-    _effective_core = set(core_keywords) if core_keywords else _CORE_KEYWORDS
-    matched = []
+    # 가중치를 더하는 순서와 정밀도는 유지하고, 화면에 보낼 설명만 따로 반올림한다.
+    matched = False
     weighted_sum = 0.0
-    for kw in include_keywords:
-        if kw.lower() not in cleaned_lower:
-            continue
-        matched.append(kw)
-        core_mult = 2.0 if kw in _effective_core else 1.0   # B: 핵심 2배
-        boundary_w = _keyword_match_weight(kw, cleaned)     # A: 경계 가중치
-        weighted_sum += core_mult * boundary_w
+    for kw, is_core, weight in _keyword_weights(cleaned, include_keywords, core_keywords):
+        matched = True
+        weighted_sum += weight
+        if matches is not None:
+            matches.append(dict(keyword=kw, core=is_core, weight=round(weight, 2)))
+    if matches:
+        matches.sort(key=lambda m: -m['weight'])
 
     if not matched:
         keyword_score = 0.0

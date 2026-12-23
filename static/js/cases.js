@@ -102,7 +102,7 @@ function renderVerdict(r) {
         detail = `<p>${safeHtml(section)} 구역, 같은 시점 관심 키워드 통과 공고 ${r.pool}건 중 <b>${r.rank}등</b> (${Number(r.score).toFixed(1)}점, 추천공고에는 15등까지 나옵니다)</p>
             <table class="text-xs text-gray-600 mt-1"><tbody>
                 <tr><td class="pr-3">키워드·유형 (100점 환산)</td><td class="text-right">${fmtPart(r.breakdown.base)}</td></tr>
-                <tr><td class="pr-3">담은 공고와 닮음</td><td class="text-right">${r.breakdown.case === null || r.breakdown.case === undefined ? '반영 안 함 (사례 5건 미만이거나 벡터 없음)' : fmtPart(r.breakdown.case)}</td></tr>
+                <tr><td class="pr-3">담은 공고와 닮음</td><td class="text-right">${r.breakdown.case === null || r.breakdown.case === undefined ? '비교할 수 있는 사례가 부족해 반영하지 않았습니다' : fmtPart(r.breakdown.case)}</td></tr>
                 <tr><td class="pr-3">발주처 표시 (점수와 별도)</td><td class="text-right">${r.breakdown.agency === 'key' ? '중점 발주처' : r.breakdown.agency === 'low' ? '후순위 발주처 — 목록 맨 아래로 갑니다' : '없음'}</td></tr>
             </tbody></table>`;
     }
@@ -125,6 +125,7 @@ async function addCase(tenderId, btn) {
     btn.disabled = true;
     try {
         const r = await api('/api/cases', {method: 'POST', body: {tender_id: tenderId, source: 'report'}});
+        if (r.score_notice) alert(r.score_notice);
         btn.outerHTML = `<span class="text-xs text-green-700">정답 목록에 넣었습니다 (사례 ${r.cases}건)</span>`;
         loadEval();
     } catch (e) {
@@ -160,7 +161,7 @@ async function loadEval() {
             latest.innerHTML = `아직 채점한 적이 없습니다. 지금 사례 ${d.cases}건${d.cases < d.min_cases ? ` (사례 방식은 ${d.min_cases}건부터 계산합니다)` : ''}.`;
         } else {
             const m = d.latest.metrics;
-            latest.innerHTML = `<p class="text-xs text-gray-500 mb-2">${safeHtml(d.latest.run_at.replace('T', ' '))} 채점 · 정답 ${m.answers}건${m.missing_vectors ? ` · 비교에서 뺀 공고 ${m.missing_vectors}건(제목 벡터 없음)` : ''}</p>
+            latest.innerHTML = `<p class="text-xs text-gray-500 mb-2">${safeHtml(d.latest.run_at.replace('T', ' '))} 채점 · 정답 ${m.answers}건${m.missing_vectors ? ` · 비교에서 뺀 공고 ${m.missing_vectors}건(제목을 비교할 수 없음)` : ''}</p>
                 <div class="grid gap-4 md:grid-cols-2">
                     ${metricTable('관심 키워드를 통과한 공고 중', m.filtered)}
                     ${metricTable('전체 공고 중 (키워드에 없는 정답은 현재 방식에서 맨 뒤)', m.all)}

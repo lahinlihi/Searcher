@@ -25,10 +25,10 @@
             <div class="space-y-4">
                 <!-- 키워드 검색 -->
                 <div class="form-group">
-                    <label class="form-label">키워드 검색</label>
+                    <label for="include-keywords" class="form-label">키워드 검색</label>
                     <div class="flex gap-2">
                         <input type="text" id="include-keywords" class="form-input flex-1"
-                               placeholder="예: AI+교육, 시스템 (+는 AND, 쉼표는 OR)"
+                               placeholder="예: AI 교육, 시스템" aria-describedby="keyword-help keyword-interpretation"
                                onkeydown="if(event.key==='Enter') searchTenders(1)">
                         <button onclick="applyInterestAndSearch()"
                                 class="btn-secondary text-sm shrink-0 whitespace-nowrap flex items-center gap-1.5">
@@ -39,8 +39,10 @@
                             관심 키워드
                         </button>
                     </div>
-                    <p class="mt-1 text-xs text-gray-500">
-                        💡 <strong>+</strong> AND · <strong>,</strong> OR &nbsp;·&nbsp; 예: "AI+교육, 시스템" &nbsp;·&nbsp; 기관명은 아래 <strong>수요기관</strong> 필드 이용
+                    <p id="keyword-interpretation" aria-live="polite" class="text-sm text-blue-700 break-words"></p>
+                    <p id="keyword-help" class="mt-1 text-xs text-gray-500">
+                        공백이나 +는 <strong>그리고</strong>, 쉼표는 <strong>또는</strong>입니다.
+                        정확한 구절은 <strong>"AI 교육"</strong>처럼 큰따옴표로 묶으세요. 기관명은 수요기관에 입력하세요.
                     </p>
                 </div>
 
@@ -84,6 +86,20 @@
                 </div>
                 <p class="text-xs text-gray-500" id="notice-kind-help">제목과 공고 상태를 바탕으로 유형을 추정합니다. ‘결과’를 고르면 마감된 공고와 마감일 없는 발표도 표시합니다.</p>
 
+                <fieldset>
+                    <legend class="form-label">사업 유형
+                        <span class="text-xs font-normal text-gray-500">여러 개를 고르면 하나라도 해당하는 공고를 표시합니다.</span>
+                    </legend>
+                    <div class="flex flex-wrap gap-x-4 gap-y-2">
+                        {% for name in business_types %}
+                        <label class="inline-flex items-center gap-1.5 cursor-pointer text-sm text-gray-700">
+                            <input type="checkbox" name="business_types" value="{{ name }}" class="w-4 h-4 accent-blue-600">
+                            {{ name }} <span data-business-count="{{ name }}" class="text-xs text-gray-500"></span>
+                        </label>
+                        {% endfor %}
+                    </div>
+                </fieldset>
+
                 <!-- 상세 검색 옵션 (기본 접힘 / 모바일 드로어에서는 항상 펼침) -->
                 <div id="advanced-options" class="hidden space-y-4 pt-4 border-t border-gray-100">
 
@@ -118,6 +134,7 @@
                         <label class="form-label">사업 금액 범위</label>
                         <div class="flex flex-wrap gap-1.5 mb-2" id="amount-presets">
                             <button type="button" onclick="setAmountPreset(null, 9999)" class="amount-preset-btn">1억 미만</button>
+                            <button type="button" onclick="setAmountPreset(10000, null)" class="amount-preset-btn">1억 이상</button>
                             <button type="button" onclick="setAmountPreset(10000, 49999)" class="amount-preset-btn">1~5억</button>
                             <button type="button" onclick="setAmountPreset(50000, 99999)" class="amount-preset-btn">5~10억</button>
                             <button type="button" onclick="setAmountPreset(100000, null)" class="amount-preset-btn">10억 이상</button>
@@ -266,10 +283,13 @@
         <span id="mobile-option-badge"
               class="hidden bg-blue-500 text-white text-xs font-bold rounded-full px-1.5 py-0.5 leading-none"></span>
     </button>
-    <input id="mobile-search-input" type="text"
-           placeholder="공고 검색..."
-           class="flex-1 min-w-0 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
-           onkeydown="if(event.key==='Enter')doMobileSearch()">
+    <div class="flex-1 min-w-0">
+        <input id="mobile-search-input" type="text" aria-describedby="mobile-keyword-interpretation"
+               placeholder="공고 검색..."
+               class="w-full min-w-0 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
+               onkeydown="if(event.key==='Enter')doMobileSearch()">
+        <p id="mobile-keyword-interpretation" class="text-xs text-blue-700 truncate"></p>
+    </div>
     <button onclick="doMobileSearch()"
             class="btn-primary px-3 py-2 shrink-0 text-sm font-semibold">검색</button>
 </div>
@@ -277,7 +297,7 @@
 
 {% block extra_js %}
 <script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
-<script src="{{ url_for('static', filename='js/search.js', v='20261221-usage') }}"></script>
+<script src="{{ url_for('static', filename='js/search.js', v='20261223-persona') }}"></script>
 <script>
 // 상세 검색 옵션 토글 (PC 전용)
 let _advancedOpen = false;

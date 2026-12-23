@@ -90,6 +90,21 @@ def blend_mode():
     return BLEND_EVIDENCE if v == BLEND_EVIDENCE else BLEND_LEGACY
 
 
+def case_minimum(mode):
+    import case_scoring
+    return 1 if mode == BLEND_EVIDENCE else case_scoring.MIN_CASES
+
+
+def score_basis_description(mode=None):
+    mode = mode or blend_mode()
+    minimum = case_minimum(mode)
+    if mode == BLEND_EVIDENCE:
+        return (f'제목을 비교할 수 있는 사례 {minimum}건부터 닮은 정도를 적합도에 반영합니다. '
+                '사례가 늘수록 닮은 정도의 비중이 커집니다.')
+    return (f'제목을 비교할 수 있는 사례가 {minimum}건 이상이면 키워드·사업 유형 점수와 '
+            '사례를 닮은 정도를 절반씩 반영합니다. 그전에는 키워드와 사업 유형만 봅니다.')
+
+
 def evidence_weight(n):
     """담은 공고 n건일 때 닮음이 차지하는 몫. 0건 0, 5건 .33, 10건 .5, 28건 .74 — 5건 스위치 없이 연속으로 커진다."""
     n = max(0, int(n or 0))
@@ -142,8 +157,7 @@ class Scorer:
         self.marks = load_agency_marks(user_id)
         self._vec_conn = vec_conn
         self.mode = blend_mode()
-        import case_scoring
-        self.min_cases = 1 if self.mode == BLEND_EVIDENCE else case_scoring.MIN_CASES
+        self.min_cases = case_minimum(self.mode)
         self._good = []          # 벡터가 있는 좋은 사례 (Tender)
         self._G = None           # 그 벡터 행렬
         self._load_cases()
@@ -179,6 +193,18 @@ class Scorer:
             print(f'[적합도] 사례 점수 생략: {e}', flush=True)
             self._good, self._G = [], None
 
+    def threshold_notice(self, tender_id, *, adding):
+        """추가 직후 또는 삭제 직전, 비교 가능한 사례가 기준을 넘는 한 번만 알린다."""
+        if len(self._good) != self.min_cases or not any(t.id == int(tender_id) for t in self._good):
+            return {}
+        if adding:
+            message = (f'제목을 비교할 수 있는 사례가 {self.min_cases}건이 되었습니다. '
+                       '이제 관심공고와 직접 고른 사례에 얼마나 닮았는지도 적합도에 반영해 점수가 오르거나 내릴 수 있습니다.')
+        else:
+            message = (f'제목을 비교할 수 있는 사례가 {self.min_cases}건 미만이 되었습니다. '
+                       '이제 적합도에는 관심 키워드와 사업 유형만 반영됩니다.')
+        return {'score_notice': message}
+
     def _case_scores(self, tenders):
         """{tender.id: (사례 점수 0~100, 가장 닮은 사례 Tender)}. 사례를 쓰지 않는 계정이면 빈 dict."""
         if self._G is None or not tenders:
@@ -210,14 +236,15 @@ class Scorer:
             return {}
         return out
 
-    def score(self, tenders):
+    def score(self, tenders, *, explain=False):
         import scoring
         tenders = list(tenders)
         cases = self._case_scores(tenders)
         out = {}
         for t in tenders:
+            matches = [] if explain else None
             _, type_name, kw_raw, type_score, _ = scoring._score_and_type(
-                t, self.keywords, self.type_weights, None, self.core_keywords)
+                t, self.keywords, self.type_weights, None, self.core_keywords, matches=matches)
             mark = agency_mark(t.agency, getattr(t, 'demand_agency', None), self.marks)
             case100, near = cases.get(t.id, (None, None))
             w = None
@@ -247,6 +274,8 @@ class Scorer:
                 'agency': mark,          # 'key' / 'low' / None — 점수에는 들어가지 않는 표시
                 'nearest_case': {'id': near.id, 'title': near.title} if near is not None else None,
             }
+            if explain:
+                out[t.id]['score_matches'] = matches
             if self.mode == BLEND_EVIDENCE:
                 out[t.id]['blend_w'] = round(w, 3) if w is not None else None
         return out
