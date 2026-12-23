@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}검색 - HIGH-SEARCH{% endblock %}
+{% block title %}상세검색 - HIGH-SEARCH{% endblock %}
 
 {% block content %}
 <!-- 필터 드로어 오버레이 (모바일) -->
@@ -46,13 +46,17 @@
 
                 <!-- 검색 버튼 행 -->
                 <div class="flex items-center gap-3 flex-wrap">
+                    <label class="inline-flex items-center gap-2 text-sm text-gray-700">
+                        <span class="shrink-0">공고 유형</span>
+                        <select id="notice-kind" class="form-input" aria-describedby="notice-kind-help">
+                            <option value="">전체 유형</option>
+                            {% for kind in notice_kinds %}
+                            <option value="{{ kind }}">{{ kind }}</option>
+                            {% endfor %}
+                        </select>
+                    </label>
                     <button onclick="searchTenders()" class="btn-primary">검색</button>
                     <button onclick="resetFilters()" class="btn-secondary">초기화</button>
-                    <label class="flex items-center gap-2 cursor-pointer select-none text-sm text-gray-600 hover:text-gray-900">
-                        <input type="checkbox" id="include-expired"
-                               class="w-4 h-4 rounded border-gray-300 text-red-500 accent-red-500 cursor-pointer">
-                        <span>마감일이 지난 공고 표시</span>
-                    </label>
                     <button onclick="toggleAdvancedOptions()" id="advanced-toggle-btn"
                             class="sm:flex hidden ml-auto items-center gap-1 text-sm text-blue-500 hover:text-blue-700 font-medium transition-colors">
                         상세 검색 옵션
@@ -62,6 +66,23 @@
                         </svg>
                     </button>
                 </div>
+                <div class="flex items-center gap-x-5 gap-y-2 flex-wrap">
+                    <label class="flex items-center gap-2 text-sm text-gray-700">
+                        <input type="checkbox" id="include-unknown" checked
+                               class="peer w-4 h-4 accent-blue-600 cursor-pointer disabled:cursor-not-allowed">
+                        <span class="cursor-pointer peer-disabled:text-gray-400 peer-disabled:cursor-not-allowed">마감일 미확인 포함 (최근 30일 게시)</span>
+                    </label>
+                    <label class="flex items-center gap-2 cursor-pointer text-sm text-gray-600">
+                        <input type="checkbox" id="unknown-deadline" class="w-4 h-4 accent-orange-600">
+                        <span>마감일 미확인만</span>
+                    </label>
+                    <label class="flex items-center gap-2 cursor-pointer select-none text-sm text-gray-600 hover:text-gray-900">
+                        <input type="checkbox" id="include-expired"
+                               class="w-4 h-4 rounded border-gray-300 text-red-500 accent-red-500 cursor-pointer">
+                        <span>마감일이 지난 공고 표시</span>
+                    </label>
+                </div>
+                <p class="text-xs text-gray-500" id="notice-kind-help">제목과 공고 상태를 바탕으로 유형을 추정합니다. ‘결과’를 고르면 마감된 공고와 마감일 없는 발표도 표시합니다.</p>
 
                 <!-- 상세 검색 옵션 (기본 접힘 / 모바일 드로어에서는 항상 펼침) -->
                 <div id="advanced-options" class="hidden space-y-4 pt-4 border-t border-gray-100">
@@ -175,7 +196,7 @@
     </div>
 
     <!-- 검색 결과 -->
-    <div class="card">
+    <div class="card" id="search-results">
         <div class="card-header">
             <div class="flex justify-between items-center gap-2">
                 <div class="min-w-0">
@@ -226,14 +247,10 @@
             </div>
         </div>
 
-        <div class="card-body p-0">
-            <div id="results-wrapper" class="scrollable-results">
-                <div id="results-container" class="p-4 sm:p-6">
-                    <p class="text-gray-500 text-sm">검색 버튼을 눌러주세요.</p>
-                </div>
-                <div id="pagination" class="hidden sticky bottom-0 bg-white border-t p-4 flex justify-center gap-2"></div>
-            </div>
+        <div id="results-container" class="p-4 sm:p-6">
+            <p class="text-gray-500 text-sm">검색 버튼을 눌러주세요.</p>
         </div>
+        <nav id="pagination" aria-label="검색 결과 페이지" class="hidden border-t py-4 flex justify-center gap-1 sm:gap-2"></nav>
     </div>
 </div>
 
@@ -260,7 +277,7 @@
 
 {% block extra_js %}
 <script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
-<script src="{{ url_for('static', filename='js/search.js') }}"></script>
+<script src="{{ url_for('static', filename='js/search.js', v='20261221-usage') }}"></script>
 <script>
 // 상세 검색 옵션 토글 (PC 전용)
 let _advancedOpen = false;
@@ -284,20 +301,5 @@ function openFilterDrawer() {
     document.getElementById('filter-drawer-overlay').classList.add('active');
     document.body.style.overflow = 'hidden';
 }
-
-// URL 파라미터 include_keywords 처리 (nav 검색바에서 넘어온 경우)
-(function() {
-    const params = new URLSearchParams(window.location.search);
-    const kw = params.get('include_keywords');
-    if (kw) {
-        document.addEventListener('DOMContentLoaded', function() {
-            const input = document.getElementById('include-keywords');
-            if (input) {
-                input.value = kw;
-                searchTenders(1);
-            }
-        });
-    }
-})();
 </script>
 {% endblock %}

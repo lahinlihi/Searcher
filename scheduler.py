@@ -5,8 +5,13 @@ APScheduler를 사용하여 정해진 시간에 자동으로 크롤링을 실행
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
-from datetime import datetime
+from datetime import datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import urlsplit
+from crawlers.base_crawler import _sample_digest
 import json
+import re
+import threading
 import git_sync
 
 from crawlers.generic_crawler import GenericCrawler
@@ -16,14 +21,25 @@ from crawlers.smb24_api_crawler import SMB24ApiCrawler
 from crawlers.kosmes_crawler import KosmesCrawler
 from crawlers.sbiz24_crawler import Sbiz24Crawler
 from crawlers.rss_crawler import RSSCrawler
-from deduplication import mark_duplicates_in_db, mark_nia_procurement_duplicates
+from crawlers.regional_boards import RegionalBoardCrawler, SITE_CONFIGS as REGIONAL_SITES
+from crawlers.public_enterprise import PublicEnterpriseCrawler, SITE_CONFIGS as ENTERPRISE_SITES
+from crawlers.notice_feed import NoticeCrawler
+from crawlers.province_sources import FEEDS as PROVINCES
+from crawlers.grant_sources import FEEDS as GRANTS
+from crawlers.enterprise_sources import FEEDS as ENTERPRISES
+from crawlers.community_sources import FEEDS as COMMUNITY
+from crawlers.town_sources import FEEDS as TOWNS
+from deduplication import mark_duplicates_in_db
 from database import db, Tender, CrawlLog
 from settings_manager import settings_manager
 
 
 
 # crawler_type 값 → 전용 구현체가 있는 목록
+NOTICE_FEEDS = {**PROVINCES, **GRANTS, **ENTERPRISES, **COMMUNITY, **TOWNS}
 SUPPORTED_CRAWLER_TYPES = {
+    'notice_feed',
+    'regional_board', 'public_enterprise',
     'api',          # G2BApiCrawler
     'pre_spec',     # G2BPreSpecCrawler
     'smb24_api',    # SMB24ApiCrawler
@@ -36,6 +52,207 @@ SUPPORTED_CRAWLER_TYPES = {
 
 # 레거시 크롤러: 항상 구현됨 (site_id 기준)
 LEGACY_CRAWLERS = {'sung-dong-gu'}
+
+
+def collection_sites(crawl):
+    """설정 파일은 변경하지 않고 관리 화면과 실제 수집에 같은 경로를 쓴다."""
+    sites = dict(crawl.get('sites_config') or crawl.get('sites') or {})
+    for key, defaults in {**REGIONAL_SITES, **ENTERPRISE_SITES}.items():
+        if key not in sites and key not in ENTERPRISE_SITES:
+            continue
+        old = sites.get(key, {})
+        sites[key] = {**defaults, **old, 'url': defaults['url'], 'name': defaults['name'],
+                      'crawler_type': defaults['crawler_type']}
+        if key in REGIONAL_SITES:
+            sites[key]['board'] = key
+    for key, feed in NOTICE_FEEDS.items():
+        sites[key] = {'enabled': True, **sites.get(key, {}), 'name': feed.name,
+                      'url': feed.url, 'crawler_type': 'notice_feed'}
+    return sites
+
+
+def enabled_notice_sites(sites):
+    """초기 수집분은 기관명 대신 등록 키를 저장한 경우가 있다."""
+    return {alias for key, site in sites.items() if site.get('enabled', True)
+            for alias in (key, site.get('name')) if alias}
+
+
+def _restore_lh_dates(crawler):
+    """서버 재시작 직후에도 LH 상세 확인 한도를 미확인 공고에만 쓴다."""
+    if hasattr(crawler, '_lh_dates'):
+        return
+    prefix = 'FEED:lh_service:'
+    rows = Tender.query.filter(
+        Tender.source_site == crawler.site_name,
+        Tender.tender_number.op('GLOB')(prefix + '*'),
+        Tender.announced_date.isnot(None),
+        Tender.deadline_date.isnot(None),
+    ).order_by(Tender.id.desc()).limit(128).all()
+    crawler._lh_dates = {
+        (row.tender_number[len(prefix):], row.title, row.deadline_date,
+         row.status if row.status in ('취소공고', '변경공고') else ''): row.announced_date
+        for row in reversed(rows)
+    }
+
+
+def _refresh_notice(ex, td):
+    """번호·출처가 일치한 행만 갱신한다. 동일 사용자의 메모와 관심 표시는 유지된다."""
+    key = td['_site_key']
+    fields = {'agency', 'opening_date', 'status', 'deadline_date'}
+    if key == 'sbiz24':
+        # 소상공인24는 같은 공고번호로 접수기간·제목을 수정한다. 상세번호까지 대조한다.
+        number = re.fullmatch(r'SBIZ24-([0-9]+)', td.get('tender_number') or '')
+        if (not number or td['tender_number'] != ex.tender_number
+                or ex.source_site != '소상공인24' or td.get('source_site') != ex.source_site
+                or ex.url != td.get('url') or ex.url != f'https://www.sbiz24.kr/#/pbanc/{number[1]}'):
+            return False
+        fields.update(('title', 'announced_date'))
+    if ex.source_site == '서울특별시 입찰공고' and key == 'g2b_api':
+        # 뒤늦게 도착한 같은 나라장터 차수에서 확인된 시각만 보완한다.
+        changed = False
+        for field in ('deadline_date', 'opening_date'):
+            if td.get(field) and getattr(ex, field) != td[field]:
+                setattr(ex, field, td[field])
+                changed = True
+        return changed
+    if not ex.extra_data:
+        fields.add('extra_data')
+    if not ex.business_number:
+        fields.add('business_number')
+    if not ex.url or key in REGIONAL_SITES or key in ('kosmes', 'dgtp', 'msit', 'smb24_api'):
+        fields.add('url')
+    if key in ('seoul-city', 'kocca', 'msit', 'fanfandaero'):
+        fields.add('announced_date')
+    if key == 'hrdkorea' and ex.url == td.get('url'):
+        fields.add('title')
+    updates = {field: td[field] for field in fields if td.get(field)}
+    if key in NOTICE_FEEDS or key == 'fanfandaero':
+        updates.update({field: td.get(field) for field in ('title', 'url', 'bid_method', 'extra_data', 'deadline_date')})
+        from notice_titles import retain_title
+        retain_title(ex, td, updates)
+    if ex.extra_data and '"notice_verification"' in ex.extra_data:
+        from notice_audit import preserve_review
+        preserve_review(ex, updates)
+    if key == 'seoul-city' and ex.opening_date and updates.get('opening_date'):
+        if ex.opening_date.date() == td['opening_date'].date() and td['opening_date'].time() == datetime.min.time():
+            del updates['opening_date']
+    if key == 'kocca' and ex.deadline_date and updates.get('deadline_date'):
+        from deduplication import date_only_deadline
+        if (ex.deadline_date.date() == td['deadline_date'].date()
+                and ex.deadline_date.time() != datetime.min.time()
+                and date_only_deadline({**td, 'source_site': ex.source_site})):
+            del updates['deadline_date']
+    changed = False
+    for field, value in updates.items():
+        if getattr(ex, field) != value:
+            setattr(ex, field, value)
+            changed = True
+    return changed
+
+
+def _source_groups(selected):
+    """기존 수집기는 단독 실행한다. 신규 목록은 서로 다른 호스트 3곳까지만 함께 읽는다."""
+    pending = []
+    for key, crawler in selected.items():
+        if isinstance(crawler, NoticeCrawler):
+            pending.append((key, crawler))
+        else:
+            yield [(key, crawler)]
+    while pending:
+        hosts, group, later = set(), [], []
+        for key, crawler in pending:
+            host = urlsplit(crawler.base_url).hostname
+            if host in hosts or len(group) == 3:
+                later.append((key, crawler))
+            else:
+                hosts.add(host)
+                group.append((key, crawler))
+        yield group
+        pending = later
+
+
+def _recent_successes(keys):
+    """특정 기관만 다시 읽은 회차가 다른 기관의 복구 기준을 덮지 않게 한다."""
+    dates = {}
+    rows = (CrawlLog.query.with_entities(CrawlLog.started_at, CrawlLog.site_results)
+            .filter(CrawlLog.status.in_(('completed', 'partial')))
+            .order_by(CrawlLog.id.desc()).limit(90).all())
+    for started, raw in rows:
+        try:
+            results = json.loads(raw or '{}')
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(results, dict):
+            continue
+        for key in keys - dates.keys():
+            info = results.get(key, {})
+            # 이 두 곳은 이전 한 쪽/구 게시판의 성공 기록이 실제 조회 기간을 보장하지 않는다.
+            if key in ('gn', 'gwangjin-gu') and not info.get('since'):
+                continue
+            if info.get('success') and info.get('count') and (
+                    not info.get('warning') or info.get('range_complete')):
+                dates[key] = started.date()
+        if len(dates) == len(keys):
+            break
+    return dates
+
+
+def _error_text(error):
+    # 인증키가 들어간 요청과 응답 전문을 운영 로그로 복사하지 않는다.
+    text = re.sub(r'https?://[^\s]+', '[요청 주소 생략]', str(error))
+    return re.sub(r'(?i)(service_?key|token|api_?key)=[^&\s]+', r'\1=***', text)[:400]
+
+
+def _site_report(crawler, result, elapsed):
+    rows = result.get('data') or []
+    dates = [r['announced_date'].date() for r in rows if isinstance(r.get('announced_date'), datetime)]
+    warning = result.get('warning')
+    old_posts = bool(dates and max(dates) < datetime.now().date() - timedelta(days=45))
+    active_kocca = (old_posts and result['success'] and isinstance(crawler, GenericCrawler)
+                    and crawler.site_name == '한국콘텐츠진흥원'
+                    and any(isinstance(r.get('deadline_date'), datetime) and r['deadline_date'] >= datetime.now()
+                            for r in rows))
+    if result['success'] and not rows:
+        warning = warning or '읽은 공고가 없습니다. 게시 여부와 목록을 확인하세요.'
+    elif old_posts and not active_kocca and not isinstance(crawler, NoticeCrawler):
+        warning = warning or '가장 최근 게시일이 45일 이상 지났습니다. 원문을 확인하세요.'
+    info = dict(success=bool(result['success']), count=len(rows), name=crawler.site_name,
+                new_count=0, duplicate_count=0, elapsed_sec=elapsed,
+                errors=[_error_text(e) for e in result.get('errors', [])[:3]])
+    if dates:
+        info['latest_date'] = max(dates).isoformat()
+    if warning:
+        info['warning'] = warning
+    if active_kocca:
+        info['activity_note'] = '최근 게시일이 45일 지났습니다. 접수 기한이 남은 공고를 확인했습니다.'
+    if isinstance(crawler, PublicEnterpriseCrawler) and result['success']:
+        info['since'] = crawler.checked_since.isoformat()
+        info['range_complete'] = True
+    pages = getattr(crawler, 'pages_read', None)
+    if type(pages) is int:
+        info['pages_read'] = pages
+    checks = getattr(crawler, 'page_checks', None)
+    if isinstance(checks, list) and checks:
+        # 2쪽 표본은 실제 저장 후 제목·기관·원문·게시일을 다시 대조할 수 있게 한다.
+        info['page_checks'] = [dict(check) for check in checks]
+        for check in info['page_checks'][1:2]:
+            if 'sample_digest' in check:
+                continue
+            number = check.get('sample_id')
+            sample = next((r for r in rows if number and r.get('tender_number') == number), None)
+            if sample:
+                check['sample_digest'] = _sample_digest(sample)
+    if isinstance(crawler, NoticeCrawler):
+        if getattr(crawler, 'unlinked_expired', 0):
+            info['unlinked_expired'] = crawler.unlinked_expired
+        if old_posts:
+            info['activity_note'] = '최근 45일간 게시물이 없습니다. 원문에서 최신 여부를 확인하세요.'
+    retries = getattr(crawler, 'page_retries', 0)
+    if isinstance(retries, int):
+        info['retries'] = retries
+    if isinstance(crawler, (G2BApiCrawler, G2BPreSpecCrawler)):
+        info['expected_count'] = getattr(crawler, 'expected_count', None)
+    return info
 
 
 # ── 예약 작업 실행 기록 ────────────────────────────────────────────────────
@@ -139,13 +356,14 @@ class CrawlScheduler:
         self.scheduler = BackgroundScheduler(timezone='Asia/Seoul')
 
         # 크롤링 중지 제어
-        import threading
         self._stop_event = threading.Event()   # set() 하면 크롤러 루프 중단
         self._crawl_thread = None              # 현재 실행 중인 크롤 스레드 (참고용, 진행 여부 판단에는 미사용)
         self._is_crawling = False              # 명시적 진행 상태 플래그.
         # 예약 크롤과 수동 크롤이 겹치지 않게 하는 잠금. 겹치면 두 크롤이 같은
         # 크롤러 인스턴스·Selenium 드라이버·중지 신호·진행률 변수를 함께 쓴다.
         self._crawl_lock = threading.Lock()
+        self._workers = {}
+        self._since = {}
         # 주의: is_crawling 판정에 스레드의 is_alive()를 쓰지 않는다.
         # APScheduler(BlockingScheduler)는 내부적으로 스레드 풀을 재사용해 잡을 실행하므로,
         # run_crawl_job()이 이미 끝나도 그 잡을 실행했던 풀 스레드 자체는 계속 살아있어
@@ -228,6 +446,9 @@ class CrawlScheduler:
         #  아래 _schedule_catch_up 이 보충한다.)
         self._add_crawl_jobs()
         self._add_hr_news_job()
+        self.scheduler.add_job(func=self.run_notice_audit, trigger='cron', minute='*/2',
+                               id='notice_audit', name='공고 원문 분산 점검', coalesce=True,
+                               max_instances=1, replace_existing=True, misfire_grace_time=90)
 
         self.scheduler.start()
         print("[스케줄러] 자동 크롤링 스케줄러가 시작되었습니다.")
@@ -235,6 +456,21 @@ class CrawlScheduler:
             print(f"[스케줄러] - {t}")
 
         self._schedule_catch_up()
+
+    def run_notice_audit(self):
+        """한 서버는 한 번에 한 건씩 점검하며 예약·수동 수집에 우선권을 준다."""
+        if self._crawl_lock.locked() or self._remote_sync:
+            return
+        from contextlib import closing
+        from notice_audit import run_batch
+        import sqlite3
+        import hr_news
+        sites = collection_sites(settings_manager.get('crawl', {}))
+        enabled = enabled_notice_sites(sites)
+        with closing(sqlite3.connect(hr_news.DB_PATH, timeout=10)) as conn:
+            conn.row_factory = sqlite3.Row
+            checked = run_batch(conn, enabled, self._crawl_lock)
+            print(f'[원문 점검] 이번 회차 {checked}건 확인')
 
     def _schedule_catch_up(self):
         """
@@ -288,6 +524,7 @@ class CrawlScheduler:
                     delay = 600 if hr_scheduled else 120
                     self.scheduler.add_job(
                         func=self.run_crawl_job, trigger='date',
+                        kwargs={'scheduled_slot': last_due.strftime('%H:%M')},
                         run_date=now + timedelta(seconds=delay),
                         id='crawl_catchup', name='크롤링 (보충)',
                         replace_existing=True, misfire_grace_time=3600)
@@ -337,6 +574,7 @@ class CrawlScheduler:
                 continue
             self.scheduler.add_job(
                 func=self.run_crawl_job,
+                kwargs={'scheduled_slot': f'{hour:02d}:{minute:02d}'},
                 trigger=CronTrigger(hour=hour, minute=minute),
                 id=f'crawl_{idx}',
                 name=f'크롤링 {idx + 1} ({t})',
@@ -421,9 +659,25 @@ class CrawlScheduler:
                     import insight
                     n_top = int(settings_manager.get('hr_news.insight_topics',
                                                      deep_n) or deep_n)
+                    # 운영자가 주제를 정해 두었으면 그 검색어로 새로 모으고 노출 수만큼 만든다 (계약서 48부)
+                    import topic_focus
+                    focus = topic_focus.get_focus()
+                    if topic_focus.is_active(focus):
+                        try:
+                            fc, fnew, fcalls = topic_focus.collect(conn, focus, days=days + 1)
+                            print(f"[HR뉴스] 주제 수집 {fc}건 (신규 {fnew}), API {fcalls}회")
+                            self._hr_notes.append(f'주제 수집 {fc}건(신규 {fnew})')
+                        except Exception as e:
+                            print(f"[HR뉴스] 주제 수집 실패: {type(e).__name__}: {e}")
+                            self._hr_notes.append(f'주제 수집 실패: {type(e).__name__}: {e}')
+                        n_top = focus['count']
+                    else:
+                        focus = None
                     results, _ = insight.generate_daily(
-                        conn, days=days, top_n=n_top, quiet=True)
+                        conn, days=days, top_n=n_top, quiet=True, focus=focus)
                     saved, run_date = insight.save_daily(conn, results)
+                    if focus:
+                        topic_focus.attach_closeness(conn, run_date, results)
                     ok = sum(1 for r in results if r['ok'])
                     print(f"[HR뉴스] 시사점 {saved}건 저장 "
                           f"(검사 통과 {ok}, run_date={run_date}, 검수 대기)")
@@ -595,8 +849,18 @@ class CrawlScheduler:
         crawler_type = type(crawler).__name__
         poll_interval = 0.5
 
+        prior = self._workers.get(site_name)
+        if prior and not prior.done():
+            return {'success': False, 'count': 0, 'data': [],
+                    'errors': ['이전 수집이 끝나지 않아 중복 실행을 보류했습니다.']}, 'timeout'
+        crawler.cancel_event = threading.Event()
+        params = {}
+        if isinstance(crawler, (RegionalBoardCrawler, PublicEnterpriseCrawler, NoticeCrawler)):
+            params['since'] = self._since.get(site_name)
         executor = ThreadPoolExecutor(max_workers=1)
-        future = executor.submit(crawler.crawl)
+        future = executor.submit(crawler.crawl, **params)
+        self._workers[site_name] = future
+        executor.shutdown(wait=False)
 
         while True:
             if self._stop_event.is_set():
@@ -606,7 +870,7 @@ class CrawlScheduler:
                 # 스레드 종료를 기다리지 않고 반환 (wait=False) — 백그라운드에서 자체 타임아웃 시 조용히 소멸
                 # (driver.quit()을 여기서 호출하지 않음 — 작업 스레드와의 경합으로 크롬 프로세스가
                 #  좀비로 남는 문제가 있었음. 작업 스레드 자신이 나중에 정리하도록 둔다)
-                executor.shutdown(wait=False, cancel_futures=False)
+                crawler.cancel_event.set()
 
                 return {
                     'success': False,
@@ -617,9 +881,11 @@ class CrawlScheduler:
 
             try:
                 result = future.result(timeout=poll_interval)
-                executor.shutdown(wait=False)
+                self._workers.pop(site_name, None)
                 return result, 'ok'
             except FuturesTimeout:
+                if future.done():
+                    return future.result(), 'ok'
                 elapsed = time.time() - start_time
                 if elapsed < timeout_sec:
                     continue  # 짧은 폴링 간격으로 재시도, stop_event 재확인
@@ -642,7 +908,7 @@ class CrawlScheduler:
 
                 # driver.quit()을 여기서 호출하지 않음 — 위 stop 분기와 동일한 이유
                 # (작업 스레드와의 경합으로 크롬 프로세스가 좀비로 남는 문제가 있었음)
-                executor.shutdown(wait=False)
+                crawler.cancel_event.set()
 
                 return {
                     'success': False,
@@ -651,14 +917,14 @@ class CrawlScheduler:
                     'errors': [f'타임아웃 {elapsed}초 — {hint}'],
                 }, 'timeout'
 
-    def run_crawl_job(self):
+    def run_crawl_job(self, scheduled_slot=None):
         """예약 크롤 진입점. 이미 크롤이 돌고 있으면 이번 회차는 건너뛴다."""
         if not self._crawl_lock.acquire(blocking=False):
             print(f"[스케줄러] 다른 크롤링이 진행 중 — 이번 예약 실행은 건너뜁니다: {datetime.now()}")
             return
         try:
             git_sync.pull()          # 크롤 전: 최신 코드 받기 (크롤 자체와는 무관)
-            self._run_crawl_job_locked()
+            self._run_crawl_job_locked(scheduled_slot)
         finally:
             self._crawl_lock.release()
         git_sync.push()              # 크롤 후: 코드 변경 자동 커밋·업로드. 크롤 성패와 무관하게 돈다
@@ -685,7 +951,7 @@ class CrawlScheduler:
             db.session.rollback()
             crawl_log.completed_at = datetime.now()
             crawl_log.status = 'failed'
-            crawl_log.error_message = str(e)[:2000]
+            crawl_log.error_message = _error_text(e)
             db.session.commit()
         except Exception as e2:
             db.session.rollback()
@@ -705,6 +971,8 @@ class CrawlScheduler:
         처럼 다음 크롤 시작 때 정리된다.
         """
         for site_name, res in site_results.items():
+            if site_name in self._workers and not self._workers[site_name].done():
+                continue
             errs = ' '.join(str(x) for x in (res.get('errors') or []))
             if '타임아웃' in errs or '강제 중지' in errs:
                 continue
@@ -725,7 +993,23 @@ class CrawlScheduler:
                 print(f"[{site_name}] 설정에서 비활성화됨 - 건너뜀")
         return out
 
-    def _crawl_and_save(self, crawlers_to_run, crawl_log, label):
+    def _source_jobs(self, selected):
+        """접속만 병행한다. 결과 판독과 DB 저장은 호출 스레드에 남긴다."""
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            for group in _source_groups(selected):
+                if self._stop_event.is_set():
+                    return
+                self._current_site_started_at = datetime.now()
+                self._current_site = ', '.join(key for key, _ in group)
+                if len(group) == 1:
+                    yield *group[0], None
+                    continue
+                jobs = {pool.submit(self._run_crawler_with_timeout, key, c): (key, c)
+                        for key, c in group}
+                for job in as_completed(jobs):
+                    yield *jobs[job], job
+
+    def _crawl_and_save(self, crawlers_to_run, crawl_log, label, *, scheduled_slot=None):
         """
         사이트 순회 → 중복 제거 → 저장 → 로그 갱신 → 후처리.
 
@@ -740,36 +1024,65 @@ class CrawlScheduler:
         # Selenium 드라이버를 매 크롤 실행 전 초기화
         # — 이전 실행에서 열어둔 드라이버가 오래 유지되면(16시간 등) stale 상태가 되어
         #   driver.get()에서 무한대기가 발생함. 실행마다 새 드라이버를 사용해 방지.
-        for crawler in self.crawlers.values():
+        for key, crawler in self.crawlers.items():
+            if key in self._workers and not self._workers[key].done():
+                continue
             if hasattr(crawler, '_close_selenium_driver'):
                 crawler._close_selenium_driver()
 
         # 진행률 초기화
         self._sites_done = 0
         self._sites_total = len(crawlers_to_run)
+        last_success = _recent_successes(set(crawlers_to_run))
+        today = datetime.now().date()
+        self._since = {}
+        for key, crawler in crawlers_to_run.items():
+            last = last_success.get(key)
+            if key == 'lh_service' and isinstance(crawler, NoticeCrawler):
+                _restore_lh_dates(crawler)
+            if isinstance(crawler, (RegionalBoardCrawler, NoticeCrawler)):
+                # 짧은 주말 공백과 마지막 정상일을 포함한다. 옛 광진구 RSS의 성공은 무시한다.
+                if key in ('gwangjin-gu', 'gn') and not last:
+                    last = today - timedelta(days=7)
+                self._since[key] = max(today - timedelta(days=21),
+                                       min(last or today, today - timedelta(days=3)))
+            elif isinstance(crawler, PublicEnterpriseCrawler):
+                self._since[key] = last
 
-        # 각 사이트 크롤링 (사이트당 최대 120초 — 진단용 타임아웃)
-        for site_name, crawler in crawlers_to_run.items():
+        for site_name, crawler, job in self._source_jobs(crawlers_to_run):
             # 강제 중지 신호 확인
             if self._stop_event.is_set():
                 print(f"[{label}] 중지 신호 수신 — 나머지 크롤러를 건너뜁니다.")
                 break
 
-            self._current_site = site_name
-            self._current_site_started_at = datetime.now()
-
             try:
-                print(f"[{site_name}] 크롤링 시작...")
-                result, status = self._run_crawler_with_timeout(site_name, crawler)
+                result, status = (job.result() if job is not None
+                                  else self._run_crawler_with_timeout(site_name, crawler))
                 site_elapsed = int((datetime.now() - self._current_site_started_at).total_seconds())
 
-                site_results[site_name] = {
-                    'success': result['success'],
-                    'count': result['count'],
-                    'errors': result.get('errors', [])[:3],
-                    'elapsed_sec': site_elapsed,
-                }
-                self._sites_done += 1
+                # 불완전한 한 행이 다른 모든 기관의 저장까지 취소시키지 않도록 걸러 낸다.
+                data = result.get('data') or []
+                valid = [t for t in data if isinstance(t, dict) and t.get('tender_number')
+                         and t.get('title') and t.get('source_site') and t.get('agency') is not None]
+                if len(valid) != len(data):
+                    result = {**result, 'data': valid, 'success': False,
+                              'errors': [f'필수 정보가 없는 {len(data) - len(valid)}건 제외',
+                                         *result.get('errors', [])]}
+                info = _site_report(crawler, result, site_elapsed)
+                site_results[site_name] = info
+                if site_name in last_success:
+                    info['last_success'] = last_success[site_name].isoformat()
+                if isinstance(crawler, (RegionalBoardCrawler, NoticeCrawler)) and self._since.get(site_name):
+                    info['since'] = self._since[site_name].isoformat()
+                    if site_name in last_success and self._since[site_name] > last_success[site_name]:
+                        info['warning'] = '조회 한도 이전의 미확인 기간이 있습니다.'
+                        info['range_complete'] = info['success']
+                if isinstance(crawler, (G2BApiCrawler, G2BPreSpecCrawler)):
+                    since = today - timedelta(days=crawler.days_range)
+                    info['since'] = since.isoformat()
+                    if site_name in last_success and last_success[site_name] < since:
+                        info['warning'] = '자동 조회 기간 이전에 공백이 있습니다. 과거 원문을 확인하세요.'
+                        info['range_complete'] = info['success']
 
                 if status == 'stopped':
                     break
@@ -778,17 +1091,21 @@ class CrawlScheduler:
 
                 # 데이터가 있으면 오류가 있어도 저장 (부분 수집 허용)
                 if result['data']:
+                    for row in result['data']:
+                        row['_site_key'] = site_name
                     all_tenders.extend(result['data'])
                 if not result['success']:
-                    print(f"[{site_name}] 경고 (부분 수집): {result['errors']}")
+                    print(f"[{site_name}] 경고 (부분 수집): {info['errors']}")
 
             except Exception as e:
-                print(f"[{site_name}] 크롤링 실패: {str(e)}")
+                print(f"[{site_name}] 크롤링 실패: {_error_text(e)}")
                 site_results[site_name] = {
                     'success': False,
                     'count': 0,
-                    'errors': [str(e)],
+                    'errors': [_error_text(e)],
                 }
+            finally:
+                self._sites_done += 1
 
         # 끝까지 돈 사이트의 브라우저를 닫는다 (다음 크롤까지 띄워 두지 않는다)
         self._close_finished_drivers(site_results)
@@ -797,14 +1114,24 @@ class CrawlScheduler:
         unique_tenders, duplicate_count = mark_duplicates_in_db(
             self.app, all_tenders)
 
+        # 기존 공고를 다시 읽지 않는다. 제목 확인 실패로 목록 저장까지 중단하지 않는다.
+        if unique_tenders and not self._stop_event.is_set():
+            from notice_intake import prepare_new_titles
+            prepare_new_titles(db.engine, unique_tenders, site_results, self._stop_event.is_set)
+
         # DB에 저장 (신규 INSERT + 기존 UPDATE)
         new_count = 0
         update_count = 0
-        all_by_number = {t['tender_number']: t for t in all_tenders if t.get('tender_number')}
+        all_by_number = {}
+        for row in all_tenders:
+            number = row.get('duplicate_of')
+            if number and (number not in all_by_number or row['_site_key'] == 'g2b_api'):
+                all_by_number[number] = row
         unique_numbers = {t['tender_number'] for t in unique_tenders if t.get('tender_number')}
 
         # 1) 신규 공고 INSERT
         for tender_data in unique_tenders:
+            site_results[tender_data['_site_key']]['new_count'] += 1
             tender = Tender(
                 title=tender_data['title'],
                 agency=tender_data['agency'],
@@ -838,63 +1165,50 @@ class CrawlScheduler:
                 ex = existing_map.get(num)
                 if not ex:
                     continue
-                changed = False
-                if not ex.extra_data and td.get('extra_data'):
-                    ex.extra_data = td['extra_data']
-                    changed = True
-                if td.get('deadline_date') and ex.deadline_date != td['deadline_date']:
-                    ex.deadline_date = td['deadline_date']
-                    changed = True
-                if td.get('opening_date') and ex.opening_date != td['opening_date']:
-                    ex.opening_date = td['opening_date']
-                    changed = True
-                if td.get('status') and ex.status != td['status']:
-                    ex.status = td['status']
-                    changed = True
-                if td.get('url') and not ex.url:
-                    ex.url = td['url']
-                    changed = True
-                if td.get('business_number') and not ex.business_number:
-                    ex.business_number = td['business_number']
-                    changed = True
-                if td.get('agency') and ex.agency != td['agency']:
-                    ex.agency = td['agency']
-                    changed = True
-                if changed:
+                if _refresh_notice(ex, td):
                     update_count += 1
 
-        db.session.commit()
-
         # 크롤링 로그 업데이트
+        for info in site_results.values():
+            info['duplicate_count'] = info['count'] - info.get('new_count', 0)
         crawl_log.completed_at = datetime.now()
         crawl_log.total_found = len(all_tenders)
         crawl_log.new_tenders = new_count
         crawl_log.site_results = json.dumps(
             site_results, ensure_ascii=False)
-        crawl_log.status = 'stopped' if self._stop_event.is_set() else 'completed'
+        if self._stop_event.is_set():
+            crawl_log.status = 'stopped'
+        elif not site_results or (not all_tenders and all(not s['success'] for s in site_results.values())):
+            crawl_log.status = 'failed'
+            crawl_log.error_message = '수집에 성공한 경로가 없습니다.'
+        elif any(not s['success'] or s.get('warning') for s in site_results.values()):
+            crawl_log.status = 'partial'
+        else:
+            crawl_log.status = 'completed'
+        if scheduled_slot:
+            # 확정된 정기 수집 회차에 한해 이번에 삽입한 공고번호를 동일 트랜잭션으로 남긴다.
+            from digest_freshness import record
+            record(crawl_log, scheduled_slot, unique_numbers)
         db.session.commit()
 
         if self._stop_event.is_set():
             print(f"[{label}] 크롤링 강제 중지됨")
         else:
-            print(f"[{label}] 크롤링 완료")
+            print(f"[{label}] 크롤링 결과 {crawl_log.status}")
         print(f"  - 총 수집: {len(all_tenders)}건")
         print(f"  - 새 공고: {new_count}건")
         print(f"  - 업데이트: {update_count}건")
         print(f"  - 중복 제거: {duplicate_count}건")
 
         # 크롤링 후 smb24 기관명 보정
-        self._fix_smb24_agencies()
-
-        # NIA [조달입찰공고] 중 나라장터 동명 공고가 있으면 중복 처리
-        nia_dup_count = mark_nia_procurement_duplicates(self.app)
-        if nia_dup_count:
-            print(f"  - NIA 조달입찰공고 중복처리: {nia_dup_count}건")
+        if 'smb24_api' in site_results:
+            self._fix_smb24_agencies()
 
         # 새 공고 제목 벡터 저장 (사례 점수용). 실패해도 크롤 결과에는 영향이 없다
         _store_new_vectors()
 
         return {
+            'status': crawl_log.status,
             'total_found': len(all_tenders),
             'new_tenders': new_count,
             'updated_tenders': update_count,
@@ -903,7 +1217,7 @@ class CrawlScheduler:
         }
 
 
-    def _run_crawl_job_locked(self):
+    def _run_crawl_job_locked(self, scheduled_slot=None):
         """
         크롤링 작업 실행
         모든 사이트를 크롤링하고 결과를 DB에 저장
@@ -927,12 +1241,9 @@ class CrawlScheduler:
             try:
 
                 # 설정에서 활성화된 사이트만 크롤링
-                sites_config = settings_manager.get('crawl.sites_config', {})
-                if not sites_config:
-                    sites_config = settings_manager.get('crawl.sites', {})
-
+                sites_config = collection_sites(settings_manager.get('crawl', {}))
                 crawlers_to_run = self._enabled_crawlers(sites_config)
-                self._crawl_and_save(crawlers_to_run, crawl_log, '스케줄러')
+                self._crawl_and_save(crawlers_to_run, crawl_log, '스케줄러', scheduled_slot=scheduled_slot)
 
             except Exception as e:
                 # 크롤링 실패
@@ -972,26 +1283,15 @@ class CrawlScheduler:
             try:
 
                 # 설정에서 활성화된 사이트 가져오기
-                sites_config = settings_manager.get('crawl.sites_config', {})
-                if not sites_config:
-                    sites_config = settings_manager.get('crawl.sites', {})
+                sites_config = collection_sites(settings_manager.get('crawl', {}))
 
                 # 크롤링할 사이트 결정
-                crawlers_to_run = {}
-                if sites:
-                    # 사용자가 특정 사이트를 지정한 경우
-                    for site in sites:
-                        if site in self.crawlers:
-                            crawlers_to_run[site] = self.crawlers[site]
-                else:
-                    # 지정하지 않은 경우 설정에서 활성화된 사이트만 크롤링
-                    for site_name, crawler in self.crawlers.items():
-                        site_info = sites_config.get(site_name, {})
-                        if site_info.get('enabled', True):
-                            crawlers_to_run[site_name] = crawler
+                crawlers_to_run = self._enabled_crawlers(sites_config)
+                if sites is not None:
+                    crawlers_to_run = {s: crawlers_to_run[s] for s in sites if s in crawlers_to_run}
 
                 summary = self._crawl_and_save(crawlers_to_run, crawl_log, '수동 크롤링')
-                return {'success': True, **summary}
+                return {'success': summary['status'] == 'completed', **summary}
 
             except Exception as e:
                 self._mark_crawl_failed(crawl_log, e)
@@ -1010,9 +1310,7 @@ class CrawlScheduler:
     def _load_crawlers(self):
         """설정에서 크롤러 동적 로드"""
         # sites_config 또는 sites 키 사용 (둘 다 확인)
-        sites_config = settings_manager.get('crawl.sites_config', {})
-        if not sites_config:
-            sites_config = settings_manager.get('crawl.sites', {})
+        sites_config = collection_sites(settings_manager.get('crawl', {}))
 
         print(f"[스케줄러] 설정에서 로드된 사이트 수: {len(sites_config)}")
         print(f"[스케줄러] 사이트 목록: {list(sites_config.keys())}")
@@ -1027,7 +1325,13 @@ class CrawlScheduler:
                 crawler_type = site_info.get('crawler_type', 'generic')
 
                 try:
-                    if crawler_type == 'api':
+                    if site_id in NOTICE_FEEDS:
+                        self.crawlers[site_id] = NoticeCrawler(site_id, NOTICE_FEEDS[site_id])
+                    elif site_id in REGIONAL_SITES:
+                        self.crawlers[site_id] = RegionalBoardCrawler(site_info['name'], site_info)
+                    elif site_id in ENTERPRISE_SITES:
+                        self.crawlers[site_id] = PublicEnterpriseCrawler(site_info['name'], site_info)
+                    elif crawler_type == 'api':
                         # API 크롤러 (나라장터 API 등)
                         crawler = G2BApiCrawler(
                             site_info.get('name', site_id), site_info)

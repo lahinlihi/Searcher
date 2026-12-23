@@ -1,6 +1,9 @@
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy.orm import validates
 from datetime import datetime
 import json
+
+from company_schema import COMPANY_CHECKS, PAYMENT_CHECKS, PLAN_CATALOG, ensure_user_columns
 
 db = SQLAlchemy()
 
@@ -49,12 +52,43 @@ class Tender(db.Model):
         lazy=True,
         cascade='all, delete-orphan')
 
+    @property
+    def deadline_date_only(self):
+        from deduplication import date_only_deadline
+        return date_only_deadline(self)
+
+    @property
+    def application_status(self):
+        if not self.extra_data or not ((self.tender_number or '').startswith('FEED:')
+                                       or self.source_site == '판판대로(중소벤처기업부)'):
+            return ''
+        try:
+            data = json.loads(self.extra_data)
+        except (TypeError, ValueError):
+            return ''
+        return str(data.get('application_status') or '') if isinstance(data, dict) else ''
+
+    @property
+    def application_closed(self):
+        return self.application_status in ('접수마감', '종료', '마감', '공모종료', '신청마감')
+
+    @property
+    def source_list_only(self):
+        return self.url in (
+            'https://www.kosmes.or.kr/nsh/SH/NTS/SHNTS005M0.do',
+            'https://www.gb.go.kr/Main/page.do?mnu_uid=6789&BD_CODE=gosi_notice',
+            'https://www.smart-factory.kr/usr/bg/ba/ma/bsnsPblanc',
+            'https://dgtp.or.kr/bbs/BoardControll.do?bbsId=BBSMSTR_000000000003',
+        )
+
     def to_dict(self, interest_keywords=None):
         """딕셔너리로 변환
 
         Args:
             interest_keywords (list): 관심 키워드 리스트
         """
+        from notice_kinds import classify_notice
+
         days_left = None
         if self.deadline_date:
             delta = self.deadline_date - datetime.now()
@@ -75,14 +109,19 @@ class Tender(db.Model):
             'demand_agency': self.demand_agency,
             'tender_number': self.tender_number,
             'announced_date': self.announced_date.isoformat() if self.announced_date else None,
-            'deadline_date': self.deadline_date.isoformat() if self.deadline_date else None,
+            'deadline_date': (self.deadline_date.date().isoformat() if self.deadline_date_only
+                              else self.deadline_date.isoformat() if self.deadline_date else None),
             'opening_date': self.opening_date.isoformat() if self.opening_date else None,
             'estimated_price': self.estimated_price,
             'bid_method': self.bid_method,
             'status': self.status,
+            'notice_kind': classify_notice(self.title, self.status),
+            'application_status': self.application_status,
+            'application_closed': self.application_closed,
             'is_sme_only': self.is_sme_only,
             'source_site': self.source_site,
             'url': self.url,
+            'source_list_only': self.source_list_only,
             'created_at': self.created_at.isoformat(),
             'days_left': days_left,
             'matched_keywords': matched_keywords}
@@ -150,21 +189,26 @@ class CrawlLog(db.Model):
 
     # JSON: {site_name: {success: bool, count: int}}
     site_results = db.Column(db.Text)
-    # running/completed/failed
+    # running/completed/partial/failed/stopped
     status = db.Column(db.String(50), default='running')
     error_message = db.Column(db.Text)
 
     def to_dict(self):
         """딕셔너리로 변환"""
+        sites = json.loads(self.site_results) if self.site_results else {}
+        status = self.status
+        # 기존 기록은 원본을 보존하고 읽을 때만 불완전한 회차를 구분한다.
+        if status == 'completed' and any(not s.get('success') or not s.get('count') or s.get('warning')
+                                         for s in sites.values()):
+            status = 'partial'
         return {
             'id': self.id,
             'started_at': self.started_at.isoformat(),
             'completed_at': self.completed_at.isoformat() if self.completed_at else None,
             'total_found': self.total_found,
             'new_tenders': self.new_tenders,
-            'site_results': json.loads(
-                self.site_results) if self.site_results else {},
-            'status': self.status,
+            'site_results': sites,
+            'status': status,
             'error_message': self.error_message}
 
 
@@ -210,6 +254,33 @@ class DismissedTender(db.Model):
 
     user = db.relationship('User', backref=db.backref('dismissed_tenders', lazy=True, cascade='all, delete-orphan'))
     tender = db.relationship('Tender', backref=db.backref('dismissed_by', lazy=True))
+
+
+class RecommendationOverride(db.Model):
+    """자동 제외에서 복원한 개별 공고. 관심공고나 자격 판정으로 간주하지 않는다."""
+    __tablename__ = 'recommendation_overrides'
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), primary_key=True)
+    tender_id = db.Column(db.Integer, db.ForeignKey('tenders.id'), primary_key=True)
+    user = db.relationship('User', backref=db.backref('recommendation_overrides', cascade='all, delete-orphan'))
+    tender = db.relationship('Tender', backref=db.backref('recommendation_overrides', cascade='all, delete-orphan'))
+
+
+class HiddenTrendTopic(db.Model):
+    """공고 수를 바꾸지 않고 내 트렌드 목록에서만 숨기는 표현."""
+    __tablename__ = 'hidden_trend_topics'
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), primary_key=True)
+    topic = db.Column(db.String(40), primary_key=True)
+    user = db.relationship('User', backref=db.backref('hidden_trend_topics', cascade='all, delete-orphan'))
+
+
+class TrendPreference(db.Model):
+    """사용자가 동향에서만 숨기는 조건. 상세검색 필터 및 추천 설정과 독립이다."""
+    __tablename__ = 'trend_preferences'
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), primary_key=True)
+    fields = db.Column(db.JSON, nullable=False, default=list)
+    keywords = db.Column(db.JSON, nullable=False, default=list)
+    user = db.relationship('User', backref=db.backref('trend_preference', uselist=False,
+                                                       cascade='all, delete-orphan'))
 
 
 class UserPreference(db.Model):
@@ -347,14 +418,42 @@ class Bookmark(db.Model):
         }
 
 
+class Company(db.Model):
+    """회사별 계약과 좌석. 최초 회사는 이용 기간을 비워 둘 수 있다."""
+    __tablename__ = 'companies'
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(200), nullable=False, unique=True)
+    slug = db.Column(db.String(100), nullable=False, unique=True)
+    status = db.Column(db.String(20), nullable=False, default='active', server_default='active')
+    plan_code = db.Column(db.String(30), nullable=False)
+    seat_limit = db.Column(db.Integer, nullable=False)
+    period_start = db.Column(db.Date)
+    period_end = db.Column(db.Date)
+    created_at = db.Column(db.DateTime, nullable=False, server_default=db.func.current_timestamp())
+    updated_at = db.Column(db.DateTime, nullable=False, server_default=db.func.current_timestamp(),
+                           onupdate=db.func.current_timestamp())
+    __table_args__ = tuple(db.CheckConstraint(expr) for expr in COMPANY_CHECKS)
+
+    @validates('plan_code')
+    def _validate_plan_code(self, key, value):
+        if value not in PLAN_CATALOG:
+            raise ValueError(f'Unknown plan_code: {value}')
+        return value
+
+
 class User(db.Model):
     """사용자 테이블"""
     __tablename__ = 'users'
+    ROLE_NAMES = {'user': '일반회원', 'moderator': '팀장', 'admin': '총괄 관리자'}
 
     id             = db.Column(db.Integer, primary_key=True)
     username       = db.Column(db.String(80), unique=True, nullable=False)
     password_hash  = db.Column(db.String(200), nullable=True)   # 소셜 전용 계정은 NULL
     role           = db.Column(db.String(20), default='user')   # 'admin'|'moderator'|'user'
+    company_id     = db.Column(db.Integer, db.ForeignKey('companies.id'), nullable=True)  # 이관 전 호환
+    is_operator    = db.Column(db.Boolean(create_constraint=True), nullable=False, default=False,
+                               server_default=db.text('0'))
     nickname       = db.Column(db.String(80), nullable=True)
     created_at     = db.Column(db.DateTime, default=datetime.utcnow)
 
@@ -371,6 +470,10 @@ class User(db.Model):
     # 이메일 인증 (임시 저장)
     email_verify_code   = db.Column(db.String(10), nullable=True)
     email_verify_expiry = db.Column(db.DateTime, nullable=True)
+
+    @property
+    def can_view_trends(self):
+        return self.status == 'active' and self.role == 'admin'
 
     @property
     def display_name(self):
@@ -393,6 +496,25 @@ class User(db.Model):
             'has_naver': self.naver_id is not None,
             'created_at': self.created_at.isoformat() if self.created_at else None,
         }
+
+
+class CompanyPayment(db.Model):
+    """운영자가 기록한 입금과 그 입금으로 연장한 기간."""
+    __tablename__ = 'company_payments'
+
+    id = db.Column(db.Integer, primary_key=True)
+    company_id = db.Column(db.Integer, db.ForeignKey('companies.id'), nullable=False)
+    amount = db.Column(db.Integer, nullable=False)
+    paid_on = db.Column(db.Date, nullable=False)
+    period_start = db.Column(db.Date, nullable=False)
+    period_end = db.Column(db.Date, nullable=False)
+    method = db.Column(db.String(20), nullable=False)
+    reference = db.Column(db.Text)
+    note = db.Column(db.Text)
+    recorded_by = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    request_key = db.Column(db.Text, nullable=False, unique=True)
+    created_at = db.Column(db.DateTime, nullable=False, server_default=db.func.current_timestamp())
+    __table_args__ = tuple(db.CheckConstraint(expr) for expr in PAYMENT_CHECKS)
 
 
 class TenderAnalysis(db.Model):
@@ -558,6 +680,12 @@ def init_db(app):
     with app.app_context():
         db.create_all()
 
+        # create_all은 기존 users를 바꾸지 않는다. 첫 User 조회 전에 열만 준비한다.
+        # 아래 구버전 이관의 예외 처리와 분리한다. 소속과 운영 권한은 전용 명령에서만 지정한다.
+        with db.engine.begin() as conn:
+            conn.exec_driver_sql('BEGIN IMMEDIATE')
+            ensure_user_columns(conn.connection.driver_connection)
+
         # 스키마 마이그레이션
         from sqlalchemy import text
         migrations = [
@@ -582,6 +710,16 @@ def init_db(app):
                 print(msg)
             except Exception:
                 db.session.rollback()
+
+        # 최초 저장일과 알리오의 마감일 대조가 전체 공고를 순회하지 않도록 한다.
+        try:
+            db.session.execute(text('CREATE INDEX IF NOT EXISTS ix_tenders_created ON tenders(created_at)'))
+            db.session.execute(text('CREATE INDEX IF NOT EXISTS ix_tenders_site_deadline ON tenders(source_site, deadline_date)'))
+            db.session.execute(text('CREATE INDEX IF NOT EXISTS ix_tenders_deadline ON tenders(deadline_date)'))
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            app.logger.exception('공고 조회용 색인 준비 실패')
 
         for sql, msg in data_fixes:
             try:

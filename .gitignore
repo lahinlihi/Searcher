@@ -49,6 +49,7 @@ data/settings.json
 
 # 분석 캐시
 data/analysis_cache/
+data/cache/lh_posted.json
 
 # 로그
 data/logs/
@@ -139,6 +140,7 @@ test_*.ps1
 # 개발/디버깅용 스크립트 (소스 관리에서 제외)
 # ============================================================
 check_*.py
+!tools/check_notice_pages.py
 test_*.py
 !tests/test_*.py
 debug_*.py

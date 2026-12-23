@@ -1,0 +1,49 @@
+{% extends 'base.html' %}
+{% block title %}개인 메일 현황 · HIGH-SEARCH{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/digest.css', v='20261221-3') }}">{% endblock %}
+{% block content %}
+<section class="dg" aria-labelledby="dg-title">
+    <header class="dg-row">
+        <h1 id="dg-title">개인 메일 현황</h1>
+        <a class="hs-btn" href="/admin/usage">서비스 이용 현황</a>
+        <label for="dg-days" class="hs-sr">집계 기간</label>
+        <select id="dg-days" class="hs-input">
+            {% for days in [7, 30, 90] %}<option value="{{ days }}">최근 {{ days }}일</option>{% endfor %}
+        </select>
+        <button type="button" class="hs-btn" id="dg-refresh">새로고침</button>
+    </header>
+    <p class="dg-note">서버 접수는 발송 서버가 메일을 받은 건수입니다. 수신 확인은 회원이 직접 표시한 건수입니다. 수신함 도착이나 완독 여부는 알 수 없습니다.</p>
+    <p class="dg-note">공고 열람은 본인이 메일을 통해 연 공고 수입니다. 같은 공고를 다시 열어도 해당 메일에서 한 번만 셉니다. 공고 수에는 서버 접수와 접수 불명인 메일을 포함합니다. 모든 시각은 한국 기준입니다.</p>
+    <p id="dg-capacity" class="dg-note"></p>
+    <p id="dg-warning" class="dg-warning" hidden>자동 발송 준비가 필요합니다. 공용 메일 발송 설정과 예약 작업을 확인해 주세요.</p>
+    <p id="dg-message" role="status" aria-live="polite"></p>
+    <div id="dg-report" hidden>
+        <dl id="dg-totals"></dl>
+        <section>
+            <h2>회원별 현황</h2>
+            <p class="dg-note">주소와 구독 여부는 현재 기준입니다. 회원 이름을 누르면 아래에 해당 회원의 발송 기록만 표시됩니다.</p>
+            <div class="dg-table-wrap">
+                <table>
+                    <caption class="hs-sr">회원별 개인 메일 수신과 공고 열람</caption>
+                    <thead>
+                        <tr><th scope="col">회원</th><th scope="col">구독</th><th scope="col">서버 접수</th>
+                        <th scope="col">수신 확인</th><th scope="col">열람 / 공고 수</th><th scope="col">발송 실패</th></tr>
+                    </thead>
+                    <tbody id="dg-members"></tbody>
+                </table>
+            </div>
+        </section>
+        <section id="dg-history">
+            <div class="dg-row">
+                <h2>발송 기록</h2>
+                <label for="dg-filter" class="hs-sr">발송 기록을 확인할 회원</label>
+                <select class="hs-input" id="dg-filter"><option value="">전체 회원</option></select>
+            </div>
+            <p class="dg-note">회차는 공고 수집을 시작하기로 한 시각입니다. 이전 방식의 기록에는 회원이 지정했던 시각이 표시됩니다. 실제 서버 접수 시각은 기록을 펼쳐 확인하세요.</p>
+            <p id="dg-truncated" class="dg-warning" hidden>목록은 전체 회원의 최근 500건까지 표시됩니다. 위 집계에는 선택한 기간 전체를 반영했습니다.</p>
+            <div id="dg-deliveries"></div>
+        </section>
+    </div>
+</section>
+{% endblock %}
+{% block extra_js %}<script src="{{ url_for('static', filename='js/digest_report.js', v='20261221-3') }}"></script>{% endblock %}

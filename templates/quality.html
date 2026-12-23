@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% set quality = mode == 'quality' %}
+{% set heading = '수집 품질' if quality else '공고 정보 충돌' %}
+
+{% block title %}{{ heading }} - HIGH-SEARCH{% endblock %}
+{% block extra_css %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/quality.css') }}">
+{% endblock %}
+
+{% block content %}
+<section class="qc" data-mode="{{ mode }}" aria-labelledby="qc-title">
+    <header class="qc-flex">
+        <h1 id="qc-title">{{ heading }}</h1>
+        {% if quality %}
+        <select class="hs-input" id="qc-days" aria-label="점검 기간">
+            <option value="7">최근 7일</option>
+            <option value="30">최근 30일</option>
+        </select>
+        {% endif %}
+        <button class="hs-btn" type="button" id="qc-refresh">새로고침</button>
+    </header>
+    <p class="qc-meta" id="qc-time"></p>
+    {% if quality %}
+    <section id="qc-overview" aria-label="전체 기관 집계" hidden></section>
+    <section id="qc-recovery" aria-labelledby="qc-recovery-title" hidden>
+        <div>
+            <h2 class="qc-flex" id="qc-recovery-title">자동 재검사 결과 <span class="qc-meta" id="qc-recovery-period"></span></h2>
+            <p>첨부 재대조 예약 <strong id="qc-recovery-pending"></strong> <span class="qc-meta">· 전체 기간</span></p>
+            <p class="qc-meta">같은 공고는 항목별로 마지막 자동 재검사 결과만 셉니다. 수동 검토는 제외합니다.</p>
+            <p class="qc-meta" id="qc-recovery-since"></p>
+        </div>
+        <table aria-labelledby="qc-recovery-title">
+            <thead>
+                <tr><th scope="col">공고 수</th><th scope="col">첨부 대조</th><th scope="col">원문 확인</th></tr>
+            </thead>
+            <tbody>
+                {% for key, label in [('attempted', '재검사'), ('recovered', '일치 확인'), ('unresolved', '미해결'), ('deadlines', '마감일 보완')] %}
+                <tr>
+                    <th scope="row">{{ label }}</th>
+                    <td id="qc-file-{{ key }}"></td>
+                    <td id="qc-origin-{{ key }}"></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </section>
+    <details class="qc-guide">
+        <summary>집계 기준 보기</summary>
+        <p>목록은 기간 중 수집을 시도한 횟수, 원문과 첨부는 공고마다 마지막으로 점검한 결과입니다. 첨부를 읽고 대조해 충돌이 없는 경우만 성공으로 셉니다. 첨부가 없거나 판독 기록이 불확실한 공고는 대조율에서 제외합니다.</p>
+        <p>마감은 점검한 접수 대상 중 기한이 확인된 비율입니다. 대상이 없으면 비율을 표시하지 않습니다. 게시 종료·권한 제한과 다른 글로 이동한 공고는 ‘게시 종료·별도 확인’에서 볼 수 있습니다.</p>
+        <p>‘이 중 재대조 예약’은 선택한 기간의 첨부 문제 중 예약한 수입니다. ‘자동 재검사 결과’의 예약 수는 기간에 관계없이 현재 대기 중인 전체 공고 수입니다.</p>
+        <p>첫 점검 대기와 검토가 남은 충돌(미검토·보류)은 기간에 관계없이 현재 남은 수입니다. 아래에서 기관을 골라도 상단 집계는 전체 기준입니다.</p>
+        <p>자동 재검사의 일치율은 재검사한 공고 중 해당 항목을 확인한 비율입니다. 마감일 보완은 재검사로 마감일을 새로 찾은 공고만 셉니다. 첨부와 원문을 모두 재검사한 공고는 양쪽에 포함됩니다.</p>
+    </details>
+    {% else %}
+    <p class="qc-guide">본문과 첨부의 내용이 다른 공고입니다. 검토를 저장하면 상태와 메모만 바뀌며, 새 근거가 생기면 다시 검토할 수 있습니다.</p>
+    {% endif %}
+    <div class="qc-flex qc-filters" role="search" aria-label="{{ heading }} 목록 필터">
+        {% if quality %}
+        <input type="search" id="qc-site" class="hs-input" aria-label="기관 검색" placeholder="기관명 검색">
+        <select id="qc-sort" class="hs-input" aria-label="기관 정렬">
+            <option value="oldest">오래된 오류순</option>
+            <option value="errors">원문 오류 많은 순</option>
+            <option value="files">첨부 문제 많은 순</option>
+            <option value="pending">첫 점검 대기 많은 순</option>
+            <option value="site">기관명순</option>
+        </select>
+        <label class="qc-flex"><input type="checkbox" id="qc-errors">오류만 보기</label>
+        {% else %}
+        <select id="qc-status" class="hs-input" aria-label="검토 상태">
+            <option value="">모든 상태</option>
+            <option value="active">검토 대기 (미검토·보류)</option>
+            <option value="open">미검토</option>
+            <option value="hold">보류</option>
+            <option value="reviewed">검토 완료</option>
+        </select>
+        <select id="qc-kind" class="hs-input" aria-label="충돌 항목">
+            <option value="">모든 항목</option>
+            <option value="number">공고번호</option>
+            <option value="budget">금액</option>
+            <option value="deadline">마감</option>
+        </select>
+        <select id="qc-site" class="hs-input" aria-label="기관 선택"></select>
+        {% endif %}
+        <span id="qc-count" role="status"></span>
+    </div>
+    <p id="qc-message" role="status"></p>
+    <div id="qc-list"></div>
+    <noscript>이 화면을 보려면 자바스크립트를 켜 주세요.</noscript>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/quality.js') }}"></script>
+{% endblock %}

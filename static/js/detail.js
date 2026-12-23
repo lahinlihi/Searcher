@@ -40,14 +40,58 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 });
 
-// ── 이유 칩 (제품 계약서 5부) — 이 공고에 내가 남기는 검토 결과. 누를 때마다 눌린 전체를 저장한다 ──
-const REASON_GROUP_LABEL = { ineligible: '자격이 안 됨', other: '그 밖의 이유', eligible: '검토 결과', like: '담는 이유' };
-const REASON_GROUP_ORDER = ['eligible', 'ineligible', 'other', 'like'];
+// ── 검토 결과 (제품 계약서 5부의 이유 칩) — 작은 창에서 '자격 가능' / '자격 불가 → 사유 하나' 를 고른다 ──
+// 저장은 이 공고에 내가 남긴 이유 전체를 PUT 한다. 이 창이 다루는 것은 eligible·ineligible·pass(참여 안 함) 묶음뿐이라,
+// 이미 남아 있는 다른 이유(그 밖의 이유·담는 이유)는 그대로 둔다.
 let _reasonPressed = new Set();
+let _reasonOptions = [];
+let _reasonSaving = false;
 
 function _esc(v) {
     return String(v === null || v === undefined ? '' : v)
         .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function _reviewState() {
+    const skip = _reasonOptions.find(o => o.group === 'pass' && _reasonPressed.has(o.code));
+    if (skip) return { kind: 'pass', text: '참여 안 함 · ' + skip.label };
+    if (_reasonPressed.has('eligible')) return { kind: 'ok', text: '자격 가능' };
+    const bad = _reasonOptions.filter(o => o.group === 'ineligible' && _reasonPressed.has(o.code));
+    if (bad.length) return { kind: 'no', text: '자격 불가 · ' + bad.map(o => o.label).join(', ') };
+    return { kind: 'none', text: '검토 결과 남기기' };
+}
+
+function _renderReviewButton() {
+    const btn = document.getElementById('review-btn');
+    if (!btn) return;
+    const st = _reviewState();
+    btn.textContent = st.text + ' ▾';
+    btn.classList.toggle('hs-review-ok', st.kind === 'ok');
+    btn.classList.toggle('hs-review-pass', st.kind === 'pass');
+    btn.classList.toggle('hs-review-no', st.kind === 'no');
+}
+
+// mode: false(접힘) | 'no'(자격 불가 사유 펼침, true 도 같음) | 'pass'(참여 안 함 사유 펼침)
+function _renderReviewPop(mode) {
+    const box = document.getElementById('reason-chips');
+    if (!box) return;
+    const st = _reviewState();
+    const isOk = st.kind === 'ok', isNo = st.kind === 'no', isPass = st.kind === 'pass';
+    const want = mode === 'pass' ? 'pass' : (mode ? 'no' : null);
+    const openNo = want === 'no' || (!want && isNo);
+    const openPass = want === 'pass' || (!want && isPass);
+    const chips = group => _reasonOptions.filter(o => o.group === group).map(o =>
+        `<button type="button" class="hs-reason-chip" data-reason="${_esc(o.code)}" aria-pressed="${_reasonPressed.has(o.code)}">${_esc(o.label)}</button>`).join('');
+    box.innerHTML =
+        '<div class="hs-review-row">' +
+        `<button type="button" class="hs-reason-chip" data-pick="eligible" aria-pressed="${isOk}">자격 가능</button>` +
+        `<button type="button" class="hs-reason-chip" data-pick="pass" aria-pressed="${isPass || openPass}">참여 안 함</button>` +
+        `<button type="button" class="hs-reason-chip" data-pick="no" aria-pressed="${isNo || openNo}">자격 불가</button>` +
+        '</div>' +
+        (openPass ? '<div class="hs-review-why"><div class="hs-reason-group-label">자격은 되지만 왜 안 들어가나요?</div><div class="hs-review-row">' + chips('pass') + '</div></div>' : '') +
+        (openNo ? '<div class="hs-review-why"><div class="hs-reason-group-label">어떤 자격이 안 되나요?</div><div class="hs-review-row">' + chips('ineligible') + '</div></div>' : '') +
+        (st.kind !== 'none' ? '<button type="button" class="hs-review-clear" data-pick="clear">검토 결과 지우기</button>' : '') +
+        '<p class="hs-review-note">나에게만 보이고, 내 화면의 \'자격 확인 필요\' 규칙을 만드는 데 쓰입니다. 메모는 전원에게 보입니다.</p>';
 }
 
 async function loadReasonChips() {
@@ -58,37 +102,87 @@ async function loadReasonChips() {
             fetch('/api/reasons/options').then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }),
             fetch(`/api/tenders/${TENDER_ID}/reasons`).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }),
         ]);
+        _reasonOptions = o.options || [];
         _reasonPressed = new Set(mine.reasons || []);
-        box.innerHTML = REASON_GROUP_ORDER.map(g => {
-            const chips = o.options.filter(x => x.group === g).map(x =>
-                `<button type="button" class="hs-reason-chip" data-reason="${_esc(x.code)}" aria-pressed="${_reasonPressed.has(x.code)}">${_esc(x.label)}</button>`).join('');
-            return chips ? `<div class="hs-reason-group"><span class="hs-reason-group-label">${_esc(REASON_GROUP_LABEL[g] || g)}</span>${chips}</div>` : '';
-        }).join('');
-        box.addEventListener('click', onReasonChipClick);
+        _renderReviewButton();
+        box.addEventListener('click', onReviewClick);
+        document.addEventListener('click', e => { if (!e.target.closest('.hs-review')) closeReviewPop(); });
+        document.addEventListener('keydown', e => { if (e.key === 'Escape') closeReviewPop(); });
     } catch (e) {
-        box.innerHTML = '<span style="font-size: 13px; color: var(--hs-muted)">이유 칩을 불러오지 못했습니다.</span>';
+        const btn = document.getElementById('review-btn');
+        if (btn) { btn.disabled = true; btn.textContent = '검토 결과를 불러오지 못했습니다'; }
     }
 }
 
-async function onReasonChipClick(e) {
-    const chip = e.target.closest('[data-reason]');
-    if (!chip) return;
-    const code = chip.dataset.reason;
-    const next = new Set(_reasonPressed);
-    next.has(code) ? next.delete(code) : next.add(code);
-    // 저장이 끝날 때까지 칩 전체를 잠근다 — 응답 전에 다른 칩을 누르면 앞의 선택이 덮여 사라진다
-    const all = [...document.querySelectorAll('#reason-chips [data-reason]')];
-    all.forEach(c => { c.disabled = true; });
+function toggleReviewPop(ev) {
+    if (ev) ev.stopPropagation();
+    const box = document.getElementById('reason-chips');
+    const btn = document.getElementById('review-btn');
+    if (!box || !btn) return;
+    if (box.hidden) {
+        _renderReviewPop(false);
+        // 기본은 버튼 위로 연다. 위쪽 공간이 모자라면(상단 메뉴 아래로 잘린다) 아래로 연다.
+        // 사유 목록까지 펼쳤을 때의 높이(약 300px)와 상단 메뉴(약 70px)를 기준으로 한다.
+        box.classList.toggle('hs-review-down', btn.getBoundingClientRect().top < 370);
+        box.hidden = false;
+        btn.setAttribute('aria-expanded', 'true');
+    } else {
+        closeReviewPop();
+    }
+}
+
+function closeReviewPop() {
+    const box = document.getElementById('reason-chips');
+    const btn = document.getElementById('review-btn');
+    if (box) box.hidden = true;
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+async function _saveReview(codes) {
+    if (_reasonSaving) return;
+    _reasonSaving = true;
+    const box = document.getElementById('reason-chips');
+    box.querySelectorAll('button').forEach(b => { b.disabled = true; });
     try {
         const res = await fetch(`/api/tenders/${TENDER_ID}/reasons`, {
-            method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reasons: [...next] }) });
+            method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reasons: codes }) });
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.status);
-        _reasonPressed = next;
-        chip.setAttribute('aria-pressed', String(next.has(code)));
+        const saved = await res.json().catch(() => ({}));
+        _reasonPressed = new Set(Array.isArray(saved.reasons) ? saved.reasons : codes);   // 서버가 'eligible' 을 함께 넣는다
+        _renderReviewButton();
+        closeReviewPop();
     } catch (err) {
         alert('저장하지 못했습니다: ' + err.message);
+        _renderReviewPop(false);
     } finally {
-        all.forEach(c => { c.disabled = false; });
+        _reasonSaving = false;
+    }
+}
+
+function _keepOthers() {
+    // 이 창이 다루지 않는 이유(그 밖의 이유·담는 이유)는 그대로 둔다
+    const mine = new Set(_reasonOptions.filter(o => ['eligible', 'ineligible', 'pass'].includes(o.group)).map(o => o.code));
+    return [..._reasonPressed].filter(c => !mine.has(c));
+}
+
+function onReviewClick(e) {
+    // 창 안쪽 클릭은 '바깥 클릭 → 닫기' 로 넘기지 않는다. 아래에서 창을 다시 그리면 누른 버튼이
+    // 문서에서 사라져, 바깥 감지가 그 버튼을 바깥으로 오판해 창을 닫는다.
+    e.stopPropagation();
+    const pick = e.target.closest('[data-pick]');
+    const why = e.target.closest('[data-reason]');
+    if (why) {
+        const code = why.dataset.reason;
+        const isPassCode = _reasonOptions.some(o => o.group === 'pass' && o.code === code);
+        // 이미 고른 사유를 다시 누르면 해제(참여 안 함은 '자격 가능'으로 돌아간다), 아니면 그 사유 하나만 남긴다
+        if (_reasonPressed.has(code)) _saveReview(isPassCode ? [..._keepOthers(), 'eligible'] : _keepOthers());
+        else _saveReview([..._keepOthers(), code]);
+    } else if (pick) {
+        const kind = pick.dataset.pick;
+        if (kind === 'eligible') _saveReview(_reasonPressed.has('eligible') ? _keepOthers() : [..._keepOthers(), 'eligible']);
+        else if (kind === 'clear') _saveReview(_keepOthers());
+        else if (kind === 'pass') _renderReviewPop('pass');
+        else _renderReviewPop('no');
     }
 }
 
@@ -111,10 +205,10 @@ function renderMemo(m) {
     const displayDt = m.is_edited ? new Date(m.updated_at) : new Date(m.created_at);
     const dateStr = displayDt.toLocaleString('ko-KR', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' });
     const editedBadge = m.is_edited ? '<span class="text-xs text-gray-400 ml-1">(수정됨)</span>' : '';
-    const roleBadge = m.user_role === 'admin'
-        ? '<span class="text-xs bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded font-semibold ml-1">Admin</span>'
-        : m.user_role === 'moderator'
-        ? '<span class="text-xs bg-orange-100 text-orange-700 px-1.5 py-0.5 rounded font-semibold ml-1">관리자</span>'
+    const roleColor = m.user_role === 'admin' ? 'bg-blue-100 text-blue-700'
+        : m.user_role === 'moderator' ? 'bg-orange-100 text-orange-700' : '';
+    const roleBadge = roleColor
+        ? `<span class="text-xs ${roleColor} px-1.5 py-0.5 rounded font-semibold ml-1">${DETAIL.roleNames[m.user_role]}</span>`
         : '';
     const canManage = m.user_id === MY_USER_ID || MY_ROLE === 'admin';
     const actionBtns = canManage ? `
@@ -267,7 +361,7 @@ async function toggleBookmark() {
                 if (bannerIcon) bannerIcon.textContent = '';
                 if (bannerTitle) bannerTitle.textContent = '본 공고가 입찰 중입니다.';
                 if (bannerSub) {
-                    const dText = activeBid.days_left === 0 ? '오늘 마감' : `마감 D-${activeBid.days_left}`;
+                    const dText = hsDday(activeBid).label;
                     bannerSub.className = 'hs-dstatus-sub';
                     bannerSub.innerHTML = `${dText} · <a href="/tender/${activeBid.id}" class="hs-link" style="font-weight: 700">본 공고 바로가기 →</a>`;
                 }
@@ -285,18 +379,11 @@ async function toggleBookmark() {
         // 각 연관 공고를 행으로 표시
         container.innerHTML = list.map(t => {
             // 남은 일수 배지 색상 결정
-            let badge = '';
-            if (t.days_left === null) {
-                badge = '';
-            } else if (t.days_left < 0) {
-                badge = '<span class="text-xs px-2 py-0.5 rounded-full bg-gray-200 text-gray-600 ml-2">마감기한 지남</span>';
-            } else if (t.days_left <= 2) {
-                badge = `<span class="text-xs px-2 py-0.5 rounded-full bg-red-100 text-red-700 ml-2">D-${t.days_left}</span>`;
-            } else if (t.days_left <= 5) {
-                badge = `<span class="text-xs px-2 py-0.5 rounded-full bg-orange-100 text-orange-700 ml-2">D-${t.days_left}</span>`;
-            } else {
-                badge = `<span class="text-xs px-2 py-0.5 rounded-full bg-green-100 text-green-700 ml-2">D-${t.days_left}</span>`;
-            }
+            const color = t.days_left < 0 ? 'bg-gray-200 text-gray-600'
+                : t.days_left <= 2 ? 'bg-red-100 text-red-700'
+                : t.days_left <= 5 ? 'bg-orange-100 text-orange-700' : 'bg-green-100 text-green-700';
+            const badge = t.days_left === null ? ''
+                : `<span class="text-xs px-2 py-0.5 rounded-full ${color} ml-2">${hsDday(t).label}</span>`;
 
             const statusBadge = t.status === '사전규격'
                 ? '<span class="text-xs px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 mr-2">사전규격</span>'
@@ -449,17 +536,17 @@ function toggleHistory() {
         card.classList.remove('hidden');
         card.scrollIntoView({ behavior: 'smooth', block: 'start' });
         if (!_historyLoaded) loadHistory();
-        document.getElementById('history-toggle-btn').textContent = '🔍 수행이력 닫기';
+        document.getElementById('history-toggle-btn').textContent = '수행이력 닫기';
     } else {
         card.classList.add('hidden');
-        document.getElementById('history-toggle-btn').textContent = '🔍 수행이력 조회';
+        document.getElementById('history-toggle-btn').textContent = '수행이력 조회';
     }
 }
 
 async function loadHistory(allTypes = false, force = false) {
     const body = document.getElementById('history-body');
     const label = allTypes ? '물품·공사 포함 조회 중...' : '나라장터 공고·개찰·계약 조회 중 (용역)...';
-    body.innerHTML = `<div class="text-center py-8"><div class="inline-block animate-spin rounded-full h-7 w-7 border-b-2 border-blue-500 mb-3"></div><p class="text-sm text-gray-500">${label}</p><p class="text-xs text-gray-400 mt-1">최근 5년 × 공고/개찰/계약 병렬 조회 중 (초회 ~1분 소요, 이후 즉시)</p></div>`;
+    body.innerHTML = `<div class="text-center py-8"><div class="inline-block animate-spin rounded-full h-7 w-7 border-b-2 border-blue-500 mb-3"></div><p class="text-sm text-gray-500">${label}</p><p class="text-xs text-gray-400 mt-1">최근 2년 × 개찰/낙찰/계약 병렬 조회 중 (초회 ~1분 소요, 이후 즉시)</p></div>`;
 
     try {
         const params = new URLSearchParams();
@@ -588,7 +675,8 @@ async function loadHistory(allTypes = false, force = false) {
                 const prevLabel =
                     failType === 'sole_bidder' ? '단독응찰' :
                     failType === 'no_bidder'   ? '무응찰' : '유찰';
-                winnerCell = `<span class="font-medium text-green-700">${contractWinner}</span>${cntBadge}`;
+                const cUrl = fc && fc.url ? fc.url : '';
+                winnerCell = `${contractLinkHtml(contractWinner, 'font-medium text-green-700', item, cUrl)}${cntBadge}`;
                 amtCell    = `<span class="text-green-700 font-semibold">${contractAmt}</span>`;
                 statusCell = `<span class="text-xs font-semibold border px-1.5 py-0.5 rounded bg-green-50 text-green-700 border-green-300">계약</span>
                     ${failType ? `<div class="text-xs text-gray-400 mt-0.5">(${prevLabel}후)</div>` : ''}`;
@@ -612,7 +700,7 @@ async function loadHistory(allTypes = false, force = false) {
                 const candidateNote = (item._openg_candidate && item._openg_candidate !== winner)
                     ? `<div class="text-xs text-orange-500 mt-0.5" title="개찰 시 1순위 투찰자가 적격심사에서 탈락하여 차순위로 낙찰된 경우">⚠ 개찰 1순위: ${safeHtml(item._openg_candidate)}</div>`
                     : '';
-                winnerCell = `<span class="font-medium text-gray-800">${safeHtml(winner)}</span>${cntBadge}${candidateNote}`;
+                winnerCell = `${winner === '-' ? '<span class="font-medium text-gray-800">-</span>' : contractLinkHtml(safeHtml(winner), 'font-medium text-gray-800', item, '')}${cntBadge}${candidateNote}`;
                 amtCell    = `<span class="text-blue-700 font-semibold">${amt}</span>`;
                 statusCell = `<span class="text-xs font-semibold border px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border-blue-200">낙찰</span>`;
                 rowBg = i % 2 === 0 ? 'bg-white' : 'bg-gray-50';
@@ -637,6 +725,54 @@ async function loadHistory(allTypes = false, force = false) {
         body.innerHTML = `<p class="text-red-500 text-sm">이력 조회 실패: ${safeHtml(e.message)}</p>`;
     }
 }
+
+// ── 낙찰/계약 업체 → 나라장터 계약현황 ─────────────────────────────────────────
+// 계약 상세 주소를 이미 알면(계약 행) 바로 링크, 모르면(낙찰 행) 누를 때 찾아서 연다. 업체 이름은 safeHtml 처리된 값을 받는다.
+const G2B_LINK_PREFIX = 'https://www.g2b.go.kr/';
+
+function contractLinkHtml(nameHtml, cls, item, directUrl) {
+    if (directUrl && directUrl.startsWith(G2B_LINK_PREFIX)) {
+        return `<a href="${safeUrl(directUrl)}" target="_blank" rel="noopener" class="${cls} underline decoration-dotted hover:text-blue-600" title="나라장터 계약현황 보기">${nameHtml}</a>`;
+    }
+    const bidNo = item.bidNtceNo || '';
+    const rawDt = item.rlOpengDt || item.opengDt || item.fnlSucsfDate || item.bidNtceDt || '';
+    if (!bidNo || !rawDt || !item.bidNtceNm) return `<span class="${cls}">${nameHtml}</span>`;
+    return `<button type="button" class="${cls} underline decoration-dotted hover:text-blue-600 text-left" data-contract
+        data-bid-no="${safeHtml(bidNo)}" data-title="${safeHtml(item.bidNtceNm)}" data-open-date="${safeHtml(rawDt)}"
+        title="누르면 나라장터 계약현황을 찾아 엽니다">${nameHtml}</button><span class="contract-msg text-xs text-orange-500 ml-1"></span>`;
+}
+
+async function openContractFor(btn) {
+    const msg = btn.parentElement.querySelector('.contract-msg');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    if (msg) msg.textContent = '계약현황 찾는 중…';
+    // 팝업 차단을 피하려고 클릭 직후에 창부터 연다
+    const win = window.open('', '_blank');
+    try {
+        const q = new URLSearchParams({ bid_no: btn.dataset.bidNo, title: btn.dataset.title, open_date: btn.dataset.openDate });
+        const res = await fetch('/api/history/contract?' + q.toString());
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || res.status);
+        if (data.found && typeof data.url === 'string' && data.url.startsWith(G2B_LINK_PREFIX)) {
+            if (win) { win.opener = null; win.location.href = data.url; } else { window.location.href = data.url; }
+            if (msg) msg.textContent = '';
+        } else {
+            if (win) win.close();
+            if (msg) msg.textContent = '계약현황을 찾지 못했습니다 (개찰 후 약 5주 안에 체결된 계약만 찾습니다)';
+        }
+    } catch (e) {
+        if (win) win.close();
+        if (msg) msg.textContent = '조회 실패: ' + e.message;
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+document.addEventListener('click', e => {
+    const btn = e.target.closest('[data-contract]');
+    if (btn) openContractFor(btn);
+});
 
 function formatAmtKr(n) {
     if (!n || isNaN(n)) return '-';

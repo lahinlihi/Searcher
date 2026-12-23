@@ -145,15 +145,17 @@ async function pollCrawlStatus() {
             return;
         }
 
-        if (data.status === 'completed') {
+        if (data.status === 'completed' || data.status === 'partial') {
+            const partial = data.status === 'partial';
             clearInterval(crawlPollInterval);
             crawlPollInterval = null;
             spinner.classList.add('hidden');
-            title.textContent = '크롤링 완료!';
-            title.className = 'font-medium text-green-700';
+            title.textContent = partial ? '일부 수집처 확인 필요 · 로그를 확인하세요' : '크롤링 완료';
+            title.className = partial ? 'font-medium text-yellow-700' : 'font-medium text-green-700';
             detail.textContent = `총 ${data.total_found}건 수집 / 신규 ${data.new_tenders}건`;
             document.getElementById('crawl-status-box').querySelector('div').className = 'flex items-center gap-2 mb-2';
-            document.getElementById('crawl-status-box').className = 'p-4 bg-green-50 border border-green-200 rounded-lg';
+            document.getElementById('crawl-status-box').className = partial
+                ? 'p-4 bg-yellow-50 border border-yellow-200 rounded-lg' : 'p-4 bg-green-50 border border-green-200 rounded-lg';
             _setCrawlIdleUI();
             const elapsed = data.completed_at
                 ? Math.round((new Date(data.completed_at) - new Date(data.started_at)) / 1000) + '초'
@@ -210,7 +212,7 @@ function showLastCrawlResult(data) {
     const el = document.getElementById('crawl-last-result');
     if (!data || !data.started_at) return;
     const startTime = new Date(data.started_at).toLocaleString('ko-KR');
-    const statusLabel = data.status === 'completed' ? '완료' : data.status === 'failed' ? '실패' : '진행 중';
+    const statusLabel = {completed:'완료', partial:'일부 확인 필요', failed:'실패', stopped:'중지'}[data.status] || '진행 중';
     el.innerHTML = `<strong>최근 크롤링:</strong> ${startTime} · ${statusLabel} · 수집 ${data.total_found}건 / 신규 ${data.new_tenders}건`;
     el.classList.remove('hidden');
 }
@@ -318,13 +320,7 @@ async function saveSettings() {
                 email_address: document.getElementById('email-address')?.value || '',
                 deadline_alert: document.getElementById('deadline-alert')?.checked || false,
                 deadline_days: 3
-            },
-            data: currentSettings.data || {},
-            display: currentSettings.display || {}
-            // user_preferences 는 보내지 않는다. 서버가 받은 항목만 바꾸므로
-            // (routes/settings.py) 보내지 않으면 그대로 남는다. 이전에는 여기서
-            // interest_keywords 를 다시 실어 보냈는데, 키워드 조회가 실패한 채 저장하면
-            // 빈 목록이 저장돼 관심 키워드가 지워질 수 있었다.
+            }
         };
 
         const response = await fetch('/api/settings', {
@@ -787,13 +783,8 @@ async function loadGeminiKeyStatus() {
         const resp = await fetch('/api/settings/gemini-key');
         const data = await resp.json();
         const status = document.getElementById('gemini-key-status');
-        if (data.has_key) {
-            status.innerHTML = `✅ 서버에 로드됨: <strong>${data.masked}</strong>`;
-            status.className = 'text-xs text-green-600 mt-1';
-        } else {
-            status.innerHTML = '❌ 서버에 API 키 없음 — 아래에서 키를 입력하고 저장하세요.';
-            status.className = 'text-xs text-red-500 mt-1';
-        }
+        status.textContent = data.has_key ? '설정됨' : '설정 안 됨';
+        status.className = data.has_key ? 'text-xs text-green-600 mt-1' : 'text-xs text-gray-500 mt-1';
     } catch (e) {
         console.error('Gemini key status load failed:', e);
     }
@@ -832,13 +823,8 @@ async function loadGroqKeyStatus() {
         const data = await resp.json();
         const status = document.getElementById('groq-key-status');
         if (!status) return;
-        if (data.has_key) {
-            status.innerHTML = `✅ 서버에 로드됨: <strong>${data.masked}</strong>`;
-            status.className = 'text-xs text-green-600 mt-1';
-        } else {
-            status.innerHTML = '미설정 — speed 모드 사용 시 필요 (<a href="https://console.groq.com/keys" target="_blank" class="text-blue-500 underline">무료 발급</a>)';
-            status.className = 'text-xs text-gray-400 mt-1';
-        }
+        status.textContent = data.has_key ? '설정됨' : '설정 안 됨';
+        status.className = data.has_key ? 'text-xs text-green-600 mt-1' : 'text-xs text-gray-500 mt-1';
     } catch (e) {
         console.error('Groq key status load failed:', e);
     }
@@ -940,11 +926,52 @@ async function saveModelPriority() {
     }
 }
 
+async function loadAiEngine() {
+    const statusEl = document.getElementById('ai-engine-status');
+    const sel = document.getElementById('ai-engine');
+    if (!sel) return;
+    try {
+        const resp = await fetch('/api/settings/ai-engine');
+        if (!resp.ok) { statusEl.textContent = ''; return; }
+        const data = await resp.json();
+        sel.value = data.engine || 'gemini';
+        statusEl.textContent = data.local_configured
+            ? '사내 Local LLM 모델: ' + data.local_model
+            : '사내 Local LLM 접속 정보(.env)가 설정되어 있지 않습니다.';
+    } catch (e) {
+        statusEl.textContent = '';
+    }
+}
+
+async function saveAiEngine() {
+    const statusEl = document.getElementById('ai-engine-status');
+    const engine = document.getElementById('ai-engine').value;
+    try {
+        const resp = await fetch('/api/settings/ai-engine', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ engine })
+        });
+        const data = await resp.json();
+        if (resp.ok) {
+            statusEl.textContent = '✅ 저장됨 — 다음 분석부터 적용됩니다';
+            statusEl.className = 'text-xs text-green-600 mt-1';
+        } else {
+            statusEl.textContent = '저장 실패: ' + (data.error || '');
+            statusEl.className = 'text-xs text-red-500 mt-1';
+        }
+    } catch (e) {
+        statusEl.textContent = '오류: ' + e.message;
+        statusEl.className = 'text-xs text-red-500 mt-1';
+    }
+}
+
 // 페이지 로드 시 Gemini 키 상태 및 모델 우선순위 로드
 document.addEventListener('DOMContentLoaded', function() {
     loadGeminiKeyStatus();
     loadGroqKeyStatus();
     loadModelPriority();
+    loadAiEngine();
 });
 
 // ── 이메일 변경 ────────────────────────────────────────────────

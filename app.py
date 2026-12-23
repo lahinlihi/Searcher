@@ -141,6 +141,8 @@ def _load_user():
         if last and (now - last).total_seconds() >= 3600:
             session.clear()
             g.user = None
+            if request.path.startswith('/digest/'):
+                return  # 공개 수신 중단은 허용하고 메일 상세는 로그인 후 돌아온다.
             if not request.path.startswith('/api/'):
                 return redirect('/login?error=session_expired')
             return
@@ -197,11 +199,6 @@ def format_price_filter(price):
         return _man_str(man) + '원'
     else:
         return f'{price:,}원'
-
-
-@app.errorhandler(404)
-def not_found(error):
-    return jsonify({'error': 'Not found'}), 404
 
 
 @app.errorhandler(500)
@@ -293,6 +290,13 @@ app.register_blueprint(analysis_bp)
 app.register_blueprint(newsletter_bp)
 app.register_blueprint(cases_bp)
 app.register_blueprint(reasons_bp)
+from routes.digest import bp as digest_bp
+from digest_jobs import initialize_mail, schedule_mail
+
+initialize_mail(app)
+app.register_blueprint(digest_bp)
+import usage_monitor
+usage_monitor.install(app)
 
 
 def _free_port(port: int) -> None:
@@ -379,6 +383,27 @@ if __name__ == '__main__':
         except Exception as _e:
             print(f"[임베딩] 사전 로딩 실패 (규칙 점수로 폴백): {_e}")
     _t.Thread(target=_preload_embed, daemon=True).start()
+
+    # 초기 화면에서 분류 작업을 기다리지 않도록 한다. 수집이 끝난 뒤에는 변경분이 있을 때만 준비한다.
+    def _prepare_trends():
+        try:
+            from market.trends import prepare_defaults
+            prepare_defaults(app)
+        except Exception:
+            app.logger.exception('사업동향 사전 집계 실패')
+
+    _t.Thread(target=_prepare_trends, daemon=True).start()
+    if app.crawler_scheduler:
+        try:
+            schedule_mail(app, app.crawler_scheduler.scheduler)
+        except Exception:
+            app.logger.exception('개인 메일 자동 발송 예약 실패')
+        try:
+            app.crawler_scheduler.scheduler.add_job(
+                _prepare_trends, 'interval', minutes=1, id='prepare_trends', coalesce=True, max_instances=1)
+        except Exception:
+            app.logger.exception('사업동향 사전 집계 예약 실패')
+
 
     try:
         from waitress import serve

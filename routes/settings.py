@@ -25,7 +25,21 @@ def api_settings():
     """설정 조회/저장"""
     if request.method == 'GET':
         try:
-            return jsonify(settings_manager.settings)
+            from scheduler import collection_sites
+            config = settings_manager.settings
+            crawl = config.get('crawl', {})
+            # 화면에서 쓰는 값만 보낸다. 수집처별 service_key 등은 서버에 남긴다.
+            sites = {}
+            for name, site in collection_sites(crawl).items():
+                sites[name] = {k: site[k] for k in ('name', 'enabled', 'crawler_type', 'crawl_type') if k in site}
+                if site.get('url'):
+                    sites[name]['url'] = site['url'].partition('?')[0]
+            notification = config.get('notification', {})
+            return jsonify({
+                'crawl': {'auto_enabled': crawl.get('auto_enabled'), 'times': crawl.get('times'),
+                          'sites_config': sites},
+                'notification': {k: notification.get(k) for k in ('email_enabled', 'email_address', 'deadline_alert')},
+            })
         except Exception as e:
             return jsonify({'error': str(e)}), 500
 
@@ -34,13 +48,27 @@ def api_settings():
             posted = request.json
             if not isinstance(posted, dict):
                 return jsonify({'error': '설정 형식이 올바르지 않습니다.'}), 400
-            # 화면은 crawl·notification·data·display·user_preferences 만 보낸다.
+            # 화면은 crawl·notification 만 보낸다.
             # 받은 것으로 통째로 바꾸면 화면에 없는 항목(newsletter 발송 계정,
             # hr_news 검색어, 모델 우선순위, API 키)이 저장 한 번에 사라진다.
             # → 받은 최상위 키만 교체하고 나머지는 그대로 둔다.
             #   (깊은 병합은 쓰지 않는다. 화면에서 지운 크롤링 사이트가 되살아난다)
             def _apply(current):
                 new_settings = {**current, **posted}
+                if isinstance(posted.get('crawl'), dict):
+                    from scheduler import collection_sites
+                    old_crawl = current.get('crawl') or {}
+                    existing = collection_sites(old_crawl)
+                    crawl = {**old_crawl, **posted['crawl']}
+                    # 남겨 둔 사이트만 서버 설정과 합친다. 기존 사이트는 체크 여부만 바꾼다.
+                    for field in ('sites', 'sites_config'):
+                        if field in posted['crawl']:
+                            crawl[field] = {
+                                name: {**existing[name], 'enabled': site.get('enabled', True)}
+                                if name in existing else site
+                                for name, site in posted['crawl'][field].items()
+                            }
+                    new_settings['crawl'] = crawl
                 # notification 은 화면이 4개 키만 보내므로 기존 키(발신 계정)를 보존
                 if isinstance(posted.get('notification'), dict):
                     new_settings['notification'] = {
@@ -100,8 +128,7 @@ def api_gemini_key():
     if request.method == 'GET':
         try:
             key = settings_manager.get('gemini_api_key', '')
-            masked = key[:8] + '...' if len(key) > 8 else ('설정됨' if key else '')
-            return jsonify({'has_key': bool(key), 'masked': masked})
+            return jsonify({'has_key': bool(key)})
         except Exception as e:
             return jsonify({'error': str(e)}), 500
     else:
@@ -121,8 +148,7 @@ def api_groq_key():
     if request.method == 'GET':
         try:
             key = settings_manager.get('groq_api_key', '')
-            masked = key[:8] + '...' if len(key) > 8 else ('설정됨' if key else '')
-            return jsonify({'has_key': bool(key), 'masked': masked})
+            return jsonify({'has_key': bool(key)})
         except Exception as e:
             return jsonify({'error': str(e)}), 500
     else:
@@ -152,6 +178,32 @@ def api_gemini_model_priority():
             return jsonify({'message': '저장되었습니다.', 'priority': priority})
         except Exception as e:
             return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/settings/ai-engine', methods=['GET', 'POST'])
+@admin_required
+def api_ai_engine():
+    """AI 엔진 조회/저장 — gemini(기본) | local(사내 Local LLM). 판독은 llm_local.engine()."""
+    import llm_local
+    if request.method == 'GET':
+        try:
+            llm_local.base_url()
+            configured = True
+        except llm_local.LocalLLMError:
+            configured = False
+        return jsonify({'engine': llm_local.engine(), 'local_configured': configured,
+                        'local_model': llm_local.model_name()})
+    data = request.json or {}
+    engine = data.get('engine', 'gemini')
+    if engine not in llm_local.ENGINES:
+        return jsonify({'error': '유효하지 않은 값 (gemini/local)'}), 400
+    if engine == 'local':
+        try:
+            llm_local.base_url()
+        except llm_local.LocalLLMError as e:
+            return jsonify({'error': str(e)}), 400
+    settings_manager.set('ai_engine', engine)
+    return jsonify({'message': '저장되었습니다.', 'engine': engine})
 
 
 @bp.route('/api/email-settings', methods=['GET', 'POST'])

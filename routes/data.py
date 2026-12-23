@@ -3,9 +3,19 @@ from database import db, Tender
 from decorators import login_required, admin_required
 from excel_exporter import excel_exporter
 from settings_manager import settings_manager
+from notice_kinds import NOTICE_KINDS, filter_by_kind
 from datetime import datetime, timedelta
 
 bp = Blueprint('data', __name__)
+
+
+def _export_kind_filter(query, kind):
+    if not kind:
+        return query
+    return filter_by_kind(query.filter(
+        Tender.is_duplicate.isnot(True),
+        db.or_(Tender.bid_method.is_(None), ~Tender.bid_method.contains('수의계약')),
+    ), kind)
 
 
 @bp.route('/api/data/delete-old', methods=['POST'])
@@ -102,6 +112,10 @@ def api_export_csv():
         if status:
             query = query.filter_by(status=status)
 
+        kind = request.args.get('notice_kind', '')
+        if kind and kind not in NOTICE_KINDS:
+            return jsonify(error='공고 유형을 확인하세요.'), 400
+        query = _export_kind_filter(query, kind)
         tenders = query.order_by(
             db.case((Tender.status == '사전규격', 1), else_=2),
             Tender.deadline_date.asc()
@@ -143,6 +157,10 @@ def api_export_excel():
         if status:
             query = query.filter_by(status=status)
 
+        kind = request.args.get('notice_kind', '')
+        if kind and kind not in NOTICE_KINDS:
+            return jsonify(error='공고 유형을 확인하세요.'), 400
+        query = _export_kind_filter(query, kind)
         tenders = query.order_by(
             db.case((Tender.status == '사전규격', 1), else_=2),
             Tender.deadline_date.asc()

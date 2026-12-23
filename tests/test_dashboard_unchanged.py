@@ -159,3 +159,68 @@ def test_viewed_ids(tenders_app, client, login, make_user, make_tender):
     db.session.commit()
     login(u)
     assert client.get('/api/viewed/ids').get_json() == [a.id]
+
+
+def test_recommendation_pages_keep_default_and_order(tenders_app, client, login, make_user,
+                                                     make_prefs, make_tender, add_mark, fake_model):
+    user = make_user()
+    make_prefs(user, interest=['교육'])
+    add_mark(user, '테스트기관', 'key')
+    _many(make_tender, 32)
+    login(user)
+    for path, section in [('/api/dashboard?fresh=1', 'urgent_tenders'),
+                          ('/api/dashboard/key-agencies', 'items')]:
+        default = client.get(path).get_json()
+        path += '&' if '?' in path else '?'
+        assert 'has_more' not in default and 'totals' not in default and len(default[section]) == 15
+        first, second, last = [client.get(f'{path}offset={i}&limit=15').get_json()
+                               for i in (0, 15, 30)]
+        assert [page['has_more'][section] for page in (first, second, last)] == [True, True, False]
+        assert [page['totals'][section] for page in (first, second, last)] == [32, 32, 32]
+
+        def ids(data):
+            return [t['id'] for t in data[section]]
+
+        assert ids(first) == ids(default)
+        combined = ids(first) + ids(second) + ids(last)
+        assert len(set(combined)) == 32
+        assert combined == ids(client.get(path + 'offset=-1&limit=1000').get_json())
+
+
+def test_dashboard_counts_and_pages_only_positive_scores(tenders_app, client, login, make_user,
+                                                        make_prefs, make_tender, add_mark, fake_model):
+    user = make_user()
+    make_prefs(user, interest=['교육'])
+    login(user)
+    _many(make_tender, 14)
+    add_mark(user, '후순위기관', 'low')
+    # 후순위 공고는 점수가 양수여도 일반 발주처의 0점 뒤에 놓인다.
+    make_tender(title='교육 강사 채용공고')
+    last = make_tender(title='교육 운영 용역', agency='후순위기관')
+    make_tender(title='교육 직원 채용공고', status='사전규격')
+    make_tender(title='교육 운영', source_site='지자체')
+    default = client.get('/api/dashboard').json
+    assert len(default['urgent_tenders']) == 15 and default['urgent_tenders'][-1]['id'] == last.id
+    assert default['summary']['keyword_match'] == 18  # 키워드 매칭 수는 추천 수와 다르다.
+    for offset, size in [(0, 10), (10, 5), (15, 0)]:
+        data = client.get(f'/api/dashboard?limit=10&offset={offset}').json
+        assert data['totals'] == dict(pre_tenders=0, urgent_tenders=15, recent_tenders=1)
+        assert data['has_more'] == dict(pre_tenders=False, urgent_tenders=offset == 0, recent_tenders=False)
+        assert len(data['urgent_tenders']) == size and not data['pre_tenders']
+        assert all(t['relevance_score'] > 0 for t in data['urgent_tenders'])
+    _view(user, last)
+    fresh = client.get('/api/dashboard?fresh=1&limit=15').json
+    assert fresh['totals']['urgent_tenders'] == len(fresh['urgent_tenders']) == 14
+    assert not any(fresh['has_more'].values())
+
+
+def test_dashboard_empty_interests(tenders_app, client, login, make_user, make_prefs, make_tender):
+    user = make_user()
+    make_prefs(user)
+    login(user)
+    _many(make_tender, 16)
+    body = client.get('/api/dashboard?fresh=1&limit=15').json
+    assert body['summary']['keyword_match'] == 0 and body['summary']['total'] == 16
+    assert body['totals'] == dict(pre_tenders=0, urgent_tenders=0, recent_tenders=0)
+    assert not any(body['has_more'].values())
+    assert all(body[k] == [] for k in body['totals'])

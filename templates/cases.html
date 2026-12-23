@@ -9,7 +9,7 @@
     <div class="card">
         <div class="card-header">
             <h3 class="card-title">놓친 공고 신고</h3>
-            <p class="text-xs text-gray-500 mt-1">대시보드에 안 나왔던 공고의 공고번호·주소·제목을 넣으면, 그 공고가 처음 들어왔을 때 대시보드 어디에서 빠졌는지 알려 드립니다.</p>
+            <p class="text-xs text-gray-500 mt-1">공고번호·주소·제목을 넣으면 처음 수집했을 때 추천공고에서 빠진 이유를 알려 드립니다.</p>
         </div>
         <div class="card-body space-y-3">
             <form id="missed-form" class="flex gap-2" onsubmit="lookupMissed(event)">
@@ -46,7 +46,6 @@
         <div class="card-body">
             <p class="text-sm text-gray-700">사례 점수는 적합도에 항상 절반 반영됩니다. 담은 공고와 정답에 넣은 공고가 합쳐 5건 이상이면,
                 적합도는 키워드·유형 점수와 "담은 공고와 닮은 정도"의 평균이 됩니다. 5건이 안 되면 키워드·유형 점수만 씁니다.</p>
-            <p class="text-xs text-gray-500 mt-2">예전의 "대시보드를 사례 점수 순으로" 스위치는 이 방식으로 바뀌어 없어졌습니다.</p>
         </div>
     </div>
 
@@ -54,5 +53,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{{ url_for('static', filename='js/cases.js') }}"></script>
+<script src="{{ url_for('static', filename='js/cases.js', v='20261215-1') }}"></script>
 {% endblock %}

@@ -27,6 +27,7 @@ class SettingsManager:
         return {
             'gemini_api_key': '',
             'gemini_model_priority': 'quality',  # speed | balanced | quality
+            'ai_engine': 'gemini',               # gemini | local (사내 Local LLM, llm_local.py)
             'crawl': {
                 'auto_enabled': True,
                 'times': ['09:00', '17:00'],

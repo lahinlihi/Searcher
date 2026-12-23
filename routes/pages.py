@@ -1,10 +1,19 @@
-from flask import Blueprint, render_template, g
+from flask import Blueprint, render_template, g, redirect, request
+from routes import format_deadline
 from database import db, Tender, UserPreference, AgencyWeight, TenderView
-from decorators import login_required, admin_required, moderator_required
+from decorators import login_required, admin_required, moderator_required, trends_required
 from datetime import datetime
 from scoring import load_interest_keywords
 
 bp = Blueprint('pages', __name__)
+
+
+@bp.app_errorhandler(404)
+def not_found(error):
+    from flask import jsonify
+    if request.path.startswith('/api/'):
+        return jsonify({'error': 'Not found'}), 404
+    return render_template('404.html'), 404
 
 
 @bp.route('/test')
@@ -13,10 +22,20 @@ def test():
 
 
 @bp.route('/')
+@bp.route('/recommendations')
 @login_required
-def index():
-    """메인 대시보드"""
+def recommendations():
+    # 예전에 저장한 동향 링크만 별도 화면으로 넘긴다. 일반 접속과 로고는 추천공고다.
+    if (request.path == '/' and g.user.can_view_trends
+            and request.args.get('view') in ('overview', 'topics', 'interest')):
+        return redirect('/trends?' + request.query_string.decode('latin-1'))
     return render_template('dashboard.html')
+
+
+@bp.route('/trends')
+@trends_required
+def trends():
+    return render_template('trends.html')
 
 
 @bp.route('/cases')
@@ -68,6 +87,18 @@ def logs_page():
     return render_template('logs.html')
 
 
+@bp.route('/quality')
+@admin_required
+def quality_page():
+    return render_template('quality.html', mode='quality')
+
+
+@bp.route('/conflicts')
+@admin_required
+def conflicts_page():
+    return render_template('quality.html', mode='conflicts')
+
+
 @bp.route('/tender/<int:tender_id>')
 @login_required
 def tender_detail(tender_id):
@@ -75,11 +106,15 @@ def tender_detail(tender_id):
     import json as _json
     tender = Tender.query.get_or_404(tender_id)
 
-    # 마감까지 남은 일수 계산
+    # 교차 게시의 일치가 확인됐을 때만 더 정확한 시각을 쓴다. 원본과 사용자 기록은 분리한다.
+    from deduplication import detail_partner
+    partner = detail_partner(tender)
+    deadline_record = (partner if partner and tender.deadline_date_only and partner.deadline_date
+                       and not partner.deadline_date_only and partner.deadline_date.date() == tender.deadline_date.date()
+                       else tender)
     days_left = 0
-    if tender.deadline_date:
-        delta = tender.deadline_date - datetime.now()
-        days_left = delta.days
+    if deadline_record.deadline_date:
+        days_left = (deadline_record.deadline_date - datetime.now()).days
 
     # 마감일이 지났으면 is_expired=True (사전규격 포함)
     is_expired = days_left < 0
@@ -96,6 +131,7 @@ def tender_detail(tender_id):
     uid = g.user.id if g.user else None
     interest_keywords = load_interest_keywords(uid)
     nearest_case, type_max, agency_mark = None, 25.0, None
+    matched_keywords, fit_band_info = [], ('low', '약함')
     if interest_keywords:
         from relevance import Scorer
         _scorer = Scorer(uid)
@@ -103,6 +139,12 @@ def tender_detail(tender_id):
         relevance_score, business_type = _r['total'], _r['business_type']
         score_breakdown = Scorer.breakdown(_r)
         nearest_case, type_max, agency_mark = _r['nearest_case'], _scorer.tmax, _r['agency']
+        from relevance import fit_band
+        fit_band_info = fit_band(relevance_score)
+        try:
+            matched_keywords = _scorer.explain(tender)
+        except Exception as e:                       # 근거 표시는 덤 — 실패해도 화면은 나온다
+            print(f'[상세] 점수 근거 생략: {e}', flush=True)
     else:
         relevance_score, business_type = None, '기타'
         score_breakdown = None
@@ -123,9 +165,16 @@ def tender_detail(tender_id):
     import reasons
     eligibility_flags = reasons.flags(uid, {tender.id: tender.title}).get(tender.id, []) if uid else []
 
+    from deduplication import inactive_notices
+    from notice_audit import followup_notice
+    followup = followup_notice(db.session.connection().connection.driver_connection, tender.id)
     return render_template('detail.html', tender=tender, days_left=days_left,
+                           partner=partner, deadline_record=deadline_record, followup=followup,
+                           format_deadline=format_deadline,
+                           inactive_reason=inactive_notices([tender]).get(tender.tender_number),
                            is_expired=is_expired, extra=extra,
                            relevance_score=relevance_score, business_type=business_type,
                            score_breakdown=score_breakdown,
                            nearest_case=nearest_case, type_max=type_max, agency_mark=agency_mark,
+                           matched_keywords=matched_keywords, fit_band=fit_band_info,
                            eligibility_flags=eligibility_flags)

@@ -534,8 +534,44 @@ def _detect_business_type(title):
         for pattern in patterns:
             if pattern in title:
                 return type_name, score
+    # 기존 유형이 모두 빗나간 제목만 교육운영으로 보완한다 (제품 계약서 21절).
+    if ('직무교육기관 운영' in title or '교육과정 위탁운영' in title
+            or ('교육훈련' in title and '위탁운영' in title)):
+        return next((name, score) for name, score, _ in _BUSINESS_TYPE_CATEGORIES if name == '교육운영')
     return '기타', 0
 
+
+
+def is_excluded(tender):
+    """채용·참여모집 등 제외 패턴이 제목에 있는가. 점수 계산 규칙(`_score_and_type`)과 같은 정리를 쓴다."""
+    if not getattr(tender, 'title', None):
+        return False
+    cleaned = _clean_title_for_scoring(tender.title, tender.agency)
+    return any(p in cleaned for p in _EXCLUDE_PATTERNS)
+
+
+def explain_keywords(tender, include_keywords, core_keywords=None):
+    """화면의 '왜 이 점수?' 용 — 제목에서 걸린 관심 키워드와 그 가중치.
+
+    [{'keyword', 'core', 'weight'}], weight = 핵심 2배 × 경계 가중치. `_score_and_type` 의 키워드 점수와
+    같은 규칙으로 고르며(같은 정리·같은 제외), 점수는 바꾸지 않는다. 점수를 못 내는 공고는 빈 목록.
+    """
+    if not include_keywords or not getattr(tender, 'title', None) or getattr(tender, 'status', None) == '결과공고':
+        return []
+    cleaned = _clean_title_for_scoring(tender.title, tender.agency)
+    if any(p in cleaned for p in _EXCLUDE_PATTERNS):
+        return []
+    low = cleaned.lower()
+    core = set(core_keywords) if core_keywords else _CORE_KEYWORDS
+    out = []
+    for kw in include_keywords:
+        if kw.lower() not in low:
+            continue
+        is_core = kw in core
+        out.append({'keyword': kw, 'core': is_core,
+                    'weight': round((2.0 if is_core else 1.0) * _keyword_match_weight(kw, cleaned), 2)})
+    out.sort(key=lambda m: -m['weight'])
+    return out
 
 
 def _score_and_type(tender, include_keywords, type_weights=None, agency_weights=None, core_keywords=None, embed_sim=None):

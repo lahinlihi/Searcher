@@ -2,14 +2,97 @@
 
 {% block title %}로그 - HIGH-SEARCH{% endblock %}
 
+{% block extra_css %}
+<style>
+    #audit-queue progress {
+        appearance: none;
+        background: var(--hs-surface2);
+        border: 0;
+        border-radius: var(--hs-r-s);
+        overflow: hidden;
+    }
+    #audit-queue progress::-webkit-progress-bar { background: transparent; }
+    #audit-queue progress::-webkit-progress-value { background: var(--hs-brand); }
+    #audit-queue progress::-moz-progress-bar { background: var(--hs-brand); }
+</style>
+{% endblock %}
+
 {% block content %}
 <div class="space-y-6">
-    <div class="flex justify-between items-center">
-        <h2 class="text-2xl font-bold text-gray-900">크롤링 로그</h2>
-        <button onclick="loadLogs()" class="btn-primary">새로고침</button>
+    <div class="flex flex-wrap justify-between items-center gap-3">
+        <h2 class="text-2xl font-bold text-gray-900 mr-auto">크롤링 로그</h2>
+        {% if is_admin %}
+        <a href="/quality" class="hs-link text-sm font-semibold">수집 품질</a>
+        <a href="/conflicts" class="hs-link text-sm font-semibold">공고 정보 충돌</a>
+        {% endif %}
+        <button id="refresh-logs" type="button" onclick="loadLogs()" class="btn-primary disabled:opacity-50">새로고침</button>
     </div>
 
-    <!-- 로그 목록 -->
+    <section id="collection-health" class="hs-panel text-sm" aria-labelledby="collection-heading">
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h3 id="collection-heading" class="text-base font-semibold">기관별 목록 수집</h3>
+            <span class="text-gray-600">최근 30일 · 수집 경로별 마지막 결과</span>
+        </div>
+        <p id="collection-summary" class="mt-2 font-medium" role="status">수집 상태를 불러오는 중입니다.</p>
+        <p id="collection-samples" class="mt-1 text-gray-600"></p>
+        <details class="mt-3">
+            <summary class="cursor-pointer hs-link font-semibold">기관 검색과 수집 이력 보기</summary>
+            <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input type="search" id="collection-search" aria-label="기관명 또는 수집 경로 검색"
+                       placeholder="기관명이나 수집 경로 검색" class="form-input min-w-0">
+                <select id="collection-filter" aria-label="수집 상태 선택" class="form-input min-w-0">
+                    <option value="">전체 상태</option>
+                    <option value="repeat">실패·주의 2회 이상 연속</option>
+                    <option value="failed">수집 실패 또는 0건</option>
+                    <option value="partial">일부 수집·경고</option>
+                    <option value="stale">72시간 초과</option>
+                    <option value="untried">실행 기록 없음</option>
+                    <option value="recovered">과거 실패·주의 후 정상</option>
+                    <option value="once">1회만 실행</option>
+                    <option value="ok">최근 정상</option>
+                </select>
+            </div>
+            <p class="mt-2 text-gray-600">0건, 일부 수집, 경고를 실패·주의 횟수에 포함합니다. 다른 기관만 수집한 회차는 빼고 셉니다. 마지막 정상 수집 후 72시간이 지나면 따로 표시합니다.</p>
+            <p id="collection-count" class="mt-3 font-semibold" role="status"></p>
+            <ul id="collection-list" class="mt-1 max-h-96 overflow-y-auto divide-y divide-gray-100" aria-label="기관별 수집 결과"></ul>
+        </details>
+    </section>
+
+    <details id="notice-audit" class="hs-panel text-sm">
+        <summary class="cursor-pointer">
+            <strong class="text-base">공고 원문 점검</strong>
+            <span id="audit-summary" class="block mt-1 text-gray-700 sm:ml-3 sm:inline" role="status">점검 기록을 불러오는 중입니다.</span>
+            <span id="audit-queue" class="block tabular-nums"></span>
+        </summary>
+        <div id="audit-queue-details" class="text-gray-600"></div>
+        <p class="mt-3 text-gray-600">자동 점검은 2분마다 개별 공고와 첨부파일에서 마감일, 예산, 참가 자격을 확인합니다.</p>
+        <p id="audit-totals" class="mt-3 text-gray-700"></p>
+        <div id="audit-history" class="mt-3"></div>
+        <div id="audit-issues" class="mt-3"></div>
+        <h3 class="mt-4 border-t pt-4 font-semibold">공공데이터포털 공식 자료와 대조</h3>
+        <p class="mt-1 text-gray-600">홈페이지 수집은 계속됩니다. 공식 자료는 기관별 최대 100건을 비교하며, 다른 마감일은 자동으로 덮어쓰지 않습니다.</p>
+        <ul class="mt-3 space-y-3">
+            {% for site, name, number in [
+                ('lh_service', '한국토지주택공사(LH) 입찰공고정보', '15159012'),
+                ('kstartup', '창업진흥원 K-Startup 조회서비스', '15125364')
+            ] %}
+            <li>
+                <div class="flex flex-wrap items-center gap-2">
+                    <strong>{{ name }}</strong>
+                    <a class="hs-link" href="https://www.data.go.kr/data/{{ number }}/openapi.do" target="_blank"
+                       rel="noopener noreferrer" aria-label="{{ name }} 활용신청 (새 창)">활용신청 ↗</a>
+                </div>
+                <p id="audit-{{ site }}" class="mt-1 text-gray-700"></p>
+            </li>
+            {% endfor %}
+        </ul>
+        <p class="mt-3 text-gray-600">각 링크에서 ‘활용신청’을 누르고 마이페이지에서 승인 여부를 확인하세요. 승인된 서비스 이름만 담당자에게 알려 주세요. 인증키는 채팅이나 이메일로 보내지 마세요.</p>
+    </details>
+
+    <div>
+        <h3 class="text-base font-semibold">회차별 수집 기록</h3>
+        <p id="crawl-notice" role="status" class="mt-1 text-sm text-gray-600">각 회차에 실행한 경로만 표시합니다. 신규 수는 해당 회차에 처음 저장한 공고 수입니다.</p>
+    </div>
     <div id="logs-list" class="space-y-4">
         <!-- 동적으로 채워짐 -->
     </div>

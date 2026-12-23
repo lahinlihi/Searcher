@@ -366,6 +366,14 @@ def _api_key():
 
 
 def _call(prompt, api_key=None):
+    # 설정 ai_engine 이 'local' 이면 사내 Local LLM 으로 보낸다 (Gemini 로 넘어가지 않는다)
+    import llm_local
+    if llm_local.is_local():
+        try:
+            return llm_local.chat_json(prompt)
+        except llm_local.LocalLLMError as e:
+            print(f'  [분류] Local LLM 실패 — {str(e)[:80]}')
+            return None, None
     from google import genai
     from google.genai import types
     client = genai.Client(api_key=api_key or _api_key(),
@@ -509,7 +517,10 @@ def preview(conn, preset=None, days=3, classify_missing=False, api_key=None, ful
         if not _within(r['created_at'], sec_days.get(sec, span)):
             dropped['기간초과'] += 1
             continue
-        if wanted and cls not in wanted:
+        # 분류 필터는 분류를 거치는 공고(등록공고·일반·재공고·변경공고·접수중)에만 적용한다.
+        # 사전규격과 중소벤처24 지원사업은 status 만으로 구분이 끝나 분류가 없는데(위 classify_missing),
+        # 여기에 적용하면 '분류 없음' 이 전부 제외돼 사전규격이 한 건도 안 나온다 (2026-12-03 운영).
+        if wanted and cls not in wanted and (r['status'] or '').strip() in STATUS_NORMAL:
             dropped['분류제외'] += 1
             continue
 
@@ -665,7 +676,7 @@ def _last_crawl_done(conn):
     """가장 최근에 끝난 크롤 시각 'YYYY-MM-DD HH:MM:SS' (없으면 빈 문자열)"""
     try:
         r = conn.execute(
-            "SELECT MAX(completed_at) FROM crawl_logs WHERE status='completed'"
+            "SELECT MAX(completed_at) FROM crawl_logs WHERE status IN ('completed','partial')"
         ).fetchone()
         return (r[0] or '')[:19]
     except sqlite3.Error:

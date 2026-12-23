@@ -94,10 +94,10 @@ def api_update(insight_id):
 def api_status(insight_id):
     """상태 전이 — pending / approved / skipped"""
     import insight
-    status = (request.get_json(silent=True) or {}).get('status', '')
+    data = request.get_json(silent=True) or {}
     conn = _conn()
     try:
-        res = insight.set_status(conn, insight_id, status)
+        res = insight.set_status(conn, insight_id, data.get('status', ''), data.get('signal'))
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
     finally:
@@ -107,6 +107,45 @@ def api_status(insight_id):
     if 'error' in res:
         return jsonify(res), 409
     return jsonify(res)
+
+
+@bp.route('/api/newsletter/candidates', methods=['POST'])
+@moderator_required
+def api_candidates():
+    """오늘의 추가 후보 조회, 재수집 또는 선택한 기사 한 건만 초안 생성."""
+    import insight
+    import topic_focus
+    data = request.get_json(silent=True) or {}
+    conn = _conn()
+    try:
+        today = topic_focus._today()
+        focus = topic_focus.get_focus()
+        active = topic_focus.is_active(focus)
+        if data.get('refresh'):
+            topic_focus.collect(conn, focus if active else {'queries': None})
+        have = conn.execute('SELECT topic FROM daily_insights WHERE run_date=?', (today,)).fetchall()
+        candidates, _ = insight.ranked_candidates(conn, focus=focus if active else None,
+                                                  skip_topics={r['topic'] for r in have})
+        if 'topic' not in data:
+            return jsonify(date=today, active=active, items=[
+                dict(topic=t['query'], title=t['rep']['title'], source=t['rep'].get('source'),
+                     count=len(t['cluster']['rows']), preference=t.get('preference', 0),
+                     matches=t.get('matches', [])) for t in candidates])
+        chosen = next((t for t in candidates if t['query'] == data['topic']
+                       and t['rep']['title'] == data.get('title')), None)
+        if not chosen or data.get('date') != today:
+            return jsonify(error='후보가 변경됐습니다. 목록을 다시 불러오세요.'), 409
+        results = insight.generate_selected(conn, [chosen])
+        if not results:
+            return jsonify(error='근거가 부족하거나 초안 생성에 실패했습니다.'), 422
+        saved, _ = insight.save_daily(conn, results, run_date=today, insert_only=True)
+        if not saved:
+            return jsonify(error='이미 편집실에 있는 기사입니다.'), 409
+        if active:
+            topic_focus.attach_closeness(conn, today, results)
+        return jsonify(saved=saved)
+    finally:
+        conn.close()
 
 
 @bp.route('/api/newsletter/generate', methods=['POST'])
@@ -119,22 +158,92 @@ def api_generate():
     수집까지 필요하면 스케줄러 잡이나 hr_news CLI 를 쓴다.
     """
     import insight
+    import topic_focus
     data = request.get_json(silent=True) or {}
     days = int(data.get('days') or 3)
     top_n = int(data.get('top_n') or 3)
     conn = _conn()
     try:
-        results, _ = insight.generate_daily(conn, days=days, top_n=top_n,
-                                            quiet=True)
-        saved, run_date = insight.save_daily(conn, results)
-        return jsonify({
-            'saved': saved,
-            'run_date': run_date,
-            'ok': sum(1 for r in results if r['ok']),
-            'blocked': sum(1 for r in results if not r['ok']),
-        })
+        # 노출 수에 모자란 만큼만 다음 순위로 채운다 — 제외하면 다음 것이 올라오고, 연달아 눌러도 겹쳐 만들지 않는다.
+        # 주제 모드는 그 검색어로, 아니면 예전 자동 선정으로 고른다.
+        active = topic_focus.is_active()
+        out = topic_focus.fill(conn, days=days, count=None if active else top_n, require_focus=False)
+        return jsonify({'saved': out['saved'], 'run_date': out['run_date'],
+                        'ok': out['ok'], 'blocked': out['blocked'], 'need': out['need']})
     except Exception as e:
         return jsonify({'error': f'{type(e).__name__}: {e}'}), 500
+    finally:
+        conn.close()
+
+
+# ════════════════════════════════════════════════════════════ 내가 정하는 주제 (계약서 48부)
+
+@bp.route('/api/newsletter/focus', methods=['GET', 'PUT'])
+@moderator_required
+def api_focus():
+    """주제 설정 읽기/저장. 저장은 검색어를 운영자가 확인한 뒤에만 이루어진다."""
+    import topic_focus
+    if request.method == 'PUT':
+        d = request.get_json(silent=True) or {}
+        try:
+            f = topic_focus.save_focus(d.get('enabled'), d.get('text'), d.get('queries'),
+                                       d.get('count'), d.get('hide_days'))
+        except topic_focus.TopicError as e:
+            return jsonify({'error': str(e)}), 400
+        return jsonify({'focus': f})
+    conn = _conn()
+    try:
+        return jsonify({'focus': topic_focus.get_focus(), 'hidden': topic_focus.list_hidden(conn),
+                        'limits': {'count_min': topic_focus.COUNT_MIN, 'count_max': topic_focus.COUNT_MAX}})
+    finally:
+        conn.close()
+
+
+@bp.route('/api/newsletter/focus/propose', methods=['POST'])
+@moderator_required
+def api_focus_propose():
+    """주제 문장 → 검색어 제안. 저장하지 않는다."""
+    import topic_focus
+    try:
+        qs, model = topic_focus.propose_queries((request.get_json(silent=True) or {}).get('text'))
+    except topic_focus.TopicError as e:
+        return jsonify({'error': str(e)}), 400
+    except Exception as e:
+        return jsonify({'error': f'{type(e).__name__}: {e}'}), 502
+    return jsonify({'queries': qs, 'model': model})
+
+
+@bp.route('/api/newsletter/focus/run', methods=['POST'])
+@moderator_required
+def api_focus_run():
+    """저장된 주제 검색어로 기사를 새로 모으고, 노출 수에 모자란 만큼 만든다."""
+    import topic_focus
+    conn = _conn()
+    try:
+        f = topic_focus.get_focus()
+        if not topic_focus.is_active(f):
+            return jsonify({'error': '주제 설정이 꺼져 있거나 검색어가 없습니다.'}), 400
+        n, new, calls = topic_focus.collect(conn, f)
+        out = topic_focus.fill(conn)
+        return jsonify({**out, 'collected': n, 'new': new, 'api_calls': calls})
+    except topic_focus.TopicError as e:
+        return jsonify({'error': str(e)}), 400
+    except Exception as e:
+        return jsonify({'error': f'{type(e).__name__}: {e}'}), 500
+    finally:
+        conn.close()
+
+
+@bp.route('/api/newsletter/focus/hidden/<int:hidden_id>', methods=['DELETE'])
+@moderator_required
+def api_focus_restore(hidden_id):
+    """숨긴 토픽 되살리기 — 다음 생성부터 다시 후보가 된다."""
+    import topic_focus
+    conn = _conn()
+    try:
+        if not topic_focus.restore_hidden(conn, hidden_id):
+            return jsonify({'error': '이미 없는 항목입니다.'}), 404
+        return jsonify({'restored': hidden_id})
     finally:
         conn.close()
 

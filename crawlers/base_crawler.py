@@ -5,12 +5,52 @@
 
 from abc import ABC, abstractmethod
 from datetime import datetime
+from hashlib import sha256
+import json
+import re
 import time
+from time import monotonic
 import requests
 from bs4 import BeautifulSoup
 import urllib3
 
 from .ca_bundle import get_ca_bundle
+
+
+def _sample_digest(row):
+    values = [str(row.get(k) or '') for k in ('tender_number', 'title', 'agency', 'url')]
+    values.append(str(row.get('announced_date') or '')[:10])
+    return sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
+
+
+def _transient_error(exc):
+    """접근 거부, 호출 제한, 인증서 오류와 데이터 판독 실패에는 재요청하지 않는다."""
+    if isinstance(exc, requests.exceptions.SSLError):
+        return False
+    if exc.response is not None:
+        return exc.response.status_code in (408, 500, 502, 503, 504)
+    return isinstance(exc, (requests.Timeout, requests.ConnectionError))
+
+
+def listing_session():
+    """목록과 동일한 방식으로 공개 상세를 여는 독립 세션."""
+    session = requests.Session()
+    session.headers.update({
+        'User-Agent': (
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+            '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+        ),
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+        'Accept-Language': 'ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'Connection': 'keep-alive',
+        'Upgrade-Insecure-Requests': '1',
+        'Sec-Fetch-Dest': 'document',
+        'Sec-Fetch-Mode': 'navigate',
+        'Sec-Fetch-Site': 'none',
+        'Sec-Fetch-User': '?1',
+    })
+    return session
 
 
 class BaseCrawler(ABC):
@@ -37,24 +77,11 @@ class BaseCrawler(ABC):
         if not verify_ssl:
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-        self.session = requests.Session()
-        self.session.headers.update({
-            'User-Agent': (
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-                '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
-            ),
-            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-            'Accept-Language': 'ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7',
-            'Accept-Encoding': 'gzip, deflate, br',
-            'Connection': 'keep-alive',
-            'Upgrade-Insecure-Requests': '1',
-            'Sec-Fetch-Dest': 'document',
-            'Sec-Fetch-Mode': 'navigate',
-            'Sec-Fetch-Site': 'none',
-            'Sec-Fetch-User': '?1',
-        })
+        self.session = listing_session()
         self.results = []
+        self.page_checks = []
         self.errors = []
+        self.page_retries = 0
 
     def _init_selenium_driver(self, _retries=2, _retry_wait=5):
         """
@@ -131,6 +158,36 @@ class BaseCrawler(ABC):
             list: 크롤링된 공고 데이터 리스트
         """
 
+    def _get_listing(self, url, *, cancel, until=None, method='GET', retry_bad_request=False,
+                     retry_empty=None, **kwargs):
+        """기관 목록 조회. 일시 오류가 난 페이지만 한 번 다시 읽는다."""
+        read = {'GET': self.session.get, 'POST': self.session.post}[method]
+        for attempt in range(2):
+            if cancel and cancel.is_set():
+                raise ValueError('사용자 중지')
+            if until is not None and monotonic() >= until:
+                raise ValueError('수집 시간 초과')
+            if attempt:
+                self.page_retries += 1
+            try:
+                response = read(url, verify=self.verify_ssl, **kwargs)
+                response.raise_for_status()
+                if (attempt or method != 'GET' or retry_empty is None
+                        or response.status_code != 200 or not retry_empty(response)):
+                    return response
+            except requests.RequestException as exc:
+                repeated_400 = (retry_bad_request and method == 'GET' and exc.response is not None
+                                and exc.response.status_code == 400)
+                if attempt or not (_transient_error(exc) or repeated_400):
+                    raise
+            if cancel:
+                cancel.wait(1)
+            else:
+                time.sleep(1)
+
+    def _use_browser_for_response(self, url, response):
+        return False
+
     def fetch_page(self, url, timeout=30, wait_time=3, retries=1, retry_wait=5):
         """
         페이지 HTML 가져오기. 일시적 오류(4xx/5xx) 발생 시 retry_wait초 후 retries회 재시도.
@@ -147,7 +204,14 @@ class BaseCrawler(ABC):
         """
         last_error = None
         for attempt in range(retries + 1):
+            if attempt:
+                self.page_retries += 1
             try:
+                if not self.use_selenium:
+                    response = self.session.get(url, timeout=timeout, verify=self.verify_ssl)
+                    if self._use_browser_for_response(url, response):
+                        self.use_selenium = True
+                        self.page_retries += 1
                 if self.use_selenium:
                     if not self.driver:
                         self._init_selenium_driver()
@@ -156,8 +220,6 @@ class BaseCrawler(ABC):
                     html = self.driver.page_source
                     return BeautifulSoup(html, 'html.parser')
                 else:
-                    response = self.session.get(
-                        url, timeout=timeout, verify=self.verify_ssl)
                     response.raise_for_status()
 
                     if self.encoding:
@@ -177,6 +239,8 @@ class BaseCrawler(ABC):
 
             except Exception as e:
                 last_error = e
+                if isinstance(e, requests.RequestException) and not _transient_error(e):
+                    break
                 if attempt < retries:
                     print(f"[{self.site_name}] 재시도 {attempt + 1}/{retries} ({retry_wait}초 후): {e}")
                     time.sleep(retry_wait)
@@ -319,10 +383,28 @@ class BaseCrawler(ABC):
             'errors': self.errors
         }
 
+    def record_page(self, page, new, repeated, skipped=0, sample=None, *, unread=0, outside_range=0):
+        """이번 실행의 쪽 이동 증거. 요청 주소·인증키·원문은 남기지 않는다."""
+        check = dict(page=page, rows=new + repeated + skipped, new=new,
+                     repeated=repeated, skipped=skipped)
+        if unread:
+            check['unread'] = unread
+        if outside_range:
+            check['outside_range'] = outside_range
+        if new and isinstance(sample, dict):
+            check['sample_digest'] = _sample_digest(sample)
+            sample = sample.get('tender_number')
+        if new and sample and re.fullmatch(r'[가-힣A-Za-z0-9:_.-]{1,120}', str(sample)):
+            check['sample_id'] = str(sample)
+        self.page_checks.append(check)
+
     def reset(self):
         """결과 및 에러 초기화"""
         self.results = []
         self.errors = []
+        self.page_retries = 0
+        self.pages_read = 0
+        self.page_checks = []
 
     def __del__(self):
         """소멸자 - Selenium 드라이버 정리"""

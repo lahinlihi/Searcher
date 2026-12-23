@@ -6,8 +6,8 @@ from decorators import admin_required, moderator_required
 bp = Blueprint('admin', __name__)
 
 
-def _role_label(role):
-    return {'admin': 'Admin', 'moderator': '관리자', 'user': '일반회원'}.get(role, role)
+def _admin_only():
+    return jsonify({'error': f'{User.ROLE_NAMES["admin"]}만 이 작업을 할 수 있습니다.'}), 403
 
 
 @bp.route('/api/admin/users', methods=['GET'])
@@ -45,7 +45,7 @@ def api_admin_create_user():
         return jsonify({'error': '유효하지 않은 역할입니다.'}), 400
     # 관리자는 user만 생성 가능
     if g.user.role == 'moderator' and role != 'user':
-        return jsonify({'error': '관리자는 일반회원만 생성할 수 있습니다.'}), 403
+        return _admin_only()
     if User.query.filter_by(username=username).first():
         return jsonify({'error': '이미 존재하는 아이디입니다.'}), 409
     user = User(username=username, password_hash=generate_password_hash(password), role=role)
@@ -63,9 +63,9 @@ def api_admin_delete_user(user_id):
         return jsonify({'error': '자기 자신은 삭제할 수 없습니다.'}), 400
     # 관리자는 user만 삭제 가능
     if g.user.role == 'moderator' and user.role != 'user':
-        return jsonify({'error': '관리자는 일반회원만 삭제할 수 있습니다.'}), 403
+        return _admin_only()
     if user.role == 'admin' and User.query.filter_by(role='admin').count() <= 1:
-        return jsonify({'error': '마지막 Admin은 삭제할 수 없습니다.'}), 400
+        return jsonify({'error': f'마지막 {User.ROLE_NAMES["admin"]}는 삭제할 수 없습니다.'}), 400
     db.session.delete(user)
     db.session.commit()
     return jsonify({'message': '삭제되었습니다.'})
@@ -77,7 +77,7 @@ def api_admin_change_password(user_id):
     """비밀번호 변경 — admin: 모두, moderator: user만"""
     user = User.query.get_or_404(user_id)
     if g.user.role == 'moderator' and user.role != 'user':
-        return jsonify({'error': '관리자는 일반회원의 비밀번호만 변경할 수 있습니다.'}), 403
+        return _admin_only()
     data = request.json or {}
     new_pw = data.get('password', '').strip()
     if len(new_pw) < 4:
@@ -99,16 +99,17 @@ def api_admin_change_role(user_id):
     # 관리자 제한: user→moderator 승급만 허용
     if g.user.role == 'moderator':
         if user.role != 'user' or new_role != 'moderator':
-            return jsonify({'error': '관리자는 일반회원을 관리자로 승급하는 것만 가능합니다.'}), 403
+            return _admin_only()
     # 자기 자신의 admin 권한 해제 방지
     if user.id == g.user.id and user.role == 'admin' and new_role != 'admin':
-        return jsonify({'error': '자신의 Admin 권한은 해제할 수 없습니다.'}), 400
+        return jsonify({'error': f'자신의 {User.ROLE_NAMES["admin"]} 권한은 해제할 수 없습니다.'}), 400
     # 마지막 admin 보호
     if user.role == 'admin' and new_role != 'admin' and User.query.filter_by(role='admin').count() <= 1:
-        return jsonify({'error': '마지막 Admin의 역할은 변경할 수 없습니다.'}), 400
+        return jsonify({'error': f'마지막 {User.ROLE_NAMES["admin"]}의 역할은 변경할 수 없습니다.'}), 400
     user.role = new_role
     db.session.commit()
-    return jsonify({'message': f'역할이 {_role_label(new_role)}(으)로 변경되었습니다.', 'role': new_role})
+    target = User.ROLE_NAMES[new_role] + ('로' if new_role == 'admin' else '으로')
+    return jsonify({'message': f'역할이 {target} 변경되었습니다.', 'role': new_role})
 
 
 @bp.route('/api/admin/users/<int:user_id>/nickname', methods=['POST'])
@@ -117,7 +118,7 @@ def api_admin_change_nickname(user_id):
     """닉네임 변경 — admin: 모두, moderator: user만"""
     user = User.query.get_or_404(user_id)
     if g.user.role == 'moderator' and user.role != 'user':
-        return jsonify({'error': '권한 없음'}), 403
+        return _admin_only()
     data = request.json or {}
     nickname = (data.get('nickname') or '').strip()
     user.nickname = nickname if nickname else None
@@ -183,7 +184,7 @@ def api_admin_suspend_user(user_id):
     """회원 정지/복구 — active ↔ suspended 토글"""
     user = User.query.get_or_404(user_id)
     if g.user.role == 'moderator' and user.role != 'user':
-        return jsonify({'error': '권한 없음'}), 403
+        return _admin_only()
     if user.id == g.user.id:
         return jsonify({'error': '자기 자신은 정지할 수 없습니다.'}), 400
     user.status = 'suspended' if user.status == 'active' else 'active'

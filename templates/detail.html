@@ -15,13 +15,22 @@
 {% set _t_lower = tender.title | lower %}
 {% set _ntce_api = extra.get('ntceKindNm', '') | lower %}
 {# 중소벤처 24 여부 — opening_date=접수시작, deadline_date=접수마감으로 쓰임 #}
-{% set is_smb24 = tender.source_site == '중소벤처 24' %}
+{% set is_smb24 = tender.source_site in ('중소벤처 24', '판판대로(중소벤처기업부)') %}
+{% set is_kosmes = tender.source_site == '중소벤처기업진흥공단' %}
 {% set _is_urgent  = '긴급' in _t_lower or '긴급' in _ntce_api %}
 {% set _is_re      = '재공고' in _t_lower or '재입찰' in _t_lower or '재공고' in _ntce_api %}
 {% set _is_modify  = '수정공고' in _t_lower or '정정공고' in _t_lower or '취소공고' in _t_lower
                      or '수정' in _ntce_api or '정정' in _ntce_api or '취소' in _ntce_api %}
 {% set _is_pre = tender.status == '사전규격' %}
+{% set _feed = tender.tender_number.startswith('FEED:') %}
+{% if _feed %}{% set _is_modify = tender.status in ('취소공고', '변경공고') %}{% endif %}
+{% set _closed = tender.application_closed %}
+{% set _purpose = classify_notice(tender.title, tender.status) if classify_notice is defined else '' %}
+{% set _result = tender.status == '결과공고' or _purpose == '결과' %}
+{% set _op_day = tender.source_site == '서울특별시 입찰공고' and tender.opening_date and tender.opening_date.strftime('%H:%M:%S') == '00:00:00' %}
 {% set _is_g2b = '나라장터' in (tender.source_site or '') or 'g2b' in (tender.source_site or '') %}
+{% set _evidence = extra.get('notice_verification') if extra.get('notice_verification') is mapping else {} %}
+{% set _budget = _evidence.get('budget') | int %}
 
 {# 금액: 배정예산(부가세 포함) > 추정가격(부가세 별도) > 수집 금액 #}
 {% set _assign = extra.get('asignBdgtAmt', '') %}
@@ -29,6 +38,7 @@
 {% if _assign and _assign != '0' %}{% set _amt = _assign | int %}{% set _amt_label = '배정예산' %}{% set _amt_note = '부가세 포함' %}
 {% elif _presmpt and _presmpt != '0' %}{% set _amt = _presmpt | int %}{% set _amt_label = '추정가격' %}{% set _amt_note = '부가세 별도' %}
 {% elif tender.estimated_price %}{% set _amt = tender.estimated_price | int %}{% set _amt_label = '금액' %}{% set _amt_note = '' %}
+{% elif _budget > 0 %}{% set _amt = _budget %}{% set _amt_label = '공고 예산' %}{% set _amt_note = '원문 발췌' %}
 {% else %}{% set _amt = 0 %}{% set _amt_label = '금액' %}{% set _amt_note = '' %}{% endif %}
 {% if _amt >= 100000000 %}{% set _amt_text = ('%.1f' | format(_amt / 100000000)) | replace('.0', '') ~ '억' %}
 {% elif _amt >= 10000 %}{% set _amt_text = '{:,}'.format(_amt // 10000) ~ '만원' %}
@@ -36,18 +46,22 @@
 {% else %}{% set _amt_text = '미정' %}{% endif %}
 
 {% set _wd = ['월', '화', '수', '목', '금', '토', '일'] %}
-{% set _dl_label = '의견등록 마감' if _is_pre else ('신청 마감' if is_smb24 else '입찰 마감') %}
-{% set _op_label = '접수 시작' if is_smb24 else ('공개 시작' if _is_pre else '개찰') %}
+{% set _dl_label = '의견등록 마감' if _is_pre else ('신청 마감' if is_smb24 else ('마감' if _feed or tender.source_site == '한국콘텐츠진흥원' else '입찰 마감')) %}
+{% set _op_label = '입찰 게시' if is_kosmes else ('접수 시작' if is_smb24 else ('공개 시작' if _is_pre else '개찰')) %}
 {% set _rgn = extra.get('rgnLmtBidLocplcJdgmBssNm', '') %}
 {% set _ind = extra.get('indstrytyLmtYn', '') == 'Y' %}
 
 {# 서버는 마감일이 없으면 days_left 를 0 으로 넘긴다 — 마감일 유무를 먼저 본다 #}
-{% if tender.deadline_date is none %}{% set _dd_cls = '' %}{% set _dd_top = '마감일' %}{% set _dd_big = '없음' %}
-{% elif is_expired %}{% set _dd_cls = '' %}{% set _dd_top = '마감' %}{% set _dd_big = '지남' %}
-{% elif days_left == 0 %}{% set _dd_cls = 'hs-dd-bad' %}{% set _dd_top = '오늘' %}{% set _dd_big = '마감' %}
-{% elif days_left <= 2 %}{% set _dd_cls = 'hs-dd-bad' %}{% set _dd_top = '마감' %}{% set _dd_big = 'D-' ~ days_left %}
-{% elif days_left <= 7 %}{% set _dd_cls = 'hs-dd-warn' %}{% set _dd_top = '마감' %}{% set _dd_big = 'D-' ~ days_left %}
-{% else %}{% set _dd_cls = '' %}{% set _dd_top = '마감' %}{% set _dd_big = 'D-' ~ days_left %}{% endif %}
+{% if inactive_reason %}{% set _dd_cls = '' %}{% set _dd_top = '공고' %}{% set _dd_big = '취소' if inactive_reason == '취소' else '변경' %}
+{% elif _result %}{% set _dd_cls = '' %}{% set _dd_top = '결과' %}{% set _dd_big = '공고' %}
+{% elif _closed and not is_expired %}{% set _dd_cls = '' %}{% set _dd_top = '접수' %}{% set _dd_big = '종료' %}
+{% elif deadline_record.deadline_date is none %}{% set _dd_cls = '' %}{% set _dd_top = '마감일' %}{% set _dd_big = '확인' %}
+{% else %}
+    {% set _label = format_deadline(deadline_record.deadline_date) %}
+    {% set _dd_cls = '' if is_expired else ('hs-dd-bad' if days_left <= 2 else ('hs-dd-warn' if days_left <= 7 else '')) %}
+    {% set _dd_top = '오늘' if _label == '오늘 마감' else '마감' %}
+    {% set _dd_big = _label.split(' ', 1)[-1] %}
+{% endif %}
 
 <div class="space-y-4 sm:space-y-6">
     <section class="hs-dhero" aria-label="공고 요약">
@@ -58,9 +72,12 @@
                 {% if _is_pre %}<span class="hs-chip hs-chip-pre">사전규격</span>
                 {% elif _is_g2b %}<span class="hs-chip hs-chip-g2b">나라장터 입찰</span>
                 {% else %}<span class="hs-chip hs-chip-other">기타 채널</span>{% endif %}
+                {% if _purpose and not _result %}<span class="hs-chip" title="공고명과 상태를 바탕으로 추정한 유형">{{ _purpose }}</span>{% endif %}
                 {% if _is_urgent %}<span class="hs-chip hs-chip-bad">긴급공고</span>{% endif %}
                 {% if _is_re %}<span class="hs-chip hs-chip-warn">재공고</span>{% endif %}
-                {% if _is_modify %}<span class="hs-chip hs-chip-warn">{{ '취소공고' if '취소' in _t_lower or '취소' in _ntce_api else '수정공고' }}</span>{% endif %}
+                {% if _is_modify %}<span class="hs-chip hs-chip-warn">{{ tender.status if _feed else ('취소공고' if '취소' in _t_lower or '취소' in _ntce_api else '수정공고') }}</span>{% endif %}
+                {% if _result %}<span class="hs-chip">결과공고</span>
+                {% elif tender.application_status %}<span class="hs-chip">수집 당시 {{ tender.application_status }}</span>{% endif %}
                 {% if extra.get('srvceDivNm') %}<span class="hs-chip">{{ extra.get('srvceDivNm') }}</span>{% endif %}
                 {% if extra.get('cntrctCnclsMthdNm') %}<span class="hs-chip">{{ extra.get('cntrctCnclsMthdNm') }}</span>{% endif %}
                 {% if '협상' in extra.get('sucsfbidMthdNm', '') %}<span class="hs-chip">협상에 의한 계약</span>{% endif %}
@@ -68,13 +85,23 @@
             </div>
 
             <h1 class="detail-title hs-dtitle" id="detail-title-text">{{ _clean_title }}</h1>
+            {% if followup %}
+            <div class="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                <strong>관련 공고가 있습니다.</strong> {{ followup.reason }}
+                <a class="hs-link mt-1 block break-words" href="/tender/{{ followup.id }}">{{ followup.title }} 보기 →</a>
+                <p class="mt-1">별도로 게시된 글입니다. 일정과 조건은 해당 글에서 확인하세요.</p>
+            </div>
+            {% endif %}
+            {% if extra.get('title_truncated') %}
+            <p class="mt-2 text-sm text-amber-800">기관 목록에는 제목 일부만 표시됩니다. 전체 제목은 ‘원문 보기’에서 확인하세요.</p>
+            {% endif %}
             <button type="button" onclick="expandDetailTitle()" id="title-expand-btn" class="sm:hidden hs-link" style="border: 0; background: none; padding: 0; font-size: 13px">전체 보기 ▼</button>
 
             <div class="hs-dmeta">
                 {% set ntceInsttNm = extra.get('ntceInsttNm', '') %}
-                <span><strong>{{ tender.demand_agency or tender.agency }}</strong>{% if tender.demand_agency and tender.demand_agency != tender.agency %} <span class="hs-chip" style="margin-left: 4px">실수요</span>{% endif %}</span>
+                <span>{% if _feed and not tender.demand_agency %}기관·게시부서 {% endif %}<strong>{{ tender.demand_agency or tender.agency }}</strong>{% if tender.demand_agency and tender.demand_agency != tender.agency %} <span class="hs-chip" style="margin-left: 4px">실수요</span>{% endif %}</span>
                 {% if ntceInsttNm and ntceInsttNm != (tender.demand_agency or tender.agency) %}<span>공고기관 {{ ntceInsttNm }}</span>{% endif %}
-                <span>공고번호 <span id="tender-number">{{ tender.tender_number }}</span>
+                <span>{{ '수집번호' if tender.tender_number.startswith('FEED:') and not extra.get('notice_number') else '공고번호' }} <span id="tender-number">{{ extra.get('notice_number') or tender.tender_number }}</span>
                     <button type="button" onclick="copyTenderNumber()" class="hs-copy bg-blue-100 text-blue-600">복사</button></span>
                 <span>{{ tender.source_site }}</span>
                 {% if tender.created_at %}<span>수집 {{ tender.created_at.strftime('%Y-%m-%d') }}</span>{% endif %}
@@ -88,15 +115,15 @@
                 </div>
                 <div class="hs-kpi">
                     <div class="hs-kpi-label">{{ _dl_label }}</div>
-                    {% if tender.deadline_date %}
-                    <div class="hs-kpi-value">{{ tender.deadline_date.strftime('%m/%d %H:%M') }}</div>
-                    <div class="hs-kpi-sub">{{ tender.deadline_date.strftime('%Y') }}년 · {{ _wd[tender.deadline_date.weekday()] }}요일</div>
+                    {% if deadline_record.deadline_date %}
+                    <div class="hs-kpi-value">{{ deadline_record.deadline_date.strftime('%m/%d' if deadline_record.deadline_date_only else '%m/%d %H:%M') }}</div>
+                    <div class="hs-kpi-sub">{{ deadline_record.deadline_date.strftime('%Y') }}년 · {{ _wd[deadline_record.deadline_date.weekday()] }}요일{% if deadline_record.deadline_date_only %} · 마감 시각은 원문 확인{% endif %}</div>
                     {% else %}<div class="hs-kpi-value hs-dim">미정</div>{% endif %}
                 </div>
                 <div class="hs-kpi">
                     {% if tender.opening_date %}
                     <div class="hs-kpi-label">{{ _op_label }}</div>
-                    <div class="hs-kpi-value">{{ tender.opening_date.strftime('%m/%d %H:%M') }}</div>
+                    <div class="hs-kpi-value">{{ tender.opening_date.strftime('%m/%d' if _op_day else '%m/%d %H:%M') }}</div>
                     <div class="hs-kpi-sub">{{ _wd[tender.opening_date.weekday()] }}요일</div>
                     {% elif tender.announced_date %}
                     <div class="hs-kpi-label">공고일</div>
@@ -120,9 +147,19 @@
         <aside class="hs-dhero-side" aria-label="판단 도구">
             <div class="hs-panel hs-dside">
                 <div class="hs-dside-dd">
-                    <div class="hs-dd {{ _dd_cls }}" style="width: 72px; height: 72px"><small>{{ _dd_top }}</small><strong>{{ _dd_big }}</strong></div>
+                    <div class="hs-dd {{ _dd_cls }}" style="width: 72px; height: 72px"><small>{{ _dd_top }}</small><strong{% if _dd_big.endswith('일 지남') %} style="font-size: 12px"{% endif %}>{{ _dd_big }}</strong></div>
                     {# 상태 문구 — id 는 detail.js 가 갱신한다 (카운트다운, 사전규격 마감 뒤 본공고 안내) #}
-                    {% if _is_pre and is_expired %}
+                    {% if inactive_reason %}
+                    <div class="hs-dstatus">
+                        <div class="hs-dstatus-title">{{ '취소된 공고입니다.' if inactive_reason == '취소' else '변경 전 공고입니다.' }}</div>
+                        <div class="hs-dstatus-sub">표시된 일정은 이전 기록입니다. 최신 공고를 확인하세요.</div>
+                    </div>
+                    {% elif _result or _closed %}
+                    <div class="hs-dstatus">
+                        <div class="hs-dstatus-title">{{ '결과 발표 공고입니다.' if _result else '기관에서 접수 종료로 표시했습니다.' }}</div>
+                        <div class="hs-dstatus-sub">세부 내용은 원문을 확인하세요.</div>
+                    </div>
+                    {% elif _is_pre and is_expired %}
                     <div id="countdown-banner" class="hs-dstatus">
                         <span id="banner-icon" hidden></span>
                         <div id="banner-content">
@@ -132,72 +169,213 @@
                     </div>
                     {% elif is_expired %}
                     <div id="countdown-banner" class="hs-dstatus">
-                        <div class="hs-dstatus-title">입찰이 마감되었습니다.</div>
+                        <div class="hs-dstatus-title">마감된 공고입니다.</div>
                         <div class="hs-dstatus-sub">종료된 과거 공고입니다.</div>
                     </div>
-                    {% elif tender.deadline_date is none %}
+                    {% elif deadline_record.deadline_date is none %}
                     <div id="countdown-banner" class="hs-dstatus">
-                        <div class="hs-dstatus-title">마감일이 없는 공고</div>
+                        <div class="hs-dstatus-title">{{ extra.get('deadline_note') or '마감일 확인 필요' }}</div>
                         <div class="hs-dstatus-sub">일정은 원문에서 확인하세요.</div>
+                    </div>
+                    {% elif deadline_record.deadline_date_only %}
+                    <div class="hs-dstatus">
+                        <div class="hs-dstatus-title">마감 시각은 원문에서 확인하세요.</div>
+                        <div class="hs-dstatus-sub">수집한 목록에는 날짜만 표시됩니다.</div>
                     </div>
                     {% else %}
                     <div id="countdown-banner" class="hs-dstatus">
-                        <div class="hs-dstatus-title">{{ '사전규격 의견 받는 중' if _is_pre else ('신청 받는 중' if is_smb24 else '입찰 진행 중') }}</div>
+                        <div class="hs-dstatus-title">{{ '사전규격 의견 받는 중' if _is_pre else ('마감 예정' if _feed else ('신청 받는 중' if is_smb24 else '입찰 진행 중')) }}</div>
                         <div class="hs-dstatus-sub">마감까지 <strong id="countdown-text">계산 중…</strong></div>
                     </div>
                     {% endif %}
                 </div>
+                {# 내 검토 상태 — 적합도 근거는 아래 '나와 맞는 정도' 패널에만 둔다 #}
+                <div class="hs-djudge">
+                    {# 검토 결과(5부 이유 칩) — 작은 창에서 자격 가능/불가를 고른다. 내 화면에만 저장된다 #}
+                    <div class="hs-review hs-dj-review">
+                        <span class="hs-dj-l">내 검토</span>
+                        <button type="button" id="review-btn" class="hs-btn" aria-haspopup="dialog" aria-expanded="false" onclick="toggleReviewPop(event)">검토 결과 남기기 ▾</button>
+                        <div id="reason-chips" class="hs-review-pop" role="dialog" aria-label="검토 결과" hidden></div>
+                    </div>
+                </div>
                 {% if tender.url %}
-                <a href="{{ tender.url | safe_url }}" target="_blank" rel="noopener noreferrer" class="hs-btn-primary" style="min-height: 48px; font-size: 15px">{{ '나라장터에서 원문 보기' if _is_g2b else '원문 보기' }}</a>
+                <a href="{{ tender.url | safe_url }}" target="_blank" rel="noopener noreferrer" class="hs-btn-primary" style="min-height: 48px; font-size: 15px">{{ '기관 목록에서 확인' if tender.source_list_only else ('나라장터에서 원문 보기' if _is_g2b else '원문 보기') }}</a>
+                {% if tender.source_list_only %}
+                <p class="text-sm text-gray-600">기관 목록에서 공고명으로 검색하세요.{% if is_kosmes %} 해당 행에서 입찰 일정과 첨부파일을 확인할 수 있습니다.{% endif %}</p>
+                {% endif %}
                 {% endif %}
                 <div style="display: flex; gap: 8px">
                     <button type="button" id="bookmark-btn" onclick="toggleBookmark()" class="hs-btn" style="flex: 1">
                         <span class="bm-icon" aria-hidden="true">☆</span><span class="bm-label">관심공고 담기</span>
                     </button>
-                    <button type="button" onclick="toggleHistory()" class="hs-btn" style="flex: 1; font-weight: 500">과거 이력</button>
+                    <button type="button" onclick="toggleHistory()" id="history-toggle-btn" class="hs-btn" style="flex: 1; font-weight: 500">수행이력 조회</button>
                 </div>
             </div>
 
-            <div class="hs-panel hs-dside">
-                <div style="font-size: 15px; font-weight: 700">나와 맞는 정도</div>
-                {% if relevance_score is not none and relevance_score > 0 %}
-                <div style="display: flex; align-items: baseline; gap: 8px">
-                    <span style="font-size: 32px; font-weight: 700; line-height: 1">{{ '%.1f' | format(relevance_score) }}</span>
-                    <span style="font-size: 13px; color: var(--hs-muted)">적합도 (100점){% if business_type and business_type != '기타' %} · {{ business_type }}{% endif %}</span>
-                </div>
-                {% if score_breakdown %}
-                {# 적합도 = 키워드·유형(100점 환산) — 담은 공고가 5건 이상이면 닮음 점수와 평균. 발주처는 들어가지 않는다 #}
-                <div class="hs-bars">
-                    <div class="hs-bar" title="키워드 {{ '%.1f' | format(score_breakdown.keyword) }} / 45 + 유형 {{ '%.1f' | format(score_breakdown.type) }} / {{ '%g' | format(type_max) }} 을 100점으로 환산"><span>키워드·유형</span><span class="hs-bar-track"><span style="width: {{ [100, score_breakdown.base | round(0)] | min }}%"></span></span><b>{{ '%.1f' | format(score_breakdown.base) }}</b></div>
-                    {% if score_breakdown.case is not none %}
-                    <div class="hs-bar"><span>담은 공고와 닮음</span><span class="hs-bar-track"><span style="width: {{ [100, score_breakdown.case | round(0)] | min }}%"></span></span><b>{{ '%.1f' | format(score_breakdown.case) }}</b></div>
-                    {% endif %}
-                </div>
-                <div style="font-size: 13px; color: var(--hs-muted); line-height: 1.6">
-                    {% if score_breakdown.case is not none %}위 두 점수의 평균입니다.{% else %}키워드·유형 점수입니다.{% endif %}
-                    {% if nearest_case %}<br>가장 닮은 담은 공고: <a class="hs-link" href="/tender/{{ nearest_case.id }}" target="_blank" rel="noopener">{{ nearest_case.title }}</a>{% endif %}
-                </div>
-                {% endif %}
-                {% else %}
-                {% if relevance_score is none %}
-                <div style="font-size: 14px; color: var(--hs-muted)">관심 키워드를 설정하면 점수가 나옵니다. <a href="/filters" class="hs-link">설정</a></div>
-                {% else %}
-                <div style="font-size: 14px; color: var(--hs-muted)">관심 키워드와 사업 유형이 하나도 잡히지 않은 공고입니다 (적합도 0).</div>
-                {% endif %}
-                {% endif %}
-                {# 발주처 표시 — 점수와 별도 #}
-                {% if agency_mark == 'key' %}
-                <div style="font-size: 13px; line-height: 1.6; border-top: 1px solid var(--hs-line); padding-top: 10px"><span class="hs-chip hs-chip-key">중점 발주처</span> 중점으로 등록해 둔 발주처입니다. 적합도에는 들어가지 않습니다.</div>
-                {% elif agency_mark == 'low' %}
-                <div style="font-size: 13px; line-height: 1.6; border-top: 1px solid var(--hs-line); padding-top: 10px"><span class="hs-chip hs-chip-low">후순위 발주처</span> 후순위로 등록해 둔 발주처입니다. 적합도는 그대로이고 목록에서는 아래에 나옵니다.</div>
-                {% endif %}
-                {# 자격 확인 표시 (5부) — 내가 켜 둔 규칙에 걸린 공고. 점수·순서와 별도 #}
-                {% if eligibility_flags %}
-                <div style="font-size: 13px; line-height: 1.6; border-top: 1px solid var(--hs-line); padding-top: 10px"><span class="hs-chip hs-chip-flag">자격 확인 필요: {{ eligibility_flags | map(attribute='label') | join(', ') }}</span> 내가 켜 둔 규칙에 걸린 공고입니다. 공고문의 참가자격을 먼저 확인하세요. <a class="hs-link" href="/filters#reason-rules">규칙 보기</a></div>
-                {% endif %}
-            </div>
         </aside>
     </section>
+
+    {% if partner %}
+    <section id="notice-sources" class="hs-panel text-sm" aria-labelledby="notice-sources-title">
+        <h2 id="notice-sources-title" class="text-base font-semibold">같은 사업의 공고 원문 2곳</h2>
+        {% if tender.deadline_date and partner.deadline_date and not tender.deadline_date_only
+              and not partner.deadline_date_only and tender.deadline_date != partner.deadline_date %}
+        <p class="mt-1 text-sm text-amber-800">출처별 마감 시각이 다릅니다. 신청 전에 발주기관 원문을 확인하세요.</p>
+        {% elif deadline_record.deadline_date and not deadline_record.deadline_date_only %}
+        <p class="mt-1 text-gray-600">마감 시각은 {{ deadline_record.source_site }}에서 확인했습니다.</p>
+        {% endif %}
+        <ul class="mt-3 divide-y divide-gray-200">
+            {% for source in (deadline_record, partner if deadline_record.id == tender.id else tender) %}
+            <li class="flex flex-wrap items-center gap-2 py-3">
+                <div class="min-w-0 flex-1" style="flex-basis: 17rem">
+                    <strong>{{ source.source_site }}</strong>
+                    {% if source.deadline_date %}
+                    <span class="ml-1 text-gray-600">{{ source.deadline_date.strftime('%Y.%m.%d' if source.deadline_date_only else '%Y.%m.%d %H:%M') }}
+                        {%- if source.deadline_date_only %} · 날짜만 확인{% endif %}</span>
+                    {% endif %}
+                    <div class="mt-1 break-words">{{ source.title }}</div>
+                </div>
+                <div class="flex flex-wrap items-center gap-3">
+                    {% if source.id != tender.id %}
+                    <a class="hs-link" href="/tender/{{ source.id }}" aria-label="{{ source.source_site }} 공고 상세와 메모 보기">상세·메모</a>
+                    {% endif %}
+                    {% if source.url %}
+                    <a href="{{ source.url | safe_url }}" class="hs-btn" target="_blank" rel="noopener noreferrer"
+                       aria-label="{{ source.source_site }} 공고 원문 새 창에서 열기">원문 보기 ↗</a>
+                    {% endif %}
+                </div>
+            </li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% endif %}
+
+    {% if _evidence.get('deadline_evidence') or _evidence.get('budget_evidence') or _budget > 0 or _evidence.get('eligibility') %}
+    <section id="notice-evidence" class="hs-panel text-sm" aria-labelledby="notice-evidence-heading">
+        <div class="flex flex-wrap items-center gap-2">
+            <h2 id="notice-evidence-heading" class="text-base font-semibold">공고 원문에서 확인한 내용</h2>
+            {% if _evidence.get('checked_at') %}<span class="text-gray-500">{{ _evidence.checked_at }} 확인</span>{% endif %}
+        </div>
+        <dl class="mt-3 divide-y divide-gray-100">
+            {% for label, excerpt, source, amount in [
+                ('마감', _evidence.get('deadline_evidence'), _evidence.get('deadline_source'), 0),
+                ('예산', _evidence.get('budget_evidence'), _evidence.get('budget_source'), _budget),
+                ('참가 자격', _evidence.get('eligibility'), _evidence.get('eligibility_source'), 0)
+            ] %}
+            {% if excerpt or amount > 0 %}
+            <div class="py-2 sm:flex sm:gap-4">
+                <dt class="shrink-0 font-semibold sm:w-40">{{ label }}
+                    {% if source %}<span class="hs-chip">{{ source }}</span>{% endif %}
+                </dt>
+                <dd class="min-w-0 break-words leading-relaxed">
+                    {% if amount > 0 %}<strong>{{ '{:,}'.format(amount) }}원</strong>{% endif %}
+                    {% if excerpt %}<blockquote class="whitespace-pre-line text-gray-700">{{ excerpt }}</blockquote>{% endif %}
+                </dd>
+            </div>
+            {% endif %}
+            {% endfor %}
+        </dl>
+        {% if _evidence.get('filename') %}<p class="mt-2 break-words text-gray-600">첨부파일 · {{ _evidence.filename }}</p>{% endif %}
+        <p class="mt-2 text-gray-600">공고에서 일부만 발췌했습니다. 신청 전에 원문에서 전체 조건과 변경 사항을 확인하세요.</p>
+    </section>
+    {% endif %}
+
+    {# 나와 맞는 정도 — 히어로 옆이 아니라 아래 전체 폭에 둔다 (옆에 두면 왼쪽 카드 아래가 비었다) #}
+    <section class="hs-panel hs-dfit" id="fit-panel" aria-label="나와 맞는 정도">
+        <div class="hs-dfit-head">
+            <div style="font-size: 15px; font-weight: 700">나와 맞는 정도</div>
+        </div>
+        <div class="hs-dfit-body">
+                    {% if relevance_score is not none and relevance_score > 0 %}
+                    {% set _band = fit_band[0] %}
+                    <div class="hs-fit-top">
+                        <span class="hs-fit-num hs-fit-t-{{ _band }}">{{ '%.1f' | format(relevance_score) }}</span>
+                        <span class="hs-fit-sub">/ 100 · <b class="hs-fit-t-{{ _band }}">{{ fit_band[1] }}</b>{% if business_type and business_type != '기타' %} · {{ business_type }}{% endif %}</span>
+                    </div>
+                    <div class="hs-gauge" role="img" aria-label="적합도 {{ '%.1f' | format(relevance_score) }}점, {{ fit_band[1] }}"><span class="hs-fit-f-{{ _band }}" style="width: {{ [[100, relevance_score] | min, 2] | max }}%"></span></div>
+                    {% if score_breakdown %}
+                    {# 왜 이 점수? — 키워드(0~45)와 사업 유형(내 최고점 기준)을 100점으로 환산하고, 담은 공고가 5건 이상이면 닮음 점수와 평균한다. 발주처는 들어가지 않는다 #}
+                    {% set _kw_pct = [[100, score_breakdown.keyword / 45 * 100] | min, 0] | max %}
+                    {% set _ty_pct = [[100, score_breakdown.type / type_max * 100] | min, 0] | max %}
+                    {% set _kw_b = 'top' if _kw_pct >= 85 else 'good' if _kw_pct >= 65 else 'mid' if _kw_pct >= 45 else 'low' %}
+                    {% set _ty_b = 'top' if _ty_pct >= 85 else 'good' if _ty_pct >= 65 else 'mid' if _ty_pct >= 45 else 'low' %}
+                    {# 접어 둔다 — 점수와 게이지만 먼저 보이고, '왜 이 점수?' 를 누르면 근거가 펴진다 #}
+                    <details class="hs-why-fold">
+                    <summary class="hs-why-sum"><span class="hs-why-title">왜 이 점수?</span><span class="hs-why-hint"></span></summary>
+                    <div class="hs-why">
+                        <div class="hs-why-row">
+                            <span class="hs-why-l">사업 유형</span>
+                            <span class="hs-mini"><span class="hs-fit-f-{{ _ty_b }}" style="width: {{ _ty_pct | round(0) | int }}%"></span></span>
+                            <b>{{ '%g' | format(score_breakdown.type | round(1)) }}<small>/{{ '%g' | format(type_max) }}</small></b>
+                        </div>
+                        <div class="hs-why-note">{% if business_type and business_type != '기타' %}'{{ business_type }}' 유형 — 내가 정해 둔 유형 점수입니다. 내 설정의 최고점({{ '%g' | format(type_max) }}점)이 만점입니다.{% else %}제목에서 사업 유형을 알아내지 못해 유형 점수가 없습니다.{% endif %}</div>
+                        <div class="hs-why-row">
+                            <span class="hs-why-l">키워드</span>
+                            <span class="hs-mini"><span class="hs-fit-f-{{ _kw_b }}" style="width: {{ _kw_pct | round(0) | int }}%"></span></span>
+                            <b>{{ '%g' | format(score_breakdown.keyword | round(1)) }}<small>/45</small></b>
+                        </div>
+                        <div class="hs-why-note">
+                            {% if matched_keywords %}
+                            제목에서 {{ matched_keywords | length }}개가 걸렸습니다. 숫자는 걸린 정도(정확히 맞으면 1, 단어 일부면 0.5~0.75, 핵심 키워드는 2배)입니다.
+                            <span class="hs-why-chips">{% for m in matched_keywords %}<span class="hs-chip{% if m.core %} hs-chip-key{% endif %}">{{ m.keyword }} ×{{ '%g' | format(m.weight) }}{% if m.core %} · 핵심{% endif %}</span>{% endfor %}</span>
+                            {% else %}제목에 걸린 관심 키워드가 없습니다.{% endif %}
+                        </div>
+                        <div class="hs-why-row">
+                            <span class="hs-why-l">담은 공고와 닮음</span>
+                            {% if score_breakdown.case is not none %}
+                            {% set _cs_b = 'top' if score_breakdown.case >= 85 else 'good' if score_breakdown.case >= 65 else 'mid' if score_breakdown.case >= 45 else 'low' %}
+                            <span class="hs-mini"><span class="hs-fit-f-{{ _cs_b }}" style="width: {{ [[100, score_breakdown.case] | min, 0] | max | round(0) | int }}%"></span></span>
+                            <b>{{ '%g' | format(score_breakdown.case | round(1)) }}<small>/100</small></b>
+                            {% else %}
+                            <span class="hs-why-none">아직 반영되지 않음</span>
+                            {% endif %}
+                        </div>
+                        <div class="hs-why-note">
+                            {% if score_breakdown.case is not none %}내가 담은 공고들과 내용이 얼마나 닮았는지입니다.{% if nearest_case %} 가장 닮은 공고: <a class="hs-link" href="/tender/{{ nearest_case.id }}" target="_blank" rel="noopener">{{ nearest_case.title }}</a>{% endif %}
+                            {% else %}관심공고를 5건 이상 담으면 계산됩니다. 그전에는 키워드·유형 점수만 씁니다.{% endif %}
+                        </div>
+                        <div class="hs-why-calc">
+                            (키워드 {{ '%g' | format(score_breakdown.keyword | round(1)) }} + 유형 {{ '%g' | format(score_breakdown.type | round(1)) }}) ÷ 만점 {{ '%g' | format(45 + type_max) }} × 100 = <b>{{ '%.1f' | format(score_breakdown.base) }}</b>
+                            {% if score_breakdown.case is not none %}<br>닮음 {{ '%.1f' | format(score_breakdown.case) }} 과 평균 → <b>{{ '%.1f' | format(relevance_score) }}</b>{% endif %}
+                        </div>
+                    </div>
+                    </details>
+                    {% endif %}
+                    {% else %}
+                    {% if relevance_score is none %}
+                    <div style="font-size: 14px; color: var(--hs-muted)">관심 키워드를 설정하면 점수가 나옵니다. <a href="/filters" class="hs-link">설정</a></div>
+                    {% else %}
+                    <div style="font-size: 14px; color: var(--hs-muted)">관심 키워드와 사업 유형이 하나도 잡히지 않은 공고입니다 (적합도 0).</div>
+                    {% endif %}
+                    {% endif %}
+                    {# 발주처 표시 — 점수와 별도 #}
+                    {% if agency_mark == 'key' %}
+                    <div style="font-size: 13px; line-height: 1.6; border-top: 1px solid var(--hs-line); padding-top: 10px"><span class="hs-chip hs-chip-key">중점 발주처</span> 중점으로 등록해 둔 발주처입니다. 적합도에는 들어가지 않습니다.</div>
+                    {% elif agency_mark == 'low' %}
+                    <div style="font-size: 13px; line-height: 1.6; border-top: 1px solid var(--hs-line); padding-top: 10px"><span class="hs-chip hs-chip-low">후순위 발주처</span> 후순위로 등록해 둔 발주처입니다. 적합도는 그대로이고 목록에서는 아래에 나옵니다.</div>
+                    {% endif %}
+                    {# 자격 확인 표시 (5부) — 내가 켜 둔 규칙에 걸린 공고. 점수·순서와 별도 #}
+                    {% if eligibility_flags %}
+                    <div style="font-size: 13px; line-height: 1.6; border-top: 1px solid var(--hs-line); padding-top: 10px"><span class="hs-chip hs-chip-flag">자격 확인 필요: {{ eligibility_flags | map(attribute='label') | join(', ') }}</span> 내가 켜 둔 규칙에 걸린 공고입니다. 공고문의 참가자격을 먼저 확인하세요. <a class="hs-link" href="/filters#reason-rules">규칙 보기</a></div>
+                    {% endif %}
+        </div>
+    </section>
+
+    <!-- 수행이력 조회 결과 -->
+    <div class="card hidden" id="history-card">
+        <div class="card-header">
+            <div class="flex justify-between items-center flex-wrap gap-2">
+                <div>
+                    <h3 class="card-title">수행이력 조회</h3>
+                    <p class="text-xs text-gray-400 mt-0.5">나라장터 개찰·낙찰·계약 API · 최근 2년 · 공고명 유사검색</p>
+                </div>
+                <span id="history-query-badge" class="hidden text-xs bg-blue-50 border border-blue-200 text-blue-700 px-2 py-1 rounded"></span>
+            </div>
+        </div>
+        <div class="card-body" id="history-body">
+            <p class="text-gray-400 text-sm text-center py-6">버튼을 눌러 이력을 조회하세요.</p>
+        </div>
+    </div>
 
     <div class="card overflow-hidden">
         <div class="card-body">
@@ -210,10 +388,10 @@
                 <div class="flex"><span class="text-gray-500 w-36 flex-shrink-0 text-sm">사전규격 공개일</span>
                     <span class="font-medium text-sm">{{ tender.announced_date.strftime('%Y-%m-%d %H:%M') }}</span></div>
                 {% endif %}
-                {% if tender.deadline_date %}
+                {% if deadline_record.deadline_date %}
                 <div class="flex"><span class="text-gray-500 w-36 flex-shrink-0 text-sm">의견등록 마감일</span>
                     <span class="font-medium text-sm {% if days_left <= 2 and not is_expired %}text-red-600{% elif days_left <= 5 and not is_expired %}text-orange-500{% endif %}">
-                        {{ tender.deadline_date.strftime('%Y-%m-%d %H:%M') }}</span></div>
+                        {{ deadline_record.deadline_date.strftime('%Y-%m-%d %H:%M') }}</span></div>
                 {% endif %}
                 {% if tender.opening_date %}
                 <div class="flex"><span class="text-gray-500 w-36 flex-shrink-0 text-sm">납품(완수) 기한</span>
@@ -363,9 +541,15 @@
                         {# ── 타임라인 매크로 ── #}
                         {# 날짜가 있는 항목: done(완료)·urgent(긴박)·active(진행중)·upcoming(예정)
                            날짜 없는 항목(trow_nodate): 회색 — '해당사항 없음' 의미 #}
-                        {% macro trow(label, dt, is_dl=false, dday=0, sublabel='', is_event=false) %}
+                        {% macro trow(label, dt, is_dl=false, dday=0, sublabel='', is_event=false, start=none) %}
                         {% if dt %}
-                        {% if is_event %}
+                        {% if inactive_reason or _closed or _result %}
+                          {% set st = 'unknown' %}
+                        {% elif start and start > now_dt %}
+                          {% set st = 'upcoming' %}
+                        {% elif (is_dl and deadline_record.deadline_date_only) or (is_event and _op_day) %}
+                          {% set st = 'unknown' %}
+                        {% elif is_event %}
                           {# 순간 이벤트(개찰 등): 완료 or 예정 #}
                           {% set st = 'done' if dt <= now_dt else 'upcoming' %}
                         {% elif is_dl %}
@@ -411,7 +595,7 @@
                                 {% if sublabel %}<span class="text-[10px] text-gray-400 bg-gray-100 px-1.5 py-0.5 rounded">({{ sublabel }})</span>{% endif %}
                                 {% if st == 'done' %}<span class="text-[10px] bg-green-100 text-green-700 px-1.5 py-0.5 rounded font-semibold">완료</span>
                                 {% elif st == 'active' %}<span class="text-[10px] bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded font-bold">진행중</span>
-                                {% elif st == 'urgent' %}<span class="text-[10px] bg-red-100 text-red-700 px-1.5 py-0.5 rounded font-bold">D-{{ dday }}</span>
+                                {% elif st == 'urgent' %}<span class="text-[10px] bg-red-100 text-red-700 px-1.5 py-0.5 rounded font-bold">{{ format_deadline(dt, now_dt) }}</span>
                                 {% elif st == 'upcoming' %}<span class="text-[10px] bg-orange-100 text-orange-700 px-1.5 py-0.5 rounded font-semibold">예정</span>
                                 {% endif %}
                             </div>
@@ -421,7 +605,7 @@
                                 {% elif st == 'urgent' %}text-red-500 font-medium
                                 {% elif st == 'upcoming' %}text-orange-500
                                 {% else %}text-gray-300{% endif %}">
-                                {{ dt.strftime('%Y.%m.%d %H:%M') }}
+                                {{ dt.strftime('%Y.%m.%d' if (is_dl and deadline_record.deadline_date_only) or (is_event and _op_day) else '%Y.%m.%d %H:%M') }}
                             </div>
                         </div>
                         {% endif %}
@@ -447,35 +631,37 @@
                         <div class="relative border-l-2 border-gray-200 ml-[5px] js-timeline">
 
                             {# 1. 공고개시 #}
-                            {{ trow('공고개시', tender.announced_date) }}
+                            {{ trow('공고개시', tender.announced_date, start=tender.announced_date) }}
 
                             {# 2. 현장설명 (있는 경우만) #}
                             {% set _dt = parse_g2b_dt(extra.get('dcmtgOprtnDt', '')) %}
-                            {{ trow('현장설명', _dt, sublabel=extra.get('dcmtgOprtnPlce', '')) }}
+                            {{ trow('현장설명', _dt, start=_dt, sublabel=extra.get('dcmtgOprtnPlce', '')) }}
 
                             {# 3. 입찰참가자격 등록 #}
                             {% set _dt = parse_g2b_dt(extra.get('bidQlfctRgstDt', '')) %}
                             {{ trow('입찰참가자격 등록', _dt) }}
 
                             {# 4. 입찰보증서 접수 (나라장터 표준 단계) #}
-                            {% if extra and tender.deadline_date %}
-                            {{ trow('입찰보증서 접수', tender.deadline_date, is_dl=true, dday=days_left) }}
+                            {% if _is_g2b and extra and deadline_record.deadline_date %}
+                            {{ trow('입찰보증서 접수', deadline_record.deadline_date, is_dl=true, dday=days_left) }}
                             {% endif %}
 
                             {# 5. 제안서 제출 (협상 시) #}
-                            {% if is_negotiated and tender.deadline_date %}
+                            {% if is_negotiated and deadline_record.deadline_date %}
                             {% set _begin = parse_g2b_dt(extra.get('bidBeginDt', '')) %}
-                            {{ trow('제안서 제출', tender.deadline_date, is_dl=true, dday=days_left,
-                                   sublabel=_begin.strftime('%Y.%m.%d %H:%M') + ' 개시' if _begin else '') }}
+                            {{ trow('제안서 제출', deadline_record.deadline_date, is_dl=true, dday=days_left,
+                                   start=_begin, sublabel=_begin.strftime('%Y.%m.%d %H:%M') + ' 개시' if _begin else '') }}
                             {% endif %}
 
                             {# 6. 입찰서 제출 / 중소벤처 24는 신청 접수 마감 #}
                             {% if is_smb24 %}
-                            {{ trow('신청 접수 마감', tender.deadline_date, is_dl=true, dday=days_left) }}
+                            {{ trow('신청 접수 마감', deadline_record.deadline_date, is_dl=true, dday=days_left, start=tender.opening_date) }}
+                            {% elif _feed or tender.source_site == '한국콘텐츠진흥원' %}
+                            {{ trow('접수 마감', deadline_record.deadline_date, is_dl=true, dday=days_left) }}
                             {% else %}
                             {% set _begin = parse_g2b_dt(extra.get('bidBeginDt', '')) %}
-                            {{ trow('입찰서 제출', tender.deadline_date, is_dl=true, dday=days_left,
-                                   sublabel=_begin.strftime('%Y.%m.%d %H:%M') + ' 개시' if _begin else '') }}
+                            {{ trow('입찰서 제출', deadline_record.deadline_date, is_dl=true, dday=days_left,
+                                   start=_begin, sublabel=_begin.strftime('%Y.%m.%d %H:%M') + ' 개시' if _begin else '') }}
                             {% endif %}
 
                             {# 7. 제안서 평가 (협상 시) #}
@@ -495,9 +681,9 @@
 
                             {# 10. 개찰 (순간 이벤트) / 중소벤처 24는 신청 접수 시작일 #}
                             {% if is_smb24 %}
-                            {{ trow('신청 접수 시작', tender.opening_date) }}
+                            {{ trow('신청 접수 시작', tender.opening_date, start=tender.opening_date) }}
                             {% else %}
-                            {{ trow('개찰', tender.opening_date, is_event=true) }}
+                            {{ trow('입찰 게시' if is_kosmes else '개찰', tender.opening_date, is_event=true) }}
                             {% endif %}
                         </div>
                     </div>
@@ -663,17 +849,6 @@
             </div>
             {% endif %}
 
-            <!-- 외부 링크 -->
-            <div class="mt-5 pt-4 border-t flex flex-wrap gap-3 items-center">
-                {% if tender.url %}
-                <a href="{{ tender.url|safe_url }}" target="_blank" class="btn-primary inline-block">
-                    공고 원문 보기 →
-                </a>
-                {% endif %}
-                <button onclick="toggleHistory()" id="history-toggle-btn" class="btn-secondary text-sm">
-                    🔍 수행이력 조회
-                </button>
-            </div>
         </div>
     </div>
 
@@ -814,34 +989,13 @@
     </div>
     {% endif %}
 
-    <!-- 수행이력 조회 결과 -->
-    <div class="card hidden" id="history-card">
-        <div class="card-header">
-            <div class="flex justify-between items-center flex-wrap gap-2">
-                <div>
-                    <h3 class="card-title">수행이력 조회</h3>
-                    <p class="text-xs text-gray-400 mt-0.5">나라장터 공고·개찰·계약 API · 최근 5년 · 공고명 유사검색</p>
-                </div>
-                <span id="history-query-badge" class="hidden text-xs bg-blue-50 border border-blue-200 text-blue-700 px-2 py-1 rounded"></span>
-            </div>
-        </div>
-        <div class="card-body" id="history-body">
-            <p class="text-gray-400 text-sm text-center py-6">버튼을 눌러 이력을 조회하세요.</p>
-        </div>
-    </div>
 
-    <!-- 공유 메모 -->
-    <div class="card">
+    <!-- 공유 메모 — 검토 결과 작은 창이 카드 밖으로 나오므로 넘침을 허용한다 -->
+    <div class="card" style="overflow: visible">
         <div class="card-header">
             <h3 class="card-title">공유 메모</h3>
         </div>
         <div class="card-body space-y-4">
-            {# 이유 칩 (5부) — 검토 결과를 한 번 눌러 남긴다. 계정별이라 나에게만 보인다 #}
-            <div>
-                <div style="font-size: 14px; font-weight: 600; margin-bottom: 4px">검토 결과 남기기 <span style="font-weight: 400; color: var(--hs-muted); font-size: 12px">· 누르면 바로 저장됩니다</span></div>
-                <div id="reason-chips" class="hs-reason-inline" aria-label="이 공고에 남기는 이유"><span style="font-size: 13px; color: var(--hs-muted)">불러오는 중…</span></div>
-                <p style="font-size: 12px; color: var(--hs-muted); margin-top: 6px">이 칩은 나에게만 보이고, 내 화면의 '자격 확인 필요' 규칙을 만드는 데 쓰입니다. 메모는 지금처럼 전원에게 보입니다.</p>
-            </div>
             <!-- 메모 목록 -->
             <div id="memos-list" class="space-y-3"></div>
 
@@ -854,7 +1008,9 @@
                     placeholder="메모를 입력하세요..."></textarea>
                 <div class="flex justify-between items-center mt-2">
                     <span id="memo-char-count" class="text-xs text-gray-400">0 / 1000</span>
-                    <button onclick="submitMemo()" class="btn-primary text-sm">메모 등록</button>
+                    <div class="flex items-center gap-2">
+                        <button onclick="submitMemo()" class="btn-primary text-sm">메모 등록</button>
+                    </div>
                 </div>
                 <p id="memo-error" class="text-xs text-red-600 mt-1 hidden"></p>
             </div>
@@ -1190,11 +1346,6 @@
         <button onclick="history.back()" class="btn-secondary">
             ← 목록으로 돌아가기
         </button>
-        {% if tender.url %}
-        <a href="{{ tender.url|safe_url }}" target="_blank" class="btn-primary">
-            공고 원문 보기 →
-        </a>
-        {% endif %}
     </div>
 </div>
 
@@ -1204,6 +1355,7 @@ const DETAIL = {
     tenderId: {{ tender.id }},
     userId: {{ g.user.id }},
     role: {{ g.user.role|tojson }},
+    roleNames: {{ roles|tojson }},
     isPreSpecExpired: {{ 'true' if (tender.status == '사전규격' and is_expired) else 'false' }},
     // 투찰금액 기준: asignBdgtAmt(부가세 포함, 확인됨) > presmptPrce*1.1(추정) > estimated_price
     {% if extra.get('asignBdgtAmt') and extra.get('asignBdgtAmt') != '0' %}
@@ -1214,8 +1366,26 @@ const DETAIL = {
     basePrice: {{ tender.estimated_price or 0 }},
     {% endif %}
     minBidRate: {{ (extra.get('sucsfbidLwltRate', '') or '88')|tojson }},
-    deadlineIso: "{{ tender.deadline_date.strftime('%Y-%m-%dT%H:%M:%S') if tender.deadline_date else '' }}"
+    deadlineIso: "{{ deadline_record.deadline_date.strftime('%Y-%m-%dT%H:%M:%S') if deadline_record.deadline_date and not deadline_record.deadline_date_only and not inactive_reason and not _closed and not _result else '' }}"
 };
 </script>
+<script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
 <script src="{{ url_for('static', filename='js/detail.js') }}"></script>
+<script>
+(() => {
+    const ref = /^#digest=([A-Za-z0-9_-]{20,100})$/.exec(location.hash);
+    if (!ref || !document.getElementById('detail-title-text')) return;
+    history.replaceState(history.state, '', location.pathname + location.search);
+    // 검사기의 GET 요청과 백그라운드 미리보기는 확인으로 세지 않는다.
+    function recordVisible() {
+        if (document.visibilityState !== 'visible') return;
+        document.removeEventListener('visibilitychange', recordVisible);
+        fetch('/digest/read/' + ref[1] + '/tender/{{ tender.id }}', {
+            method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}', keepalive: true
+        }).catch(() => {});
+    }
+    document.addEventListener('visibilitychange', recordVisible);
+    recordVisible();
+})();
+</script>
 {% endblock %}

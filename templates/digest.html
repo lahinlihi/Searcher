@@ -1,0 +1,88 @@
+{% extends 'base.html' %}
+{% block title %}내 메일 · HIGH-SEARCH{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/digest.css', v='20261221-3') }}">{% endblock %}
+{% block content %}
+<section class="dg dg-setup" aria-labelledby="dg-title">
+    <header class="dg-row">
+        <h1 id="dg-title">내 메일</h1>
+        <span id="dg-state" class="hs-chip">불러오는 중</span>
+    </header>
+    <p class="dg-note">선택한 요일에 정기 수집이 끝나면 새 공고와 뉴스를 한 통으로 보내드립니다. 이미 보낸 항목은 빼고, 새 소식이 없으면 보내지 않습니다.</p>
+    <p id="dg-warning" class="dg-warning" hidden>현재 자동 발송이 준비되지 않았습니다. 설정은 저장할 수 있습니다. 발송 설정은 {{ roles.admin }}에게 문의해 주세요.</p>
+    <p id="dg-message" role="status" aria-live="polite" aria-atomic="true"></p>
+    <fieldset id="dg-controls" disabled>
+        <legend class="hs-sr">개인 메일 설정</legend>
+        <div class="dg-layout">
+            <section class="hs-card dg-email">
+                <div class="dg-row">
+                    <h2><label for="dg-email">받을 이메일</label></h2>
+                    <span id="dg-verified" class="hs-chip"></span>
+                </div>
+                <div class="dg-pair">
+                    <input id="dg-email" type="email" autocomplete="email" maxlength="120" required placeholder="name@example.com" class="hs-input">
+                    <button id="dg-verify" type="button" class="hs-btn">인증번호 받기</button>
+                </div>
+                <div id="dg-code-row" class="dg-pair" hidden>
+                    <label for="dg-code" class="hs-sr">메일로 받은 인증번호</label>
+                    <input id="dg-code" autocomplete="one-time-code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="인증번호 6자리" class="hs-input" required>
+                    <button id="dg-confirm" type="button" class="hs-btn">인증하기</button>
+                </div>
+                <p id="dg-email-hint" class="dg-note">인증하면 내 계정의 이메일로 등록됩니다.</p>
+                <p id="dg-email-status" role="status"></p>
+            </section>
+            <section class="hs-card dg-criteria">
+                <h2>받고 싶은 주제</h2>
+                <p class="dg-note">쉼표나 줄바꿈으로 나눠 쓰면 하나만 맞아도 받습니다. 두 단어가 모두 필요하면 <strong>AI+교육</strong>처럼 적으세요. 한 칸에 최대 10개, 각각 40자까지 가능합니다.</p>
+                {% for kind, title, include, exclude in [
+                    ('news', '뉴스', 'AI+교육, 인재양성', '주가, 인사발령'),
+                    ('tender', '공고', '창업지원, 교육+운영', '청소, 폐기물')
+                ] %}
+                <fieldset class="dg-kind">
+                    <legend>{{ title }}</legend>
+                    <label>포함할 말
+                        <textarea class="hs-input" id="dg-{{ kind }}_keywords" rows="2" placeholder="예) {{ include }}"></textarea>
+                    </label>
+                    <label>뺄 말
+                        <textarea class="hs-input" id="dg-{{ kind }}_exclude" rows="2" placeholder="예) {{ exclude }}"></textarea>
+                    </label>
+                </fieldset>
+                {% endfor %}
+                <p class="dg-note">‘포함할 말’을 비워 둔 항목은 보내지 않습니다. 뉴스 검색어는 회원 정보 없이 네이버에 전달될 수 있으니 민감한 정보는 넣지 마세요.</p>
+                <button id="dg-preview" type="button" class="hs-btn" aria-controls="dg-preview-results">메일 미리보기</button>
+                <div id="dg-preview-results" role="region" aria-label="메일 미리보기" tabindex="-1" hidden></div>
+            </section>
+            <section class="hs-card dg-schedule">
+                <h2>받을 요일</h2>
+                <fieldset>
+                    <legend class="hs-sr">받을 요일</legend>
+                    <div class="dg-days">
+                        {% for label in '월화수목금토일' %}
+                        <label>
+                            <input type="checkbox" name="weekday" value="{{ loop.index0 }}" class="hs-sr" aria-label="{{ label }}요일">
+                            <span>{{ label }}</span>
+                        </label>
+                        {% endfor %}
+                    </div>
+                </fieldset>
+                <div class="dg-cycle">
+                    <span>공고 수집 시작 <span class="dg-note">(한국 시간)</span></span>
+                    <strong id="dg-crawl-times">확인 중</strong>
+                </div>
+                <p class="dg-note">각 수집이 끝나고 신규 공고가 저장되면 회원별로 순서대로 발송합니다. 수집 상황에 따라 메일이 도착하는 시각은 달라집니다.</p>
+                <p class="dg-note">{{ roles.admin }}는 메일 주소와 발송 상태, 준비된 공고 제목, 직접 남긴 수신 확인과 메일에서 공고를 처음 연 시각을 볼 수 있습니다. 구독 중단 후에는 이전 메일의 공고를 새로 열어도 기록되지 않습니다.</p>
+                <label class="dg-consent" id="dg-consent-row">
+                    <input type="checkbox" id="dg-consent">
+                    위 내용에 동의하고 메일을 받겠습니다.
+                </label>
+                <div class="dg-row dg-actions">
+                    <button id="dg-save" type="button" class="hs-btn">설정만 저장</button>
+                    <button id="dg-start" type="button" class="hs-btn-primary">저장하고 신청</button>
+                    <button id="dg-stop" type="button" class="hs-btn" hidden>수신 중단</button>
+                </div>
+                <p id="dg-save-status" role="status"></p>
+            </section>
+        </div>
+    </fieldset>
+</section>
+{% endblock %}
+{% block extra_js %}<script src="{{ url_for('static', filename='js/digest.js', v='20261221-3') }}"></script>{% endblock %}

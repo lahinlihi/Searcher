@@ -3,7 +3,10 @@
 {% block content %}
 <div class="max-w-2xl mx-auto px-4 py-8">
 
-    <h1 class="text-xl font-bold text-gray-800 mb-6">내 계정 정보</h1>
+    <div class="flex items-center justify-between gap-2 mb-6">
+        <h1 class="text-xl font-bold text-gray-800">내 계정 정보</h1>
+        <a href="/digest" class="hs-btn">내 메일</a>
+    </div>
 
     <!-- 메시지 -->
     {% if success %}
@@ -35,13 +38,7 @@
             <div class="flex justify-between items-center py-2 border-b border-gray-50">
                 <span class="text-gray-500">권한</span>
                 <span>
-                    {% if g.user.role == 'admin' %}
-                    <span class="text-xs bg-orange-100 text-orange-700 px-2 py-0.5 rounded font-semibold">Admin</span>
-                    {% elif g.user.role == 'moderator' %}
-                    <span class="text-xs bg-orange-100 text-orange-700 px-2 py-0.5 rounded font-semibold">관리자</span>
-                    {% else %}
-                    <span class="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded font-semibold">일반</span>
-                    {% endif %}
+                    <span class="text-xs {{ 'bg-orange-100 text-orange-700' if is_mod else 'bg-gray-100 text-gray-600' }} px-2 py-0.5 rounded font-semibold">{{ roles[g.user.role] }}</span>
                 </span>
             </div>
             <div class="flex justify-between items-center py-2 border-b border-gray-50">

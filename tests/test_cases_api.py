@@ -141,7 +141,9 @@ def test_similar_section_only_keywordless(user, client, make_tender, make_prefs,
     UserPreference.query.filter_by(user_id=user.id).delete(); db.session.commit()
     make_prefs(user, interest=['교육'])
     cases = _cases(user, make_tender)
-    db.session.add(Bookmark(user_id=user.id, tender_id=_fresh(make_tender, '공공앱 북마크함').id)); db.session.commit()
+    bookmarked = _fresh(make_tender, '공공앱 북마크함')
+    db.session.add(Bookmark(user_id=user.id, tender_id=bookmarked.id))
+    db.session.commit()
     _fresh(make_tender, '공공앱 유지관리 용역')
     _fresh(make_tender, '교육 공공앱 운영')        # 관심 키워드 있음 → 기존 구역에 있으니 제외
     _fresh(make_tender, '건설 감리')               # 사례와 다름 → 점수 낮아 제외
@@ -149,7 +151,8 @@ def test_similar_section_only_keywordless(user, client, make_tender, make_prefs,
     assert body['enabled'] is True and body['cases'] == 6
     titles = [x['title'] for x in body['items']]
     assert titles == ['공공앱 유지관리 용역']
-    assert body['items'][0]['nearest_case']['id'] in {c.id for c in cases} | set()
+    # 비교 대상 6건에는 사용자의 관심 공고도 포함한다.
+    assert body['items'][0]['nearest_case']['id'] in {c.id for c in cases} | {bookmarked.id}
     assert body['items'][0]['case_score'] >= 50
 
 

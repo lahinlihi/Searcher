@@ -255,6 +255,15 @@ def build(conn, run_date=None, statuses=('approved',)):
     if not rows:
         return None
 
+    # 주제 설정을 켠 경우 노출 수만큼만 싣는다 (줄여도 지우지 않는다 — 늘리면 되돌아온다)
+    try:
+        import topic_focus
+        _f = topic_focus.get_focus()
+        if topic_focus.is_active(_f):
+            rows = rows[:_f['count']]
+    except Exception as e:
+        print(f'[뉴스레터] 노출 수 제한 생략: {e}', flush=True)
+
     sections = []
     for r in rows:
         d = dict(r)
@@ -576,7 +585,7 @@ def render_html(data, unsubscribe_url=None, is_test=False, consent_at=None):
 <html lang="ko"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>High-Search {esc(data['run_date'])} {esc(carries)}</title>
+<title>HIGH-SEARCH {esc(data['run_date'])} {esc(carries)}</title>
 </head>
 <body style="margin:0;padding:0;background:{_SURFACE};">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
@@ -611,7 +620,7 @@ def render_html(data, unsubscribe_url=None, is_test=False, consent_at=None):
       {esc(DISCLAIMER)}
     </div>
     <div style="color:#8C99A5;font-size:11px;line-height:1.7;padding-top:8px;">
-      이 메일은 <a href="{esc(base)}" style="color:#8C99A5;text-decoration:underline;">High-Search</a>가 수신을 신청하신 분께 보냅니다{consent}{unsub}
+      이 메일은 <a href="{esc(base)}" style="color:#8C99A5;text-decoration:underline;">HIGH-SEARCH</a>가 수신을 신청하신 분께 보냅니다{consent}{unsub}
     </div>
   </td></tr>
 
@@ -621,9 +630,9 @@ def render_html(data, unsubscribe_url=None, is_test=False, consent_at=None):
 
 
 def subject_for(data):
-    """제목은 누가(High-Search) 언제 무엇을 보내는지만 적는다 — 받는 사람이 발신처를 바로 알아보게.
+    """제목은 누가(HIGH-SEARCH) 언제 무엇을 보내는지만 적는다 — 받는 사람이 발신처를 바로 알아보게.
 
-    예: "[High-Search] 2026.11.26. HR 뉴스 / 입찰동향". 실리지 않은 것은 적지 않는다.
+    예: "[HIGH-SEARCH] 2026.11.26. HR 뉴스 / 입찰동향". 실리지 않은 것은 적지 않는다.
     """
     d = datetime.strptime(data['run_date'], '%Y-%m-%d')
     parts = []
@@ -631,7 +640,7 @@ def subject_for(data):
         parts.append('HR 뉴스')
     if (data.get('tenders') or {}).get('items'):
         parts.append('입찰동향')
-    return f'[High-Search] {d.year}.{d.month:02d}.{d.day:02d}. ' + ' / '.join(parts or ['브리핑'])
+    return f'[HIGH-SEARCH] {d.year}.{d.month:02d}.{d.day:02d}. ' + ' / '.join(parts or ['브리핑'])
 
 
 # ════════════════════════════════════════════════════════════ 발송
@@ -647,7 +656,7 @@ def smtp_config():
         'ssl': bool(_cfg('newsletter.smtp.ssl', preset['ssl'])),
         'user': _cfg('newsletter.smtp.user') or _cfg('email.sender'),
         'password': _cfg('newsletter.smtp.password') or _cfg('email.password'),
-        'from_name': _cfg('newsletter.from_name') or 'High-Search',
+        'from_name': _cfg('newsletter.from_name') or 'HIGH-SEARCH',
         'base_url': (_cfg('newsletter.base_url') or 'https://ht-search.com').rstrip('/'),
     }
 

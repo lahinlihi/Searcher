@@ -22,9 +22,16 @@ REASONS = {
     'like_form':   {'label': '해 본 수행 형태',     'group': 'like'},
     'like_agency': {'label': '발주처 때문에',       'group': 'like'},
     'eligible':    {'label': '자격 가능',           'group': 'eligible'},
+    # 자격은 되지만 들어가지 않기로 한 공고 — 저장할 때 'eligible' 이 함께 들어간다 (normalize)
+    'pass_field':  {'label': '사업영역이 다름',     'group': 'pass'},
+    'pass_budget': {'label': '금액·기간이 안 맞음', 'group': 'pass'},
+    'pass_staff':  {'label': '인력·일정이 안 맞음', 'group': 'pass'},
+    'pass_agency': {'label': '발주처가 맞지 않음',  'group': 'pass'},
+    'pass_etc':    {'label': '기타',                'group': 'pass'},
 }
 _ORDER = {code: i for i, code in enumerate(REASONS)}
 DISMISS_GROUPS = ('ineligible', 'other')      # 제외할 때 받을 수 있는 이유
+PASS_CODES = tuple(c for c, v in REASONS.items() if v['group'] == 'pass')     # '자격 가능 · 참여 안 함' 사유
 
 
 RULE_REASONS = tuple(c for c, v in REASONS.items() if v['group'] == 'ineligible') + ('field',)   # 규칙을 만들 수 있는 이유
@@ -75,6 +82,21 @@ def clean(codes, groups=None):
     return out
 
 
+def normalize(codes):
+    """검토 결과 창이 보낸 이유 목록을 저장 형태로 맞춘다.
+    - 참여 안 함 사유(pass_*)가 있으면 'eligible' 을 함께 넣는다 (자격은 된다는 뜻이라 규칙의 반례로 센다).
+    - 참여 안 함 사유는 하나만 — 여럿이면 나중에 고른 것을 남긴다.
+    - 참여 안 함과 '자격이 안 됨' 사유는 함께 둘 수 없다 (ValueError)."""
+    codes = clean(codes)
+    passes = [c for c in codes if c in PASS_CODES]
+    if not passes:
+        return codes
+    if any(REASONS[c]['group'] == 'ineligible' for c in codes):
+        raise ValueError('참여 안 함은 자격이 안 됨과 함께 고를 수 없습니다.')
+    keep = [c for c in codes if c not in PASS_CODES] + ['eligible', passes[-1]]
+    return sorted(set(keep), key=_ORDER.get)
+
+
 def set_reasons(user_id, tender_id, codes, commit=True):
     """그 계정·그 공고의 이유를 codes 로 통째로 바꾼다 (빈 목록이면 모두 지운다)."""
     from database import db, TenderReason
@@ -93,7 +115,7 @@ def set_dismiss_reasons(user_id, tender_id, codes, commit=True):
     codes = clean(codes, groups=DISMISS_GROUPS)
     kept = [c for c in get_reasons(user_id, [tender_id]).get(tender_id, []) if REASONS[c]['group'] not in DISMISS_GROUPS]
     if any(REASONS[c]['group'] == 'ineligible' for c in codes):
-        kept = [c for c in kept if c != 'eligible']
+        kept = [c for c in kept if c != 'eligible' and c not in PASS_CODES]     # 자격이 안 된다면 참여 안 함도 모순
     set_reasons(user_id, tender_id, codes + kept, commit=commit)
     return codes
 
@@ -349,12 +371,15 @@ def flags(user_id, titles):
 
 
 def attach_flags(user_id, dicts):
-    """공고 dict 목록의 각 항목에 eligibility_flags 를 넣는다 (걸린 것이 없으면 빈 목록).
-    표시만 붙인다 — 적합도와 순서는 건드리지 않는다."""
+    """공고 dict 목록의 각 항목에 eligibility_flags 와 pass_label 을 넣는다 (없으면 빈 목록 / None).
+    pass_label = '자격 가능 · 참여 안 함' 으로 남긴 사유. 표시만 붙인다 — 적합도와 순서는 건드리지 않는다."""
     dicts = [d for d in dicts if isinstance(d, dict)]
     found = flags(user_id, {d.get('id'): d.get('title') for d in dicts}) if dicts else {}
+    mine = get_reasons(user_id, [d['id'] for d in dicts if d.get('id') is not None]) if dicts and user_id is not None else {}
     for d in dicts:
         d['eligibility_flags'] = found.get(d.get('id'), [])
+        p = next((c for c in mine.get(d.get('id'), []) if c in PASS_CODES), None)
+        d['pass_label'] = REASONS[p]['label'] if p else None
 
 
 # ── 예전 메모 되짚기 (5부 36.5) ──────────────────────────────────────────────

@@ -10,7 +10,7 @@
         </div>
         <div class="card-body">
             <p class="text-sm text-gray-600 mb-5">
-                대시보드의 "관심 공고" 탭에 표시할 공고를 필터링합니다.<br>
+                추천공고에 표시할 공고를 선별합니다.<br>
                 <span class="text-xs text-gray-500">관심 키워드 중 하나라도 포함되고, 제외 키워드는 없으며, 금액 범위 조건을 만족하는 공고만 표시됩니다.</span>
             </p>
 
@@ -98,7 +98,7 @@
                 </div>
                 <p class="text-xs text-gray-500 mb-3">
                     발주처는 적합도 점수에 들어가지 않습니다. 등록한 발주처는 목록에서 표시와 순서로만 구분됩니다.<br>
-                    <strong>중점</strong> — 수행 중이거나 관계가 좋아 더 신경 쓸 발주처. 공고에 "중점 발주처"가 표시되고, 대시보드의 '중점 발주처' 탭에 그 발주처의 새 공고가 적합도와 상관없이 모입니다.<br>
+                    <strong>중점</strong> — 수행 중이거나 관계가 좋아 더 신경 쓸 발주처. 공고에 "중점 발주처"가 표시되고, 추천공고의 '중점 발주처' 탭에 그 발주처의 새 공고가 적합도와 상관없이 모입니다.<br>
                     <strong>후순위</strong> — 피하고 싶은 발주처. 숨기지 않고 "후순위 발주처"로 표시해 목록 아래로 보냅니다.<br>
                     이름은 발주기관·수요기관 이름에 들어 있으면 걸립니다(두 글자 이상). 예: "서울특별시"는 "서울특별시교육청"에도 걸립니다.
                 </p>
@@ -144,6 +144,7 @@
             </div>
 
             <button type="button" onclick="saveKeywordFilters()" class="btn-primary">필터 저장</button>
+            <span id="filter-dirty" role="status" class="ml-2 text-sm font-medium text-orange-800" hidden>저장하지 않은 변경이 있습니다</span>
             <span id="filter-save-msg" class="text-xs text-green-600 ml-2 hidden">저장되었습니다.</span>
         </div>
     </div>
@@ -223,6 +224,34 @@ const WEIGHT_OPTIONS = [
 ];
 
 let currentTypeWeights = {};
+let savedFilterState = filterState();
+
+// 필터 저장 대상만 비교한다. 설정이 없는 유형은 화면의 기본값(보통)과 같다.
+function filterState() {
+    return JSON.stringify([
+        currentKeywords, currentExcludeKeywords, [...currentCoreKeywords].sort(),
+        BUSINESS_TYPES.map(bt => Number(currentTypeWeights[bt.name] ?? 25)),
+        readBudgetAmount('budget-min', 'budget-min-unit'),
+        readBudgetAmount('budget-max', 'budget-max-unit'),
+    ]);
+}
+
+function warnUnsavedFilters(event) {
+    event.preventDefault();
+    event.returnValue = true;
+}
+
+function updateFilterDirty() {
+    const dirty = filterState() !== savedFilterState;
+    document.getElementById('filter-dirty').hidden = !dirty;
+    if (dirty) {
+        document.getElementById('filter-save-msg').classList.add('hidden');
+        window.addEventListener('beforeunload', warnUnsavedFilters);
+    } else {
+        window.removeEventListener('beforeunload', warnUnsavedFilters);
+    }
+    return dirty;
+}
 
 function _scoreBadgeCls(weight) {
     if (weight >= 45) return 'bg-blue-700 text-white';
@@ -233,6 +262,7 @@ function _scoreBadgeCls(weight) {
 }
 
 function renderTypeWeightsGrid() {
+    updateFilterDirty();
     const grid = document.getElementById('type-weights-grid');
     if (!grid) return;
     grid.innerHTML = BUSINESS_TYPES.map(bt => {
@@ -274,9 +304,10 @@ async function loadInterestKeywords() {
         currentExcludeKeywords = data.exclude_keywords || [];
         currentCoreKeywords = data.core_keywords || [];
         currentTypeWeights = data.type_weights || {};
+        loadBudgetRangeInputs(data.budget_range || {});
+        savedFilterState = filterState();
         renderKeywordTags();
         renderExcludeKeywordTags();
-        loadBudgetRangeInputs(data.budget_range || {});
         renderTypeWeightsGrid();
     } catch (e) { console.error(e); }
 }
@@ -287,6 +318,7 @@ function escHtml(s) {
 }
 
 function renderKeywordTags() {
+    updateFilterDirty();
     const c = document.getElementById('keywords-tags');
     if (!c) return;
     if (currentKeywords.length === 0) {
@@ -312,6 +344,7 @@ function renderKeywordTags() {
 }
 
 function renderExcludeKeywordTags() {
+    updateFilterDirty();
     const c = document.getElementById('exclude-keywords-tags');
     if (!c) return;
     if (currentExcludeKeywords.length === 0) {
@@ -399,6 +432,7 @@ function formatPrice(p) {
 }
 
 function updateBudgetPreview() {
+    updateFilterDirty();
     const minAmt = readBudgetAmount('budget-min', 'budget-min-unit');
     const maxAmt = readBudgetAmount('budget-max', 'budget-max-unit');
     const preview = document.getElementById('budget-range-preview');
@@ -420,6 +454,7 @@ function clearBudgetRange() {
 }
 
 async function saveKeywordFilters() {
+    const submitted = filterState();
     const minAmt = readBudgetAmount('budget-min', 'budget-min-unit');
     const maxAmt = readBudgetAmount('budget-max', 'budget-max-unit');
     const res = await fetch('/api/interest-keywords', {
@@ -434,10 +469,12 @@ async function saveKeywordFilters() {
         }),
     });
     if (res.ok) {
+        savedFilterState = submitted;
+        if (updateFilterDirty()) return;  // 응답을 기다리는 동안 다시 수정했다.
         const msg = document.getElementById('filter-save-msg');
         msg.classList.remove('hidden');
-        // 1.2초 후 대시보드로 이동 → 변경된 가중치가 즉시 반영된 결과 확인
-        setTimeout(() => { window.location.href = '/'; }, 1200);
+        // 1.2초 후 추천공고로 이동 → 변경된 가중치가 즉시 반영된 결과 확인
+        setTimeout(() => { if (!updateFilterDirty()) window.location.href = '/recommendations'; }, 1200);
     } else {
         const d = await res.json();
         alert('저장 실패: ' + (d.error || '오류'));

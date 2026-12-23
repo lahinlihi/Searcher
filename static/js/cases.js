@@ -99,7 +99,7 @@ function renderVerdict(r) {
     const section = r.section ? SECTION_LABELS[r.section] || r.section : '-';
     let detail = '';
     if (r.rank) {
-        detail = `<p>${safeHtml(section)} 구역, 같은 시점 관심 키워드 통과 공고 ${r.pool}건 중 <b>${r.rank}등</b> (${Number(r.score).toFixed(1)}점, 대시보드에는 15등까지 나옵니다)</p>
+        detail = `<p>${safeHtml(section)} 구역, 같은 시점 관심 키워드 통과 공고 ${r.pool}건 중 <b>${r.rank}등</b> (${Number(r.score).toFixed(1)}점, 추천공고에는 15등까지 나옵니다)</p>
             <table class="text-xs text-gray-600 mt-1"><tbody>
                 <tr><td class="pr-3">키워드·유형 (100점 환산)</td><td class="text-right">${fmtPart(r.breakdown.base)}</td></tr>
                 <tr><td class="pr-3">담은 공고와 닮음</td><td class="text-right">${r.breakdown.case === null || r.breakdown.case === undefined ? '반영 안 함 (사례 5건 미만이거나 벡터 없음)' : fmtPart(r.breakdown.case)}</td></tr>

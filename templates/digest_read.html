@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}받은 메일 확인 · HIGH-SEARCH{% endblock %}
+{% block content %}
+<section class="max-w-2xl mx-auto my-8 bg-white border rounded-lg p-6">
+    <p class="text-sm text-gray-500">내 메일 · {{ mail.day }}</p>
+    <h1 class="text-xl font-bold my-3">메일을 받으셨나요?</h1>
+    <p class="text-sm mb-4">수신 확인과 이 메일을 통해 연 공고는 {{ roles.admin }}에게 표시됩니다.</p>
+    {% if mail.received_at %}
+    <p class="text-green-700">수신 확인을 남겼습니다. {{ mail.received_at }}</p>
+    {% else %}
+    <form method="post"><button class="bg-blue-700 text-white rounded-lg px-4 py-2">메일을 받았습니다</button></form>
+    {% endif %}
+    {% if tenders %}<h2 class="mt-6 font-bold mb-2">이 메일에 담긴 공고</h2>{% endif %}
+    {% for item in tenders %}
+    <a class="block py-3 border-t text-blue-700" href="/digest/read/{{ token }}/tender/{{ item.item_id }}">{{ item.title }} ↗
+        {% if item.opened_at %}<span class="block text-xs text-gray-500">처음 열어본 시각 {{ item.opened_at }}</span>{% endif %}</a>
+    {% endfor %}
+    <a class="inline-block mt-6 text-sm underline" href="/digest">내 메일 설정</a>
+</section>
+{% endblock %}

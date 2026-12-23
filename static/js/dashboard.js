@@ -15,8 +15,12 @@ let currentTab = 'all';
 
 const SECTION_KEY = { pre: 'pre_tenders', urgent: 'urgent_tenders', recent: 'recent_tenders' };
 // 계정마다 따로 둔다 — 같은 브라우저에서 다른 계정으로 들어왔을 때 앞 사람의 점수·표시가 비치지 않게
-const _DASH_CACHE_KEY = 'dashboard_cache_v5_u' + HS_USER_ID;
-try { ['dashboard_cache_v3', 'dashboard_cache_v4'].forEach(k => localStorage.removeItem(k)); } catch (_) { /* 계정 구분 없던 예전 캐시는 지운다 */ }
+const _RECOMMENDATION_CACHE_KEY = 'dashboard_cache_v6_u' + HS_USER_ID;
+try {
+    // 이전 묶음 규칙으로 저장한 추천 목록은 처음 화면에도 쓰지 않는다.
+    const _DASH_CACHE_KEY = 'dashboard_cache_v5_u' + HS_USER_ID;
+    ['dashboard_cache_v3', 'dashboard_cache_v4', _DASH_CACHE_KEY].forEach(k => localStorage.removeItem(k));
+} catch (_) { /* 저장소 사용 불가 */ }
 const _SORT_KEY = 'dashboard_sort';
 let _lastFetchTime = 0;
 
@@ -32,6 +36,10 @@ function _reloadDashboard() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+    const feedbackPanel = document.getElementById('feedback-hidden');
+    feedbackPanel.addEventListener('toggle', () => {
+        if (!feedbackPanel.open) resetFeedbackLimit();
+    });
     // 고른 나열 방식을 기억한다
     try {
         const saved = localStorage.getItem(_SORT_KEY);
@@ -78,72 +86,203 @@ async function loadDismissedIds() {
     try { dismissedIds = new Set(await (await fetch('/api/dismissed/ids')).json()); } catch (e) { /* 무시 */ }
 }
 
+// 탭 전환 중에 제외·복원이 겹치면 마지막 조회만 화면에 반영한다.
+let dashboardRequest = 0;
+let similarRequest = 0;
+let keyRequest = 0;
+
 async function loadDashboardData() {
+    const request = ++dashboardRequest;
     // 저장해 둔 지난 응답을 먼저 보여 주고(끊김 방지), 새 응답이 오면 바꾼다
     try {
-        const cached = localStorage.getItem(_DASH_CACHE_KEY);
-        if (cached) {
-            applyDashboardData(JSON.parse(cached));
-        }
+        const cached = !dashData && localStorage.getItem(_RECOMMENDATION_CACHE_KEY);
+        const data = cached && JSON.parse(cached);
+        if (data?.totals) applyDashboardData(data);  // 0점 공고가 포함된 이전 캐시는 건너뛴다.
     } catch (_) { /* 저장소를 못 쓰면 바로 새 응답 */ }
 
     try {
-        const data = await (await fetch('/api/dashboard?fresh=1')).json();
-        if (data.error) { console.error('Error:', data.error); return; }
+        const res = await fetch(`/api/dashboard?fresh=1&limit=${listLimit}`, {cache: 'no-store'});
+        const data = await res.json();
+        if (request !== dashboardRequest) return;
+        if (!res.ok || data.error) throw new Error(data.error || res.status);
         _lastFetchTime = Date.now();
-        try { localStorage.setItem(_DASH_CACHE_KEY, JSON.stringify(data)); } catch (_) { /* 무시 */ }
+        // 개인별 제외 사유와 근거 사례는 브라우저에 저장하지 않는다.
+        const {feedback_hidden, ...cacheable} = data;
+        try { localStorage.setItem(_RECOMMENDATION_CACHE_KEY, JSON.stringify(cacheable)); } catch (_) { /* 무시 */ }
         applyDashboardData(data);
+        return true;
     } catch (error) {
+        if (request !== dashboardRequest) return;
         console.error('Failed to load dashboard data:', error);
         if (!dashData) document.getElementById('list-caption').textContent = '공고를 불러오지 못했습니다.';
+        return false;
     }
 }
 
 function applyDashboardData(data) {
     dashData = data;
+    if (currentTab in SECTION_KEY || currentTab === 'all') listLimit = Math.min(listLimit, 150);
     includeKeywords = data.include_keywords || [];
     const s = data.summary || {};
     const fmt = n => (n === undefined || n === null) ? '-' : Number(n).toLocaleString('ko-KR');
     document.getElementById('new-today').textContent = fmt(s.new_today);
-    document.getElementById('keyword-match').textContent = fmt(s.keyword_match);
+    document.getElementById('keyword-match').textContent = fmt(includeKeywords.length ? s.keyword_match : 0);
     document.getElementById('pre-announcement').textContent = fmt(s.pre_announcement);
     document.getElementById('deadline-soon').textContent = fmt(s.deadline_soon);
     document.getElementById('total-tenders').textContent = fmt(s.total);
+    renderHiddenRecommendations();
     renderKeywords();
     renderList();
 }
 
+const FEEDBACK_PAGE_SIZE = 10;
+let feedbackLimit = FEEDBACK_PAGE_SIZE;
+const restoring = new Set();
+
+function resetFeedbackLimit() {
+    if (feedbackLimit === FEEDBACK_PAGE_SIZE) return;
+    feedbackLimit = FEEDBACK_PAGE_SIZE;
+    renderHiddenRecommendations();
+}
+
+function showMoreFeedback() {
+    const firstNew = feedbackLimit;
+    feedbackLimit += FEEDBACK_PAGE_SIZE;
+    renderHiddenRecommendations();
+    // 버튼이 아래로 밀려도 키보드 탐색은 방금 펼친 첫 공고에서 이어지게 한다.
+    document.getElementById('feedback-list').children[firstNew]?.querySelector('a')?.focus({preventScroll: true});
+}
+
+function renderHiddenRecommendations() {
+    // 추천, 비슷한 공고, 중점 발주처의 응답 순서와 관계없이 한 공고를 한 번만 보여 준다.
+    const byId = new Map();
+    for (const source of [dashData, similarData, keyData]) {
+        for (const item of source?.feedback_hidden || []) {
+            if (!dismissedIds.has(item.id) && !byId.has(item.id)) byId.set(item.id, item);
+        }
+    }
+    const items = [...byId.values()];
+    const panel = document.getElementById('feedback-hidden');
+    panel.hidden = items.length === 0;
+    if (panel.hidden) {
+        panel.open = false;
+        feedbackLimit = FEEDBACK_PAGE_SIZE;
+    }
+    const total = items.length.toLocaleString('ko-KR');
+    const visible = items.slice(0, feedbackLimit);
+    const remaining = items.length - visible.length;
+    document.getElementById('feedback-count').textContent = total;
+    document.getElementById('feedback-progress').textContent = `전체 ${total}건 중 ${visible.length}건 표시`;
+    const more = document.getElementById('feedback-more');
+    more.hidden = !remaining;
+    more.textContent = remaining ? `${Math.min(FEEDBACK_PAGE_SIZE, remaining)}건 더 보기` : '';
+    const link = (item, style) => `<a class="${style} break-words" href="/tender/${Number(item.id)}" target="_blank" rel="noopener">${safeHtml(item.title)}</a>`;
+    document.getElementById('feedback-list').innerHTML = visible.map(item => `
+        <li class="flex flex-col gap-3 border-t px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div class="min-w-0">
+                <strong>${link(item, 'hs-row-title')}</strong>
+                <p class="mt-2 text-xs text-gray-600">‘${safeHtml(item.reason)}’으로 제외한
+                    ${item.type === 'spec' ? '사전규격과 발주처·제목이 같은 본입찰입니다.' : '두 공고와 제목이 유사합니다.'}</p>
+                <ul class="mt-1 space-y-1 text-xs">${item.examples.map(example => `<li>↳ ${link(example, 'text-slate-600 underline underline-offset-2 hover:text-orange-700')}</li>`).join('')}</ul>
+            </div>
+            <button type="button" class="hs-btn" aria-label="추천 대상에 복원 · ${safeHtml(item.title)}"
+                onclick="restoreRecommendation(${Number(item.id)}, this)" ${restoring.has(item.id) ? 'disabled' : ''}>추천 대상에 복원</button>
+        </li>`).join('');
+}
+
 // 중점 발주처 — 중점으로 등록한 발주처의 아직 안 본 공고 (적합도·관심 키워드와 상관없이)
 async function loadKeyAgencies() {
+    const request = ++keyRequest;
     try {
-        const res = await fetch('/api/dashboard/key-agencies');
+        const res = await fetch(`/api/dashboard/key-agencies?limit=${listLimit}`, {cache: 'no-store'});
         const data = await res.json();
+        if (request !== keyRequest) return;
         if (!res.ok) throw new Error(data.error || res.status);
         keyData = data;
+        if (currentTab === 'key') listLimit = Math.min(listLimit, 150);
     } catch (e) {
+        if (request !== keyRequest) return;
         keyData = { error: true, agencies: [], items: [] };
     }
+    renderHiddenRecommendations();
     updateCounts();
     if (currentTab === 'key') renderList();
 }
 
 async function loadSimilar() {
+    const request = ++similarRequest;
     try {
-        const res = await fetch('/api/cases/similar');
+        const res = await fetch('/api/cases/similar', {cache: 'no-store'});
         const data = await res.json();
+        if (request !== similarRequest) return;
         if (!res.ok) throw new Error(data.error || res.status);
         similarData = data;
     } catch (e) {
+        if (request !== similarRequest) return;
         similarData = { error: true };
     }
+    renderHiddenRecommendations();
     updateCounts();
     if (currentTab === 'similar') renderList();
 }
 
-// 한 번에 볼 공고는 탭마다 15건 — '진짜 중요한 것만' (쪽 넘기기 없이 세로로 본다)
 const MAX_ITEMS = 15;
+let listLimit = MAX_ITEMS;
+let shownRecommendations = [];
 
-function resetPageAndRender() { renderList(); }
+function resetPageAndRender() {
+    listLimit = MAX_ITEMS;
+    shownRecommendations = [];
+    renderList();
+}
+
+function hasMoreRecommendations(data) {
+    if (currentTab === 'all') return Object.values(data?.has_more || {}).some(Boolean);
+    return data?.has_more?.[currentTab === 'key' ? 'items' : SECTION_KEY[currentTab]];
+}
+
+async function showMoreRecommendations() {
+    const button = document.getElementById('recommendations-more');
+    if (button.disabled || button.hidden) return;
+    const tab = currentTab;
+    const key = tab === 'key';
+    const data = key ? keyData : dashData;
+    const sections = key ? ['items'] : Object.values(SECTION_KEY);
+    const offset = Math.max(...sections.map(name => data[name]?.length || 0));
+    button.disabled = true;
+    try {
+        // 전체 탭은 세 구역에서 각각 다음 순위까지 받아 기존 방식으로 합친다.
+        if (hasMoreRecommendations(data) && (offset < listLimit + MAX_ITEMS || _tabItems(tab).length <= listLimit)) {
+            const path = key ? '/api/dashboard/key-agencies?' : '/api/dashboard?fresh=1&';
+            const res = await fetch(`${path}offset=${offset}&limit=${MAX_ITEMS}`, {cache: 'no-store'});
+            const page = await res.json();
+            if (tab !== currentTab || data !== (key ? keyData : dashData)) return;
+            if (!res.ok || page.error) throw new Error(res.status);
+            for (const name of sections) {
+                const seen = new Set((data[name] || []).map(t => t.id));
+                data[name] = [...(data[name] || []), ...(page[name] || []).filter(t => !seen.has(t.id))];
+            }
+            data.has_more = page.has_more;
+        }
+        listLimit += MAX_ITEMS;
+        renderList();
+    } catch (_) {
+        document.getElementById('feedback-status').textContent = '공고를 더 불러오지 못했습니다. 다시 시도해 주세요.';
+    } finally {
+        button.disabled = false;
+    }
+}
+
+function recommendationItems(data) {
+    const items = _tabItems(currentTab);
+    document.getElementById('recommendations-more').hidden = items.length <= listLimit && !hasMoreRecommendations(data);
+    // 더 보기에서는 이미 읽던 순서를 남기고 다음 순위 묶음 안에서만 정렬한다.
+    const remaining = new Set(items);
+    const kept = shownRecommendations.filter(t => remaining.delete(t));
+    const batch = kept.length ? [...remaining].slice(0, listLimit - kept.length) : items;
+    shownRecommendations = kept.concat(_sorted(batch)).slice(0, listLimit);
+    return shownRecommendations;
+}
 
 // ── 읽은 공고 선반 — 열어 본 공고는 목록에서 바로 빠져 여기로 온다 ─────────────
 let justReadId = null;
@@ -223,7 +362,7 @@ function setTab(tab) {
         b.classList.toggle('active', on);
         b.setAttribute('aria-selected', String(on));
     });
-    renderList();
+    resetPageAndRender();
 }
 
 function _visible(items) {
@@ -274,15 +413,21 @@ function _sorted(items) {
 
 function updateCounts() {
     if (dashData) {
-        ['pre', 'urgent', 'recent'].forEach(s => { document.getElementById('cnt-' + s).textContent = _sectionItems(s).length; });
-        document.getElementById('cnt-all').textContent = Math.min(MAX_ITEMS, _tabItems('all').length);
+        let total = 0;
+        for (const [tab, name] of Object.entries(SECTION_KEY)) {
+            const count = includeKeywords.length ? dashData.totals?.[name] ?? _sectionItems(tab).length : 0;
+            document.getElementById('cnt-' + tab).textContent = count;
+            total += count;
+        }
+        document.getElementById('cnt-all').textContent = total;
     }
+    const emptyCount = dashData && !includeKeywords.length ? 0 : '';
     const rc = document.getElementById('cnt-recent_viewed');
-    rc.textContent = recentData && recentData.items ? _readItems().length : '';
+    rc.textContent = recentData && recentData.items ? _readItems().length : emptyCount;
     const key = document.getElementById('cnt-key');
-    key.textContent = keyData && keyData.agencies && keyData.agencies.length ? _tabItems('key').length : '';
+    key.textContent = keyData?.agencies?.length ? keyData.totals?.items ?? _tabItems('key').length : emptyCount;
     const sim = document.getElementById('cnt-similar');
-    sim.textContent = similarData && similarData.enabled ? _tabItems('similar').length : '';
+    sim.textContent = similarData && similarData.enabled ? _tabItems('similar').length : emptyCount;
 }
 
 // 요약 칸 — 사이트의 목적은 "공고가 나자마자 맞는 사업을 찾아 미리 준비"다.
@@ -319,6 +464,7 @@ function renderList() {
     renderShelf();
     const list = document.getElementById('hs-list');
     const cap = document.getElementById('list-caption');
+    document.getElementById('recommendations-more').hidden = true;
 
     if (currentTab === 'similar') {
         renderToday([]);
@@ -350,7 +496,7 @@ function renderList() {
         }
         // 모든 중점 발주처의 공고를 한데 모아 적합도 높은 순으로 (서버가 준 순서). 점수가 낮아도 빠지지 않는다.
         // 본 목록과 달리 여기서는 발주처 이름이 중요하므로 줄마다 등록한 이름을 칩으로 보여 준다
-        const items = _sorted(_tabItems('key')).slice(0, MAX_ITEMS);
+        const items = recommendationItems(keyData);
         const names = keyData.agencies.slice(0, 4).join(', ') + (keyData.agencies.length > 4 ? ` 외 ${keyData.agencies.length - 4}곳` : '');
         cap.textContent = `${items.length}건 · 중점 발주처(${names})의 아직 안 본 공고 · 관심 키워드와 상관없이 모아 적합도 높은 순으로`;
         list.innerHTML = items.length
@@ -375,15 +521,17 @@ function renderList() {
         return;
     }
 
-    const items = _sorted(_tabItems(currentTab)).slice(0, MAX_ITEMS);
-    const total = items.length;
-    renderToday(items);
-    if (!includeKeywords.length && currentTab !== 'recent') {
+    if (!includeKeywords.length) {
+        document.getElementById('hs-today').hidden = true;
         cap.textContent = '';
         list.innerHTML = '<li class="hs-empty">관심 키워드를 <a href="/filters" class="hs-link">설정</a>하면 맞는 공고를 보여 드립니다.</li>';
         return;
     }
-    cap.textContent = currentTab === 'all' ? `아직 안 본 맞는 공고 중 상위 ${total}건`
+    const items = recommendationItems(dashData);
+    const total = items.length;
+    renderToday(items);
+    const allShown = document.getElementById('recommendations-more').hidden;
+    cap.textContent = currentTab === 'all' ? (allShown ? `아직 안 본 맞는 공고 ${total}건 (전부)` : `아직 안 본 맞는 공고 중 상위 ${total}건`)
         : currentTab === 'pre' ? `${total}건 · 사전규격은 본 공고보다 먼저 나와, 가장 일찍 준비할 수 있는 단계입니다`
         : `${total}건`;
     list.innerHTML = items.length
@@ -410,6 +558,66 @@ function dismissTender(tenderId, btn) {
     hsOpenReasonPicker(btn, { title: '왜 제외하나요? (하나 누르면 제외됩니다)', onPick: reasons => _dismissWithReasons(tenderId, btn, reasons) });
 }
 
+async function refreshRecommendations() {
+    // 저장 전의 추천 목록을 다시 보여주지 않는다.
+    try { localStorage.removeItem(_RECOMMENDATION_CACHE_KEY); } catch (_) { /* 무시 */ }
+    const [updated] = await Promise.all([loadDashboardData(), loadSimilar(), loadKeyAgencies()]);
+    if (updated === false || similarData?.error || keyData?.error) {
+        document.getElementById('feedback-status').textContent = '저장했지만 목록을 불러오지 못했습니다. 새로고침해 주세요.';
+    }
+}
+
+async function restoreRecommendation(id, button) {
+    if (button.disabled || restoring.has(id)) return;
+    restoring.add(id);
+    button.disabled = true;
+    const status = document.getElementById('feedback-status');
+    status.textContent = '';
+    try {
+        const response = await fetch(`/api/tenders/${id}/recommendation-override`, {method: 'PUT'});
+        if (!response.ok || (await response.json()).ok !== true) throw new Error(response.status);
+    } catch (_) {
+        status.textContent = '복원하지 못했습니다. 다시 시도해 주세요.';
+        button.disabled = false;
+        restoring.delete(id);
+        if (!button.isConnected) renderHiddenRecommendations();
+        return;
+    }
+    restoring.delete(id);
+    for (const source of [dashData, similarData, keyData]) {
+        if (source?.feedback_hidden) source.feedback_hidden = source.feedback_hidden.filter(item => item.id !== id);
+    }
+    renderHiddenRecommendations();
+    status.textContent = '추천 대상에 복원했습니다. 읽음 여부와 추천 순위는 그대로 적용됩니다.';
+    await refreshRecommendations();
+}
+
+let dismissTimer;
+
+function showDismissUndo(tenderId) {
+    const notice = document.getElementById('dismiss-notice');
+    const undo = document.getElementById('dismiss-undo');
+    clearTimeout(dismissTimer);
+    notice.hidden = false;
+    undo.disabled = false;
+    dismissTimer = setTimeout(() => { notice.hidden = true; }, 6000);
+    undo.onclick = async function restore() {
+        if (undo.disabled) return;
+        undo.disabled = true;
+        try {
+            const res = await fetch(`/api/tenders/${tenderId}/dismiss`, {method: 'DELETE'});
+            if (!res.ok || (await res.json()).dismissed !== false) throw new Error(res.status);
+        } catch (_) {
+            if (undo.onclick === restore) undo.disabled = false;
+            document.getElementById('feedback-status').textContent = '복원하지 못했습니다. 다시 시도해 주세요.';
+            return;
+        }
+        if (undo.onclick === restore) notice.hidden = true;
+        dismissedIds.delete(tenderId);
+        await refreshRecommendations();
+    };
+}
+
 async function _dismissWithReasons(tenderId, btn, reasons) {
     const row = btn.closest('.hs-row');
     if (row) { row.style.transition = 'opacity .25s'; row.style.opacity = '0.35'; }
@@ -418,9 +626,13 @@ async function _dismissWithReasons(tenderId, btn, reasons) {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reasons }) });
         if (!res.ok) throw new Error(res.status);
         dismissedIds.add(tenderId);
-        setTimeout(() => { if (row) row.remove(); updateCounts(); }, 200);
+        showDismissUndo(tenderId);
+        document.getElementById('feedback-status').textContent = '';
+        renderList();
+        await refreshRecommendations();
     } catch (e) {
         if (row) row.style.opacity = '1';
+        document.getElementById('feedback-status').textContent = '제외하지 못했습니다. 다시 시도해 주세요.';
         console.error(e);
     }
 }

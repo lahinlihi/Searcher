@@ -15,14 +15,24 @@ function hsPrice(won) {
 }
 
 // 마감: days_left(서버 계산) 기준. 오늘~2일 빨강, 3~7일 주황, 그 이상 회색
-function hsDday(t) {
-    const d = (t && t.days_left !== undefined) ? t.days_left : null;
-    if (d === null || d === undefined) return { cls: '', top: '마감일', big: '없음', label: '마감 미정' };
-    if (d < 0)  return { cls: '', top: '마감', big: '지남', label: '마감 지남' };
+function hsInactive(t) {
+    if (t && (t.inactive_reason === '취소' || t.status === '취소공고' || t.status === '취소')) return '취소';
+    return t && t.inactive_reason === '이전 공고' ? '이전 공고' : '';
+}
+const hsDateKst = new Intl.DateTimeFormat('sv-SE', {timeZone: 'Asia/Seoul'});
+function hsDday(t, now = new Date()) {
+    const inactive = hsInactive(t);
+    if (inactive) return { cls: '', top: '공고', big: inactive === '취소' ? '취소' : '변경', label: inactive };
+    if (t && (t.status === '결과공고' || t.notice_kind === '결과')) return { cls: '', top: '결과', big: '공고', label: '결과공고' };
+    // 정렬·필터의 days_left는 바꾸지 않고 표시할 때만 달력 날짜를 비교한다.
+    const date = Date.parse(t?.deadline_date?.slice(0, 10));
+    const d = Number.isFinite(date) ? (date - Date.parse(hsDateKst.format(now))) / 86400000 : t?.days_left;
+    if (t?.application_closed && !(d < 0)) return { cls: '', top: '접수', big: '마감', label: '접수 종료' };
+    if (d == null) return { cls: '', top: '마감일', big: '없음', label: '마감 미정' };
+    if (d < 0) return { cls: '', top: '마감', big: `${-d}일 지남`, label: `마감 ${-d}일 지남` };
     if (d === 0) return { cls: 'hs-dd-bad', top: '오늘', big: '마감', label: '오늘 마감' };
-    if (d <= 2) return { cls: 'hs-dd-bad', top: '마감', big: 'D-' + d, label: 'D-' + d };
-    if (d <= 7) return { cls: 'hs-dd-warn', top: '마감', big: 'D-' + d, label: 'D-' + d };
-    return { cls: '', top: '마감', big: 'D-' + d, label: 'D-' + d };
+    const label = 'D-' + d;
+    return { cls: d <= 2 ? 'hs-dd-bad' : d <= 7 ? 'hs-dd-warn' : '', top: '마감', big: label, label };
 }
 
 // 신규: 최근 24시간 안에 새로 수집된 공고. created_at 은 UTC 로 저장된다 (표준시 표기가 없으면 UTC 로 읽는다)
@@ -112,11 +122,14 @@ function hsEsc(v) {
 }
 // 내가 켜 둔 규칙에 걸린 공고의 표시. 표시만 붙는다 — 적합도와 순서는 그대로다.
 function hsFlagChip(t) {
+    // '자격 가능 · 참여 안 함' 으로 남긴 공고는 회색 배지를 하나 더 붙인다 (표시만 — 적합도·순서는 그대로)
+    const pass = t && t.pass_label
+        ? `<span class="hs-chip hs-chip-pass" title="자격은 되지만 들어가지 않기로 한 공고입니다 — 적합도와 순서는 그대로입니다">참여 안 함: ${hsEsc(t.pass_label)}</span>` : '';
     const flags = t && t.eligibility_flags;
-    if (!flags || !flags.length) return '';
-    return `<span class="hs-chip hs-chip-flag" title="내가 켜 둔 규칙에 걸린 공고입니다 — 적합도와 순서는 그대로입니다">자격 확인 필요: ${flags.map(f => hsEsc(f.label)).join(', ')}</span>`;
+    if (!flags || !flags.length) return pass;
+    return `<span class="hs-chip hs-chip-flag" title="내가 켜 둔 규칙에 걸린 공고입니다 — 적합도와 순서는 그대로입니다">자격 확인 필요: ${flags.map(f => hsEsc(f.label)).join(', ')}</span>` + pass;
 }
-const HS_REASON_GROUP_LABEL = { ineligible: '자격이 안 됨', other: '그 밖의 이유', like: '담는 이유', eligible: '검토 결과' };
+const HS_REASON_GROUP_LABEL = { ineligible: '자격이 안 됨', other: '그 밖의 이유', like: '담는 이유', eligible: '검토 결과', pass: '참여 안 함' };
 // 이유 칩 버튼들 (groups 에 든 묶음만, 묶음 순서대로)
 function hsReasonPickerHtml(options, groups) {
     return groups.map(g => {
@@ -191,11 +204,11 @@ function renderTenderRow(t, opts) {
         ? `<button type="button" class="hs-icon-btn" aria-label="관심없음 — 목록에서 숨기기" title="관심없음" onclick="dismissTender(${t.id}, this)">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
            </button>` : '';
-    const expired = t.days_left !== null && t.days_left !== undefined && t.days_left < 0;
+    const expired = hsInactive(t) || t.application_closed || t.notice_kind === '결과' || (t.days_left !== null && t.days_left !== undefined && t.days_left < 0);
     const announced = (opts.announced && t.announced_date) ? `<span>공고 ${safeHtml(String(t.announced_date).substring(5, 10))}</span>` : '';
     const memo = t.memo_count > 0 ? `<span class="hs-chip" title="팀 메모 ${t.memo_count}개">메모 ${t.memo_count}</span>` : '';
     const origin = (opts.origin && t.url && typeof safeUrl === 'function')
-        ? `<a class="hs-link" href="${safeUrl(t.url)}" target="_blank" rel="noopener noreferrer">원문</a>` : '';
+        ? `<a class="hs-link" href="${safeUrl(t.url)}" target="_blank" rel="noopener noreferrer">${t.source_list_only ? '기관 목록' : '원문'}</a>` : '';
     return `<li class="hs-row${expired ? ' hs-row-expired' : ''}" data-id="${t.id}">
         <div class="hs-score" style="${hsScoreStyle(score)}" title="${safeHtml(scoreTip)}" aria-label="${safeHtml(scoreTip)}">
             <small>적합도</small><strong data-score="${t.id}">${score === null ? '-' : score.toFixed(1)}</strong>
@@ -203,8 +216,9 @@ function renderTenderRow(t, opts) {
         <div class="hs-row-body">
             <a class="hs-row-title" href="/tender/${t.id}" target="_blank" rel="noopener" title="${safeHtml(title)}">${badges}${titleHtml}</a>
             <div class="hs-row-line2">
-                ${hsIsNew(t) ? '<span class="hs-chip hs-chip-new">신규</span>' : ''}
-                <span class="hs-chip ${kind.cls}">${kind.label}</span>
+                ${!expired && hsIsNew(t) ? '<span class="hs-chip hs-chip-new">신규</span>' : ''}
+                ${kind.key !== 'other' || !t.notice_kind ? `<span class="hs-chip ${kind.cls}">${kind.label}</span>` : ''}
+                ${t.notice_kind && !(kind.key === 'g2b' && t.notice_kind === '입찰·용역') ? `<span class="hs-chip hs-chip-other" title="공고명과 상태로 추정한 유형">${safeHtml(t.notice_kind)}</span>` : ''}
                 <span class="hs-row-agency">${safeHtml(hsAgency(t))}</span>
                 <b class="hs-row-price${t.estimated_price ? '' : ' none'}">${hsPrice(t.estimated_price)}</b>
                 ${type ? `<span>${safeHtml(type)}</span>` : ''}

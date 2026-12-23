@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}대시보드 - HIGH-SEARCH{% endblock %}
+{% block title %}추천공고 - HIGH-SEARCH{% endblock %}
 
 {% block content %}
 <div class="hs-dash">
@@ -25,6 +25,9 @@
             </button>
         </div>
 
+        <div class="flex flex-wrap gap-x-4 gap-y-2 text-sm">
+            <a class="hs-link" href="/search?unknown_deadline=1">마감일 확인 필요 →</a>
+        </div>
         <details id="side-more" class="hs-side-more" open>
         <summary class="hs-side-more-btn">관심 키워드 · 필터</summary>
         <div>
@@ -58,6 +61,24 @@
 
         <div id="hs-today" class="hs-today" hidden></div>
 
+        <details id="feedback-hidden" class="hs-card text-sm" hidden>
+            <summary class="cursor-pointer px-4 py-3 font-semibold">제외 성향으로 숨긴 공고 <span id="feedback-count">0</span>건</summary>
+            <p class="px-4 pb-3 text-xs leading-relaxed text-gray-600">
+                공고를 열면 읽음으로 기록됩니다. 복원해도 읽음 여부와 추천 순위에 따라 바로 보이지 않을 수 있습니다.
+            </p>
+            <ul id="feedback-list"></ul>
+            <div class="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2">
+                <span id="feedback-progress" class="text-xs text-gray-600" role="status"></span>
+                <button type="button" id="feedback-more" class="hs-link py-2 font-semibold" aria-controls="feedback-list" onclick="showMoreFeedback()" hidden>더 보기</button>
+            </div>
+        </details>
+        <p id="feedback-status" role="status" class="empty:hidden text-sm text-gray-700"></p>
+
+        <div id="dismiss-notice" role="status" hidden
+             class="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 whitespace-nowrap rounded-lg bg-gray-800 px-4 py-3 text-sm text-white shadow-lg">
+            제외했습니다. <button type="button" id="dismiss-undo" class="ml-2 font-semibold underline">되돌리기</button>
+        </div>
+
         <div class="hs-toolbar">
             <span id="list-caption">불러오는 중…</span>
             <label for="dash-sort" class="hs-sr">정렬</label>
@@ -70,6 +91,8 @@
         </div>
 
         <ul id="hs-list" class="hs-list"></ul>
+        <button type="button" id="recommendations-more" class="hs-link w-full py-2 font-semibold" aria-controls="hs-list"
+                onclick="showMoreRecommendations()" hidden>더 보기</button>
     </section>
 </div>
 {% endblock %}
@@ -84,5 +107,5 @@ function gotoSearch(filter) {
 </script>
 <script>const HS_USER_ID = {{ g.user.id }};</script>
 <script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
-<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+<script src="{{ url_for('static', filename='js/dashboard.js', v='20261216-1') }}"></script>
 {% endblock %}

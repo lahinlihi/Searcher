@@ -1,0 +1,113 @@
+/* 운영 탭 공통 목록 */
+.qc {
+    color: var(--hs-ink);
+    font-size: 14px;
+    line-height: 1.55;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+}
+.qc-flex { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.qc h1 { margin-right: auto; font-size: 22px; font-weight: 700; }
+.qc h2, .qc-title { font-size: 16px; font-weight: 700; }
+.qc .hs-input { min-width: 0; max-width: 100%; min-height: 42px; }
+.qc .hs-btn { min-height: 42px; padding-inline: 12px; }
+.qc summary { width: fit-content; cursor: pointer; font-weight: 600; }
+.qc-meta { font-size: 13px; color: var(--hs-muted); }
+.qc .qc-bad { color: var(--hs-bad); }
+.qc-empty { padding-block: 48px; color: var(--hs-muted); text-align: center; }
+.qc-guide { margin: 10px 0 18px; color: var(--hs-muted); }
+.qc-guide p { margin-top: 4px; }
+.qc-filters { padding: 10px 0; border-bottom: 2px solid var(--hs-ink); }
+.qc-filters .hs-input { flex: 1 1 auto; }
+.qc-filters #qc-site { flex-basis: 100%; }
+.qc-filters label { min-height: 42px; cursor: pointer; }
+.qc-filters input[type=checkbox] { width: 17px; height: 17px; accent-color: var(--hs-brand-ink); }
+#qc-count { margin-left: auto; font-size: 13px; font-weight: 600; }
+#qc-message:not(:empty) { padding-block: 14px; font-weight: 600; }
+#qc-list, .qc-detail { scroll-margin-top: 120px; }
+.qc-pager { justify-content: center; gap: 16px; padding-block: 16px; }
+.qc-links { gap: 4px 12px; align-items: baseline; }
+.qc-links .hs-link { white-space: nowrap; font-weight: 600; }
+.qc-title:hover { color: var(--hs-brand-ink); text-decoration: underline; }
+
+/* 기관별 기록과 전체 기록을 같은 순서로 비교한다. */
+#qc-overview { margin-top: 18px; padding: 16px; background: var(--hs-surface); border-radius: var(--hs-r-m); }
+.qc-rates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 20px; }
+.qc-rate { display: grid; align-content: start; font-size: 13px; }
+.qc-rate strong { font-size: 16px; line-height: 1.4; }
+#qc-overview .qc-rate strong { font-size: 24px; }
+.qc-rate progress {
+    display: block; width: 100%; height: 4px; margin: 4px 0;
+    border: 0; border-radius: 2px; overflow: hidden;
+    appearance: none; background: var(--hs-line); color: var(--hs-mirae);
+}
+.qc-rate progress::-webkit-progress-bar { background: transparent; }
+.qc-rate progress::-webkit-progress-value { background: var(--hs-mirae); }
+.qc-rate progress::-moz-progress-bar { background: var(--hs-mirae); }
+.qc-counts { gap: 4px 18px; font-size: 13px; }
+.qc-counts:empty { display: none; }
+#qc-overview .qc-counts { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--hs-line); }
+#qc-recovery:not([hidden]) {
+    display: grid; gap: 12px; align-items: center; padding-block: 16px;
+    border-bottom: 1px solid var(--hs-line);
+}
+#qc-recovery h2 { margin-bottom: 6px; }
+#qc-recovery p + p { margin-top: 4px; }
+#qc-recovery table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
+#qc-recovery :is(th, td) { padding: 3px 4px; text-align: right; }
+#qc-recovery th:first-child { text-align: left; }
+#qc-recovery tbody th { font-weight: 400; }
+#qc-recovery tbody tr { border-top: 1px solid var(--hs-line); }
+#qc-recovery td span { display: inline-block; margin-left: 3px; color: var(--hs-mirae); font-weight: 600; }
+.qc-institution {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px;
+    align-items: center; padding: 18px 0; border-bottom: 1px solid var(--hs-line);
+}
+.qc-institution > :is(.qc-rates, .qc-counts, p, .qc-detail) { grid-column: 1 / -1; }
+.qc-institution > button { grid-column: -2; grid-row: 1; }
+.qc-institution > button[aria-expanded=true] { color: var(--hs-brand-ink); border-color: currentColor; }
+.qc-info { display: grid; gap: 4px; font-size: 13px; }
+.qc-detail { padding: 16px; background: var(--hs-surface); border-radius: var(--hs-r-m); }
+.qc-detail > .qc-flex:first-child { margin-bottom: 10px; }
+.qc-item { padding: 14px 0; border-top: 1px solid var(--hs-line); }
+.qc-item > p { margin-top: 4px; }
+
+/* 본문과 첨부의 서로 다른 값을 나란히 표시한다. */
+.qc-conflict { display: grid; gap: 6px; padding: 22px 0; border-bottom: 1px solid var(--hs-line); }
+.qc-compare { display: grid; margin: 6px 0; border-radius: var(--hs-r-s); overflow: hidden; }
+.qc-compare > div { background: var(--hs-surface); padding: 10px 16px; }
+.qc-compare > div + div { background: var(--hs-brand-soft); color: var(--hs-brand-ink); }
+.qc-compare dt { font-size: 13px; }
+.qc-compare dd { font-size: 16px; font-weight: 600; white-space: pre-wrap; }
+.qc-hold { color: var(--hs-warn); white-space: pre-wrap; }
+.qc-review summary { padding-block: 8px; }
+.qc-form { display: grid; align-items: start; gap: 8px; margin: 6px 0 12px; }
+.qc-form textarea { width: 100%; resize: vertical; }
+.qc-form p { grid-column: 1 / -1; }
+.qc-form p:empty { display: none; }
+.qc-history { padding: 10px 0; border-top: 1px dashed var(--hs-line); }
+.qc-history span + span { margin-left: 6px; }
+.qc-history p { margin-top: 4px; white-space: pre-wrap; }
+
+@media (min-width: 660px) {
+    .qc h1 { font-size: 24px; }
+    .qc-filters .hs-input { flex: 0 1 auto; }
+    .qc-filters #qc-site { flex: 0 1 260px; }
+    #qc-overview { padding: 18px 22px; }
+    #qc-recovery:not([hidden]) { grid-template-columns: 2fr 3fr; gap: 24px; }
+    #qc-recovery table { font-size: 14px; }
+    .qc-rates { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .qc-compare { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .qc-form { grid-template-columns: auto minmax(0, 1fr) auto; }
+    .qc-detail { padding: 18px 24px; }
+}
+@media (min-width: 1000px) {
+    .qc-institution { grid-template-columns: 25% minmax(0, 1fr) auto; column-gap: 32px; }
+    .qc-institution > .qc-rates { grid-column: 2; }
+    .qc-rate { grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; }
+    .qc-rate progress, .qc-rate .qc-meta { grid-column: 1 / -1; }
+    #qc-overview .qc-rates { gap: 40px; }
+    #qc-overview .qc-rate { font-size: 15px; font-weight: 600; }
+    #qc-overview .qc-rate .qc-meta { font-weight: 400; }
+}

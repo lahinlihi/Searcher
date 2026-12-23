@@ -154,7 +154,7 @@ def test_dashboard_cache_key_is_per_user(app, client, login, make_user):
     app.register_blueprint(pages_bp)
     app.jinja_env.globals['now'] = datetime.now
     u = make_user(); login(u)
-    html = client.get('/').get_data(as_text=True)
+    html = client.get('/recommendations').get_data(as_text=True)
     assert f'const HS_USER_ID = {u.id};' in html
     js = open('static/js/dashboard.js', encoding='utf-8').read()
     assert "const _DASH_CACHE_KEY = 'dashboard_cache_v5_u' + HS_USER_ID;" in js

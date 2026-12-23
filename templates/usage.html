@@ -1,0 +1,103 @@
+{% extends 'base.html' %}
+{% block title %}서비스 이용 현황 · HIGH-SEARCH{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/usage.css', v='20261221-1') }}">{% endblock %}
+{% block content %}
+<section class="usage" aria-labelledby="usage-title">
+    <header class="usage-row">
+        <h1 id="usage-title">서비스 이용 현황</h1>
+        <form class="usage-row" id="usage-period">
+            <label for="usage-days" class="hs-sr">조회 기간</label>
+            <select id="usage-days" class="hs-input">
+                {% for days in [7, 30, 90] %}<option value="{{ days }}">최근 {{ days }}일</option>{% endfor %}
+                <option value="custom">직접 설정</option>
+            </select>
+            <div id="usage-custom" class="usage-row" hidden>
+                <label>시작일 <input type="date" id="usage-start" class="hs-input" required disabled></label>
+                <label>종료일 <input type="date" id="usage-end" class="hs-input" required disabled></label>
+            </div>
+            <button id="usage-apply" class="hs-btn" type="submit">새로고침</button>
+        </form>
+    </header>
+    <p id="usage-message" role="status" aria-live="polite"></p>
+    <div id="usage-report" hidden>
+        <p id="usage-range" class="usage-muted"></p>
+        <dl id="usage-summary" class="usage-stats"></dl>
+        <div class="usage-split">
+            <section class="hs-card">
+                <header class="usage-row">
+                    <h2>일별 이용 추이</h2>
+                    <label for="usage-metric" class="hs-sr">그래프 기준</label>
+                    <select id="usage-metric" class="hs-input">
+                        <option value="active">이용 회원</option>
+                        <option value="visits">화면 조회</option>
+                        <option value="searches">검색 실행</option>
+                        <option value="views">공고 열람</option>
+                    </select>
+                </header>
+                <div id="usage-chart"></div>
+                <p id="usage-chart-info" aria-live="polite"></p>
+                <p id="usage-chart-note" class="usage-muted"></p>
+            </section>
+            <section class="hs-card">
+                <header class="usage-row">
+                    <h2>자주 찾는 화면</h2>
+                    <span class="usage-muted">조회 횟수</span>
+                </header>
+                <ol id="usage-menus"></ol>
+                <button type="button" class="hs-link" id="usage-more" aria-controls="usage-menus" aria-expanded="false" hidden>모두 보기</button>
+            </section>
+        </div>
+        <section class="hs-card usage-mail">
+            <header class="usage-row">
+                <h2>개인 메일 반응</h2>
+                <a id="usage-mail-link" class="hs-link" href="/admin/digest">발송 기록 보기 →</a>
+            </header>
+            <dl id="usage-mail" class="usage-stats"></dl>
+            <p class="usage-muted">메일 발송일 기준입니다. 수신 확인은 회원이 직접 표시한 건수이며 받은편지함 도착 여부는 알 수 없습니다. 메일로 연 공고는 한 통에서 한 번씩 세며, 전체 공고 수에는 접수 결과를 알 수 없는 메일도 포함합니다.</p>
+        </section>
+        <section class="usage-members">
+            <header class="usage-row">
+                <h2>회원별 이용</h2>
+                <label class="hs-sr" for="usage-filter">이용 상태</label>
+                <select id="usage-filter" class="hs-input">
+                    <option value="all">전체 회원</option>
+                    <option value="active">이용 기록 있음</option>
+                    <option value="idle">이용 기록 없음</option>
+                </select>
+                <label class="hs-sr" for="usage-name">회원 이름 찾기</label>
+                <input id="usage-name" class="hs-input" type="search" placeholder="회원 이름 찾기" autocomplete="off">
+            </header>
+            <p id="usage-match" class="usage-muted" role="status"></p>
+            <table>
+                <caption class="hs-sr">회원별 이용 기록과 개인 메일 확인 현황</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">회원 <span class="usage-muted">· 마지막 이용</span></th>
+                        <th scope="col">로그인</th><th scope="col">화면 조회</th><th scope="col">검색 실행</th>
+                        <th scope="col">공고 열람</th><th scope="col">관심 등록</th><th scope="col">검토 활동</th>
+                        <th scope="col">메일 접수</th><th scope="col">수신 확인</th><th scope="col">메일 공고<br>열람 / 전체</th>
+                    </tr>
+                </thead>
+                <tbody id="usage-members"></tbody>
+            </table>
+            <p id="usage-member-empty" class="usage-muted" hidden>조건에 맞는 회원이 없습니다.</p>
+            <details class="usage-muted">
+                <summary>이용 기록을 세는 기준</summary>
+                <ul>
+                    <li>이용 회원은 기간 내 로그인이나 이용 기록이 있는 회원을 한 번씩 셉니다. 로그인 상태가 유지되면 새 로그인 없이도 이용 기록이 남습니다.</li>
+                    <li>화면 조회는 로그인한 회원이 연 주요 화면을 셉니다. 이 현황 화면과 자동 새로고침 요청은 집계에서 뺍니다.</li>
+                    <li>검색 실행은 검색 결과의 쪽 이동을 제외합니다. 공고 열람은 같은 공고를 다시 연 경우도 포함하며, 메일 공고 열람과 겹칠 수 있습니다.</li>
+                    <li>관심 등록은 추가한 횟수입니다. 검토 활동은 메모 작성, 검토 이유 저장, 공고 제외 등의 처리 횟수입니다.</li>
+                    <li>표의 마지막 이용은 조회 기간 안의 기록입니다. 집계 시작 전 활동은 알 수 없으며, 서버가 바쁠 때는 일부 활동이 기록되지 않을 수 있습니다.</li>
+                </ul>
+            </details>
+        </section>
+        <aside id="usage-existing" class="usage-muted" hidden>
+            <h2>현재 저장 기록</h2>
+            <p id="usage-retained"></p>
+            <p>조회 기간과 관계없이 지금 남아 있는 자료입니다. 한 사람이 같은 공고를 여러 번 열어도 열람 기록은 하나만 남습니다.</p>
+        </aside>
+    </div>
+</section>
+{% endblock %}
+{% block extra_js %}<script src="{{ url_for('static', filename='js/usage.js', v='20261221-1') }}"></script>{% endblock %}

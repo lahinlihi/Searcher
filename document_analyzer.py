@@ -197,7 +197,11 @@ def _extract_text_from_pdf(filepath):
         texts = []
         with pdfplumber.open(filepath) as pdf:
             for page in pdf.pages[:25]:
-                t = page.extract_text()
+                try:
+                    t = page.extract_text()
+                finally:
+                    # 글자 좌표 등 페이지별 캐시를 즉시 비워 격리 판독기의 메모리 한도를 지킨다.
+                    page.close()
                 if t:
                     texts.append(t)
         return '\n'.join(texts)
@@ -902,7 +906,13 @@ def _route_analyze(text, gemini_key, groq_key, tender_title, model_priority='qua
     speed    → Groq (groq_key 있을 때) → 실패 시 Gemini 폴백
     balanced → Gemini gemini-3.1-flash-lite
     quality  → Gemini gemini-3.5-flash
+
+    설정 ai_engine 이 'local' 이면 위 구분과 무관하게 사내 Local LLM 으로 보낸다 (키 불필요).
     """
+    import llm_local
+    if llm_local.is_local():
+        return local_analyze(text, tender_title)
+
     if model_priority == 'speed' and groq_key:
         logger.info("[Route] speed 모드 → Groq 시도")
         try:
@@ -930,6 +940,91 @@ def _route_analyze(text, gemini_key, groq_key, tender_title, model_priority='qua
                               model_priority=model_priority, on_rpm_wait=on_rpm_wait)
 
     return {'error': 'API 키가 설정되지 않았습니다. 설정에서 Gemini 또는 Groq API 키를 입력해 주세요.'}
+
+
+def _sections_from_data(data, model_name):
+    """모델이 돌려준 JSON(dict)을 화면용 4개 섹션(마크다운 문자열)으로 바꾼다. Gemini·Local 공통."""
+    def _to_md(v, depth=0):
+        """중첩 dict/list를 마크다운 문자열로 재귀 변환"""
+        _EMPTY = ('해당 없음', '', 'N/A', '없음', 'null', 'None')
+        if v is None:
+            return '해당 없음'
+        if isinstance(v, str):
+            return v
+        if isinstance(v, list):
+            items = [_to_md(i, depth + 1) for i in v]
+            items = [i for i in items if i.strip() not in _EMPTY]
+            if not items:
+                return '해당 없음'
+            return '\n'.join(
+                i if i.startswith(('-', '#', '|', '*', '>', ' ')) else f'- {i}'
+                for i in items
+            )
+        if isinstance(v, dict):
+            parts = []
+            for k, sub in v.items():
+                sub_md = _to_md(sub, depth + 1)
+                if sub_md.strip() in _EMPTY:
+                    continue
+                if '\n' in sub_md:
+                    parts.append(f'**{k}**\n{sub_md}')
+                else:
+                    parts.append(f'- **{k}**: {sub_md}')
+            if not parts:
+                return '해당 없음'
+            return '\n'.join(parts)
+        return str(v)
+
+    sections = {'_model': model_name}
+    for key in ('summary', 'kpi', 'proposal_requirements', 'special_notes'):
+        val = data.get(key, '해당 없음')
+        val = _to_md(val)
+        sections[key] = val.strip() or '해당 없음'
+
+    # ── special_notes 후처리 ─────────────────────────────────────
+    sn = sections.get('special_notes', '')
+    sn_lines = sn.splitlines()
+    sn_lines = [
+        l for l in sn_lines
+        if not re.match(r'^-\s*\[(?:실적|인력)\]', l.strip())
+    ]
+    sn = '\n'.join(sn_lines)
+
+    if '사업 구조 특이점' not in sn:
+        struct_block = (
+            "**사업 구조 특이점**\n"
+            "- 다년차 여부: 해당 없음\n"
+            "- 연계사업 여부: 해당 없음\n"
+            "- 운영 형태: 해당 없음\n"
+        )
+        if '공동수급' in sn:
+            sn = sn.replace('**공동수급', struct_block + '\n**공동수급', 1)
+        else:
+            sn = struct_block + '\n' + sn
+
+    sections['special_notes'] = sn.strip()
+    # ────────────────────────────────────────────────────────────
+    return sections
+
+
+def local_analyze(text, tender_title=''):
+    """사내 Local LLM(llm_local)으로 RFP 를 4개 섹션 분석. Gemini 와 같은 프롬프트·후처리를 쓴다.
+
+    실패해도 Gemini 로 넘어가지 않는다 — 문서가 사외로 나가지 않게 하려는 선택이며,
+    오류는 '[Local LLM 오류]' 로 그대로 알린다.
+    """
+    import llm_local
+    truncated = _select_text_for_gemini(text, max_chars=15000)
+    prompt = _GEMINI_PROMPT.format(title=tender_title, text=truncated)
+    try:
+        data, model = llm_local.chat_json(prompt)
+    except llm_local.LocalLLMError as e:
+        logger.error(f"Local LLM 분석 실패: {e}")
+        return {'error': f'[Local LLM 오류] {e}'}
+    if not isinstance(data, dict):
+        return {'error': '[Local LLM 오류] 응답이 JSON 객체가 아닙니다.'}
+    logger.info(f"Local LLM 분석 완료 ({model})")
+    return _sections_from_data(data, model)
 
 
 def gemini_analyze(text, api_key, tender_title='', model_priority='quality', on_rpm_wait=None):
@@ -1026,10 +1121,13 @@ def gemini_analyze(text, api_key, tender_title='', model_priority='quality', on_
         if is_429 and is_resource_exhausted and not _is_rpm_error(err_str):
             return True  # 진짜 RPD → 다음 모델로
 
+        # 500/504·DEADLINE_EXCEEDED 도 서버 쪽 일시 오류다. 2026-12-03 운영에서 504 가
+        # '예상치 못한 오류'로 분류돼 폴백 없이 분석이 실패했다.
         return (
             '404' in err_str or
-            '503' in err_str or '502' in err_str or
-            'unavailable' in el or
+            '500' in err_str or '502' in err_str or '503' in err_str or '504' in err_str or
+            'unavailable' in el or 'internal' in el or
+            'deadline_exceeded' in el or 'deadline expired' in el or
             'timeout' in el or 'timed out' in el or 'readtimeout' in el
         )
 
@@ -1079,66 +1177,7 @@ def gemini_analyze(text, api_key, tender_title='', model_priority='quality', on_
                     # raw_decode: 첫 번째 완전한 JSON 객체만 읽고 나머지 무시
                     data, _ = _json.JSONDecoder().raw_decode(raw)
 
-                def _to_md(v, depth=0):
-                    """중첩 dict/list를 마크다운 문자열로 재귀 변환"""
-                    _EMPTY = ('해당 없음', '', 'N/A', '없음', 'null', 'None')
-                    if v is None:
-                        return '해당 없음'
-                    if isinstance(v, str):
-                        return v
-                    if isinstance(v, list):
-                        items = [_to_md(i, depth + 1) for i in v]
-                        items = [i for i in items if i.strip() not in _EMPTY]
-                        if not items:
-                            return '해당 없음'
-                        return '\n'.join(
-                            i if i.startswith(('-', '#', '|', '*', '>', ' ')) else f'- {i}'
-                            for i in items
-                        )
-                    if isinstance(v, dict):
-                        parts = []
-                        for k, sub in v.items():
-                            sub_md = _to_md(sub, depth + 1)
-                            if sub_md.strip() in _EMPTY:
-                                continue
-                            if '\n' in sub_md:
-                                parts.append(f'**{k}**\n{sub_md}')
-                            else:
-                                parts.append(f'- **{k}**: {sub_md}')
-                        if not parts:
-                            return '해당 없음'
-                        return '\n'.join(parts)
-                    return str(v)
-
-                sections = {'_model': model_name}
-                for key in ('summary', 'kpi', 'proposal_requirements', 'special_notes'):
-                    val = data.get(key, '해당 없음')
-                    val = _to_md(val)
-                    sections[key] = val.strip() or '해당 없음'
-
-                # ── special_notes 후처리 ─────────────────────────────────────
-                sn = sections.get('special_notes', '')
-                sn_lines = sn.splitlines()
-                sn_lines = [
-                    l for l in sn_lines
-                    if not re.match(r'^-\s*\[(?:실적|인력)\]', l.strip())
-                ]
-                sn = '\n'.join(sn_lines)
-
-                if '사업 구조 특이점' not in sn:
-                    struct_block = (
-                        "**사업 구조 특이점**\n"
-                        "- 다년차 여부: 해당 없음\n"
-                        "- 연계사업 여부: 해당 없음\n"
-                        "- 운영 형태: 해당 없음\n"
-                    )
-                    if '공동수급' in sn:
-                        sn = sn.replace('**공동수급', struct_block + '\n**공동수급', 1)
-                    else:
-                        sn = struct_block + '\n' + sn
-
-                sections['special_notes'] = sn.strip()
-                # ────────────────────────────────────────────────────────────
+                sections = _sections_from_data(data, model_name)
 
                 logger.info(f"Gemini 분석 완료 ({model_name})")
                 return sections
@@ -1192,6 +1231,8 @@ def gemini_analyze(text, api_key, tender_title='', model_priority='quality', on_
     has_quota   = '429' in all_errors or 'resource_exhausted' in all_errors_lower
     has_unavail = '503' in all_errors or 'unavailable' in all_errors_lower
     has_404     = '404' in all_errors
+    has_timeout = ('504' in all_errors or 'deadline' in all_errors_lower
+                   or 'timeout' in all_errors_lower or 'timed out' in all_errors_lower)
 
     # RPM(분당 한도) - 진짜 일별 초과가 아닌 경우
     # resource_exhausted인데 perday가 없으면 RPM으로 판단
@@ -1199,7 +1240,12 @@ def gemini_analyze(text, api_key, tender_title='', model_priority='quality', on_
 
     tried_models = ', '.join(m.split('(')[0] for m in failed_models)
 
-    if has_unavail and not has_quota:
+    if has_timeout and not has_quota:
+        msg = (
+            '[Gemini 오류] Gemini 응답 시간이 초과되었습니다 (모든 모델).\n'
+            '잠시 후 다시 시도해 주세요.'
+        )
+    elif has_unavail and not has_quota:
         msg = (
             '[Gemini 오류] Gemini 서버가 현재 과부하 상태입니다.\n'
             '잠시 후 다시 시도해 주세요.'

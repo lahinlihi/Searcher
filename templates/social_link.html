@@ -76,7 +76,7 @@
                class="flex items-center justify-between w-full bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 px-4 py-3.5 rounded-lg transition-colors">
                 <div class="text-left">
                     <div class="text-sm font-semibold">새 계정으로 가입 신청</div>
-                    <div class="text-xs text-gray-400 mt-0.5">관리자 승인 후 이용 가능합니다</div>
+                    <div class="text-xs text-gray-400 mt-0.5">{{ roles.moderator }} 또는 {{ roles.admin }}의 승인 후 이용 가능합니다</div>
                 </div>
                 <svg class="w-5 h-5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>

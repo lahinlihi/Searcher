@@ -21,6 +21,33 @@ def login_required(f):
     return decorated
 
 
+def role_forbidden(*roles):
+    """화면과 해당 조회 API에서 같은 이름·조사와 역할 표시를 쓴다."""
+    subject = {
+        '/settings': '설정은', '/logs': '수집 로그는', '/quality': '수집 품질은',
+        '/conflicts': '공고 정보 충돌은', '/admin/users': '회원관리는',
+        '/admin/usage': '서비스 이용 현황은', '/admin/digest': '개인 메일 현황은',
+        '/newsletter/review': '편집실은', '/newsletter/brief': '입찰동향 조건은',
+        '/newsletter/settings': '발송 설정은', '/newsletter/send': '발송은',
+        '/trends': '사업동향은', '/trends/preferences': '사업동향은', '/trends/hidden-topics': '사업동향은',
+    }.get(request.path.removeprefix('/api'))
+    allowed = ' 또는 '.join(User.ROLE_NAMES[role] for role in roles)
+    reason = (f'{subject} ' if subject else '') + f'{allowed}만 볼 수 있습니다.'
+    if request.is_json or request.path.startswith('/api/'):
+        return jsonify(error=reason), 403
+    return render_template('403.html', reason=reason), 403
+
+
+def trends_required(f):
+    @login_required
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if not g.user.can_view_trends:
+            return role_forbidden('admin')
+        return f(*args, **kwargs)
+    return decorated
+
+
 def admin_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
@@ -29,9 +56,7 @@ def admin_required(f):
                 return jsonify({'error': '로그인이 필요합니다.', 'redirect': '/login'}), 401
             return redirect(url_for('auth.login_page', next=request.full_path))
         if g.user.role != 'admin':
-            if request.is_json or request.path.startswith('/api/'):
-                return jsonify({'error': '관리자 권한이 필요합니다.'}), 403
-            return render_template('403.html'), 403
+            return role_forbidden('admin')
         return f(*args, **kwargs)
     return decorated
 
@@ -44,8 +69,6 @@ def moderator_required(f):
                 return jsonify({'error': '로그인이 필요합니다.', 'redirect': '/login'}), 401
             return redirect(url_for('auth.login_page', next=request.full_path))
         if g.user.role not in ('admin', 'moderator'):
-            if request.is_json or request.path.startswith('/api/'):
-                return jsonify({'error': '접근 권한이 없습니다.'}), 403
-            return render_template('403.html'), 403
+            return role_forbidden('moderator', 'admin')
         return f(*args, **kwargs)
     return decorated
