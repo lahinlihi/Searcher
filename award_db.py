@@ -1,4 +1,5 @@
 """나라장터 용역 낙찰·계약 전용 저장소. Flask와 공고 DB에 의존하지 않는다."""
+import calendar
 from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -9,6 +10,15 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 DB_PATH = Path(__file__).resolve().parent / 'data' / 'awards.db'
+
+CONTRACT_WINDOWS = 20
+HISTORY_MONTHS = 60
+
+
+def history_floor(today, months=HISTORY_MONTHS):
+    year, month = divmod(today.year * 12 + today.month - 1 - months, 12)
+    return date(year, month + 1, min(today.day, calendar.monthrange(year, month + 1)[1]))
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS award_results (
@@ -142,6 +152,7 @@ def _upgrade(c):
             c.execute(f'ALTER TABLE {table} ADD COLUMN {key} {definition}')
         if any(key in ('decided_no', 'base_no', 'change_order') for _, key, _ in missing):
             c.execute('DROP TABLE IF EXISTS agency_activity')
+            c.execute('DROP TABLE IF EXISTS company_contracts')
             rows = c.execute('SELECT contract_no, decided_no, detail_url FROM contracts ORDER BY rowid')
             while batch := rows.fetchmany(1000):
                 c.executemany('UPDATE contracts SET decided_no=?, base_no=?, change_order=? WHERE contract_no=?',
@@ -154,6 +165,69 @@ def _upgrade(c):
 CONTRACT_AMOUNT = 'CASE WHEN c.total_amount>0 THEN c.total_amount ELSE c.this_term_amount END'
 AWARD_DATE = "coalesce(nullif(a.final_date,''),substr(a.opening_at,1,10))"
 AMOUNT_LEVELS = (1, 5, 10, 50)
+
+
+# 현재 차수를 먼저 정한 뒤 같은 기본번호의 다른 버전만 역순으로 확인한다.
+# CROSS JOIN으로 사업자번호 전체 대신 해당 기본번호의 짧은 차수 목록부터 읽는다.
+_SHARE = """CASE WHEN p.participation='단독' THEN 100 WHEN p.share>0 THEN p.share
+    WHEN p.bizno<>'' AND c.base_no<>'' THEN (
+        SELECT x.share FROM contracts v CROSS JOIN contract_parties x ON x.contract_no=v.contract_no
+        WHERE v.base_no=c.base_no AND v.contract_no<>c.contract_no AND x.bizno=p.bizno AND x.share>0
+        ORDER BY v.change_order DESC,v.registered_at DESC,v.contract_no DESC LIMIT 1
+    ) END"""
+_ONE_PARTY = """(p.bizno='' OR p.position=(SELECT min(x.position) FROM contract_parties x
+                 WHERE x.contract_no=p.contract_no AND x.bizno=p.bizno))"""
+
+
+_COMPANY_CONTRACTS = f"""
+    SELECT p.bizno, p.contract_no, p.position, p.rowid, p.name, c.conclusion_date,
+           {CONTRACT_AMOUNT}, {_SHARE}, {_ONE_PARTY}
+    FROM current_contracts c CROSS JOIN contract_parties p USING(contract_no)
+    WHERE p.bizno IS NOT NULL
+"""
+
+
+def _upgrade_companies(c):
+    """검색용으로 현재 차수의 참여 내역만 보관한다. 같은 번호의 다른 역할도 상호 검색에는 쓴다."""
+    def exists():
+        return c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='company_contracts'").fetchone()
+
+    if exists():
+        return
+    with c:
+        c.execute('PRAGMA busy_timeout=120000')
+        c.execute('BEGIN IMMEDIATE')
+        c.execute('PRAGMA busy_timeout=10000')
+        if exists():
+            return
+        # 최초 한 번만 페이지 캐시 한도를 64MiB로 늘려 계약별 무작위 읽기를 줄인다.
+        previous_cache = c.execute('PRAGMA cache_size').fetchone()[0]
+        c.execute('PRAGMA cache_size=-65536')
+        c.execute("""CREATE TABLE company_contracts (
+            bizno TEXT NOT NULL, contract_no TEXT NOT NULL REFERENCES contracts ON DELETE CASCADE,
+            position INTEGER NOT NULL, item_id INTEGER NOT NULL, name TEXT, date TEXT,
+            amount INTEGER, share REAL, counted INTEGER NOT NULL,
+            PRIMARY KEY(bizno,contract_no,position)) WITHOUT ROWID""")
+        c.execute('INSERT INTO company_contracts ' + _COMPANY_CONTRACTS)
+        c.execute('CREATE INDEX company_name ON company_contracts(name COLLATE NOCASE,bizno)')
+        c.execute('CREATE INDEX company_contract ON company_contracts(contract_no)')
+        c.execute(f"""CREATE INDEX IF NOT EXISTS award_search_biz ON award_results(
+            winner_bizno, winner_name, {AWARD_DATE.replace('a.', '')}, amount)""")
+    c.execute(f'PRAGMA cache_size={previous_cache}')
+
+
+class _LatestName:
+    """기존 이름 우선순위를 한 번에 비교해 전체 이력의 정렬을 생략한다."""
+    def __init__(self):
+        self.best = ()
+
+    def step(self, name, day, kind, item_id):
+        candidate = (bool(name), day or '', kind, item_id, name)
+        if candidate > self.best:
+            self.best = candidate
+
+    def finalize(self):
+        return self.best[-1]
 
 
 def _band(amount):
@@ -214,7 +288,13 @@ def _track_activity(c, api, data):
         return set(map(tuple, c.execute(_ACTIVITY[api] + ' AND ' + condition, params)))
 
     before = snapshot()
+    changes = c.total_changes
     yield
+    if api == 'contract' and c.total_changes != changes:
+        # 이전 차수의 지분이 나중에 들어오거나 기본번호가 보완되어도 같은 트랜잭션에서 다시 계산한다.
+        c.execute("""DELETE FROM company_contracts WHERE contract_no IN
+                     (SELECT contract_no FROM contracts c WHERE """ + condition + ')', params)
+        c.execute('INSERT INTO company_contracts ' + _COMPANY_CONTRACTS + ' AND ' + condition, params)
     after = snapshot()
     for _, name, year, band in before - after:
         key = (name, year, band, api)
@@ -248,6 +328,7 @@ def connect(path=None):
     try:
         c.row_factory = sqlite3.Row
         c.create_aggregate('share_total', 2, _ShareTotal)
+        c.create_aggregate('latest_name', 4, _LatestName)
         c.execute('PRAGMA foreign_keys=ON')
         # WAL이 아닌 사본을 동시에 열면 모드 전환에서 busy_timeout 없이 즉시 실패할 수 있다.
         for attempt in range(4):
@@ -262,6 +343,7 @@ def connect(path=None):
         _upgrade(c)
         c.executescript(_CURRENT)
         _upgrade_activity(c)
+        _upgrade_companies(c)
         with c:
             yield c
     finally:

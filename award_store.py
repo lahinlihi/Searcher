@@ -1,6 +1,5 @@
 """나라장터 용역 수주 이력. 모든 진입점이 하나의 잠금과 실행별 호출 예산을 쓴다."""
 import argparse
-import calendar
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 import hashlib
@@ -22,8 +21,8 @@ from g2b_history import API_MAX_DAYS, CNTRCT_BASE, RESULT_BASE, parse_items
 PAGE_SIZE = 999
 SPACING = 1.5
 MAX_CALLS = 700
-CONTRACT_WINDOWS = 20
-HISTORY_MONTHS = 60
+CONTRACT_WINDOWS = db.CONTRACT_WINDOWS
+HISTORY_MONTHS = db.HISTORY_MONTHS
 DAY = timedelta(days=1)
 SPAN = (API_MAX_DAYS - 1) * DAY
 URLS = {
@@ -275,8 +274,7 @@ def daily(*, today=None):
 
 
 def _floor(today):
-    year, month = divmod(today.year * 12 + today.month - 1 - HISTORY_MONTHS, 12)
-    return date(year, month + 1, min(today.day, calendar.monthrange(year, month + 1)[1]))
+    return db.history_floor(today, HISTORY_MONTHS)
 
 
 def _missing(c, api, today):

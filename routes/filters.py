@@ -1,4 +1,4 @@
-from flask import Blueprint, request, jsonify, g
+from flask import Blueprint, request, jsonify, g, current_app
 from access import sharing_scope
 from database import db, Filter, CrawlLog, Tender, AgencyWeight
 from decorators import legacy_staff_required, login_required, admin_required, moderator_required
@@ -108,8 +108,30 @@ def api_filter_detail(filter_id):
 @legacy_staff_required
 def api_logs():
     """크롤링 로그 조회"""
-    logs = CrawlLog.query.order_by(CrawlLog.started_at.desc()).limit(20).all()
-    return jsonify([log.to_dict() for log in logs])
+    from digest_freshness import crawl_times
+    from notice_health import StorageStats, display_log, run_summary
+
+    logs = CrawlLog.query.order_by(CrawlLog.started_at.desc(), CrawlLog.id.desc()).limit(20).all()
+    overview = request.args.get('overview') == '1'
+    now = datetime.now() if overview else None
+    history = []
+    for log in logs:
+        try:
+            row = log.to_dict()
+        except (ValueError, TypeError, AttributeError):
+            # 깨진 과거 JSON 한 건 때문에 오늘의 경고와 다른 회차를 숨기지 않는다.
+            row = dict(id=log.id, started_at=log.started_at.isoformat(), status=log.status,
+                       completed_at=log.completed_at.isoformat() if log.completed_at else None,
+                       total_found=log.total_found, new_tenders=log.new_tenders, site_results={},
+                       error_message='기관별 수집 결과를 읽지 못했습니다.')
+        history.append(display_log(row, now))
+    if not overview:
+        return jsonify(history)
+    conn = db.session.connection().connection.driver_connection
+    cache = current_app.extensions.setdefault('logs_storage', StorageStats())
+    return jsonify(logs=history,
+                   today=run_summary(conn, crawl_times(), now),
+                   storage=cache.get(conn, now.date()))
 
 
 @bp.route('/api/stats')

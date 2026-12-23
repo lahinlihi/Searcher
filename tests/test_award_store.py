@@ -253,9 +253,12 @@ class AwardDatabaseTests(unittest.TestCase):
         with db.connect(self.path) as c:
             db.save(c, 'contract', contract())
             c.execute('DROP TABLE agency_activity')
+            c.execute('DROP TABLE company_contracts')
+            c.execute('DROP INDEX award_search_biz')
         raw = sqlite3.connect(self.path)
         try:
             raw.execute('PRAGMA journal_mode=DELETE')
+            cache_size = raw.execute('PRAGMA cache_size').fetchone()[0]
         finally:
             raw.close()
         gate = Barrier(4)
@@ -263,9 +266,22 @@ class AwardDatabaseTests(unittest.TestCase):
         def open_copy():
             gate.wait(timeout=10)
             with db.connect(self.path) as c:
+                self.assertEqual(c.execute('SELECT count(*) FROM company_contracts').fetchone()[0], 2)
+                self.assertEqual(c.execute('PRAGMA cache_size').fetchone()[0], cache_size)
                 return (c.execute('PRAGMA journal_mode').fetchone()[0],
                         c.execute('SELECT sum(entries) FROM agency_activity').fetchone()[0])
 
         with ThreadPoolExecutor(4) as pool:
             opens = [pool.submit(open_copy) for _ in range(4)]
             self.assertEqual([f.result() for f in opens], [('wal', 2)] * 4)
+
+    def test_company_search_backfill_skips_legacy_null_keys_like_original_search(self):
+        from award_queries import companies
+        with db.connect(self.path) as c:
+            db.save(c, 'contract', contract())
+            c.execute("UPDATE contract_parties SET bizno=NULL WHERE position=0")
+            c.execute('DROP TABLE company_contracts')
+        with db.connect(self.path) as c:
+            self.assertEqual(companies(c, '부린', 1, 20)['total'], 0)
+            self.assertEqual(companies(c, '동료사', 1, 20)['total'], 1)
+            self.assertEqual(c.execute('SELECT count(*) FROM contract_parties').fetchone()[0], 2)

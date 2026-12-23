@@ -97,3 +97,34 @@ def test_filtered_lists_and_real_event_dates(api, login, make_user):
         assert '12-23' in empty.json['range']
         for bad in ('year=20', 'year=abc', 'min_amount=2', 'min_amount=-1'):
             assert api.get(base + target + '&' + bad).status_code == 400
+
+
+def test_award_export_auth_filters_scope_and_sort(api, login, make_user):
+    import csv
+    import io
+    from tests.award_fixtures import CORP, PARTNER
+    base = '/api/awards/'
+    assert api.get(base + 'companies?q=부린&export=csv').status_code == 401
+    login(make_user())
+    with db.connect() as c:
+        db.save(c, 'contract', contract('low', corpList=CORP))
+        db.save(c, 'contract', contract('older', corpList=CORP, cntrctCnclsDate='20250101'))
+        db.save(c, 'contract', contract('high', corpList=PARTNER, totCntrctAmt='500000000'))
+    assert api.get(base + 'agency?name=서울시&sort=bad').status_code == 400
+    assert api.get(base + 'companies?q=부린&export=ranking').status_code == 400
+    assert api.get(base + 'agency?name=서울시&export=csv&year=no').status_code == 400
+    html = api.get('/awards').get_data(as_text=True)
+    assert '<details' in html and '숫자 읽는 법' in html and '최신 차수' in html
+
+    def download(target):
+        response = api.get(base + target)
+        assert response.status_code == 200 and response.mimetype == 'text/csv'
+        assert response.data.startswith(b'\xef\xbb\xbf') and 'attachment' in response.headers['Content-Disposition']
+        return list(csv.reader(io.StringIO(response.data.decode('utf-8-sig'))))[1:]
+
+    assert download('companies?q=부린&year=2026&export=csv&page=2')[0][2] == '1'
+    assert download('agencies?q=서울&min_amount=5&export=csv') == [['서울시', '1']]
+    assert len(download('company/' + BIZ + '?export=csv&year=2025')) == 1
+    assert len(download('agency?name=서울시&export=csv&min_amount=5')) == 1
+    assert download('agency?name=서울시&export=ranking&sort=amount')[0][0] == '동료사'
+    assert download('agency?name=서울시&export=ranking&sort=count')[0][1] == BIZ

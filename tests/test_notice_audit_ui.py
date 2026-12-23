@@ -46,7 +46,7 @@ def test_audit_summary_refresh_and_failure_isolation():
     };
     let unavailable = false;
     async function fetch(path) {
-        if (path === '/api/logs') return {ok:true, json:async () => []};
+        if (path === '/api/logs?overview=1') return {ok:true, json:async () => ({logs:[],storage:{}})};
         if (path === '/api/notice-audit') return {ok:!unavailable, json:async () => audit};
         throw Error(path);
     }
@@ -169,7 +169,7 @@ def test_collection_filters_recovery_and_issue_groups():
     let requests = 0, available = true;
     async function fetch(path) {
         requests++;
-        if (path === '/api/logs') return {ok:true, json:async () => logs};
+        if (path === '/api/logs?overview=1') return {ok:true, json:async () => ({logs,storage:{}})};
         if (path === '/api/notice-audit') return {ok:available, json:async () => audit};
         throw Error(path);
     }

@@ -1,7 +1,9 @@
 """수주 이력 조회. 목록은 계약 전체 금액, 업체·기관별 합계는 지분 반영 금액을 쓴다."""
 from datetime import date, timedelta
+from math import ceil
 
-from award_db import AWARD_DATE, CONTRACT_AMOUNT, bizno
+from award_db import (AWARD_DATE, CONTRACT_AMOUNT, CONTRACT_WINDOWS, _ONE_PARTY, _SHARE,
+                      bizno, history_floor)
 
 
 def _rows(c, sql, params):
@@ -24,12 +26,32 @@ def event_ranges(c):
     return result
 
 
-def coverage(c):
+def _completed_days(rows, start, today):
+    # 매일 최근 7일이 겹친다. 저장 행 수나 회차 수와 별개로 목표 범위 안의 완료 일수만 센다.
+    days = 0
+    for first, last in sorted((r['window_start'], r['window_end']) for r in rows if r['status'] == 'done'):
+        begin = max(start, date.fromisoformat(first))
+        end = min(today, date.fromisoformat(last) + timedelta(days=1))
+        if end > begin:
+            days += (end - begin).days
+            start = end
+    return days
+
+
+def coverage(c, *, today=None):
+    today = today or date.today()
+    floor = history_floor(today)
+    target = (today - floor).days
+    remaining = {}
+    progress = dict(target_weeks=ceil(target / 7), per_day=CONTRACT_WINDOWS)
     dates = event_ranges(c)
     report = {}
     for api in ('award', 'contract'):
         rows = c.execute("""SELECT * FROM award_fetch_windows WHERE api=?
                             ORDER BY started_at DESC, rowid DESC""", (api,)).fetchall()
+        completed = _completed_days(rows, floor, today)
+        remaining[api] = ceil((target - completed) / 7)
+        progress[api] = completed // 7 if completed < target else progress['target_weeks']
         saved = sorted((r['window_start'], r['window_end']) for r in rows if r['rows_saved'] or r['has_saved'])
         ranges = []
         for start, end in saved:
@@ -50,40 +72,42 @@ def coverage(c):
     # 기간이 겹치거나 원문을 재판독해도 지금 남은 계약만 한 번 센다.
     report['contract']['unparsed_rows'] = c.execute(
         'SELECT count(*) FROM current_contracts WHERE unparsed=1').fetchone()[0]
+    # 낙찰부터 처리하고 같은 밤 계약을 최대 20주 보충한다. 호출 제한·재시도로 늦어질 수 있다.
+    nights = max(int(remaining['award'] > 0), ceil(remaining['contract'] / CONTRACT_WINDOWS))
+    report['progress'] = dict(progress, complete=not nights,
+                              eta=str(today + timedelta(days=nights)) if nights else None)
     return report
 
 
 # 검색에 걸린 상호뿐 아니라 그 번호의 모든 이력을 가져온다. 빈 번호는 해당 행에서만 일치한다.
 _NUMBER_HITS = """
-    UNION SELECT bizno FROM contract_parties WHERE bizno GLOB :prefix
+    UNION SELECT bizno FROM company_contracts WHERE bizno GLOB :prefix
     UNION SELECT winner_bizno FROM award_results WHERE winner_bizno GLOB :prefix
 """
-_SEARCH = """
-names AS (
+_SEARCH = f"""
+WITH names AS MATERIALIZED (
     SELECT name FROM award_search_names WHERE kind='company' AND instr(lower(name),lower(:q))
-),
-hits AS (
-    SELECT p.bizno FROM contract_parties p JOIN current_contracts c USING(contract_no)
-    WHERE p.name COLLATE NOCASE IN names
+), hits AS (
+    SELECT bizno FROM company_contracts WHERE name COLLATE NOCASE IN names
     UNION SELECT winner_bizno FROM award_results WHERE winner_name COLLATE NOCASE IN names
-    {numbers}
-),
+    {{numbers}}
+), entries AS (
+    SELECT 'contract' kind, item_id, bizno, name company_name, date, amount, share
+    FROM company_contracts
+    WHERE bizno IN hits AND counted AND (bizno<>'' OR instr(lower(name),lower(:q)))
+      AND (:year='' OR substr(date,1,4)=:year)
+      AND (:min_amount=0 OR amount>=:min_amount*100000000)
+    UNION ALL
+    SELECT 'award', a.rowid, a.winner_bizno, a.winner_name, {AWARD_DATE}, a.amount, NULL
+    FROM award_results a INDEXED BY award_search_biz
+    WHERE winner_bizno IN hits AND (winner_bizno<>'' OR instr(lower(winner_name),lower(:q)))
+      AND (:year='' OR substr({AWARD_DATE},1,4)=:year)
+      AND (:min_amount=0 OR a.amount>=:min_amount*100000000)
+)
 """
 
 
-# 현재 차수를 먼저 정한 뒤 같은 기본번호의 다른 버전만 역순으로 확인한다.
-# CROSS JOIN으로 사업자번호 전체 대신 해당 기본번호의 짧은 차수 목록부터 읽는다.
-_SHARE = """CASE WHEN p.participation='단독' THEN 100 WHEN p.share>0 THEN p.share
-    WHEN p.bizno<>'' AND c.base_no<>'' THEN (
-        SELECT x.share FROM contracts v CROSS JOIN contract_parties x ON x.contract_no=v.contract_no
-        WHERE v.base_no=c.base_no AND v.contract_no<>c.contract_no AND x.bizno=p.bizno AND x.share>0
-        ORDER BY v.change_order DESC,v.registered_at DESC,v.contract_no DESC LIMIT 1
-    ) END"""
-_ONE_PARTY = """(p.bizno='' OR p.position=(SELECT min(x.position) FROM contract_parties x
-                 WHERE x.contract_no=p.contract_no AND x.bizno=p.bizno))"""
-
-
-def _events(contract_filter, award_filter, prefix='', *, projects=False):
+def _events(contract_filter, award_filter, *, projects=False):
     # 외부 입력은 바인드 변수로만 받는다. 같은 계약·번호가 여러 역할로 올라와도 한 번 센다.
     if projects:
         # 수요기관 목록은 참여 업체 수와 무관하게 계약 한 줄이다. 업체는 쪽을 자른 후 붙인다.
@@ -96,7 +120,7 @@ def _events(contract_filter, award_filter, prefix='', *, projects=False):
                  'p.share raw_share, p.role, p.rowid item_id')
         contract_filter = f'({contract_filter}) AND {_ONE_PARTY}'
     return f"""
-    WITH {prefix} entries AS (
+    WITH entries AS (
         SELECT 'contract' kind, c.contract_no ref, {party},
                c.conclusion_date date, c.name, c.notice_no, '' notice_order,
                {CONTRACT_AMOUNT} amount,
@@ -123,23 +147,19 @@ _TOTALS = """
     share_total(amount, share) FILTER (WHERE kind='contract')
 """
 _SUMMARY = f"""
-, ranked AS (
-    SELECT kind, item_id, bizno, company_name, date, amount, share,
-           CASE WHEN bizno='' THEN kind || ':' || item_id ELSE bizno END identity
-    FROM entries
-), grouped AS (
-    SELECT *, row_number() OVER (PARTITION BY identity ORDER BY company_name<>'' DESC,
-                                 date DESC, kind DESC, item_id DESC) AS priority FROM ranked
-)
-SELECT bizno, max(CASE WHEN priority=1 THEN company_name END) name,
+SELECT bizno, latest_name(company_name,date,kind,item_id) name,
        sum(kind='contract') contract_count, sum(kind='award') award_count,
        {_TOTALS} total_amount,
-       max(CASE WHEN kind='contract' THEN date END) last_contract_date
-FROM grouped GROUP BY identity
+       max(CASE WHEN kind='contract' THEN date END) last_contract_date,
+       CASE WHEN bizno='' THEN kind || ':' || item_id ELSE bizno END identity
+FROM entries GROUP BY identity
 """
 _SEARCH_ORDER = ' ORDER BY contract_count DESC, award_count DESC, total_amount DESC, identity'
-_AGENCY_ORDER = """ ORDER BY contract_count DESC, coalesce(total_amount,0)+coalesce(unknown_amount,0) DESC,
-                     award_count DESC, identity"""
+_RANK_AMOUNT = 'coalesce(total_amount,0)+coalesce(unknown_amount,0)'
+_AGENCY_ORDER = {
+    'count': f' ORDER BY contract_count DESC, {_RANK_AMOUNT} DESC, award_count DESC, identity',
+    'amount': f' ORDER BY {_RANK_AMOUNT} DESC, contract_count DESC, award_count DESC, identity',
+}
 _LIMIT = ' LIMIT :limit OFFSET :offset'
 
 
@@ -155,6 +175,7 @@ def _groups(c, sql, params):
         total = c.execute('SELECT count(*)' + grouped, params).fetchone()[0]
     for row in rows:
         del row['matches']
+        row.pop('identity', None)
     return rows, total
 
 
@@ -164,9 +185,7 @@ def companies(c, q, page, per_page, *, year=None, min_amount=0):
         return dict(items=[], total=0)
     number = bizno(q)
     params = _page(page, per_page, year, min_amount, q=q, prefix=number + '*' if number.isdigit() else None)
-    sql = _events("p.bizno IN hits AND (p.bizno<>'' OR instr(lower(p.name),lower(:q)))",
-                  "a.winner_bizno IN hits AND (a.winner_bizno<>'' OR instr(lower(a.winner_name),lower(:q)))",
-                  _SEARCH.format(numbers=_NUMBER_HITS if number else ''))
+    sql = _SEARCH.format(numbers=_NUMBER_HITS if number else '')
     items, total = _groups(c, sql + _SUMMARY + _SEARCH_ORDER, params)
     return dict(items=items, total=total)
 
@@ -237,6 +256,7 @@ def company(c, number, page, per_page, *, year=None, min_amount=0):
         return None
     result = _listing(c, sql, params, summary['contract_count'] + summary['award_count'])
     result['summary'] = dict(summary)
+    del result['summary']['identity']
     result['by_year'] = _rows(c, sql + f"""
         SELECT substr(origin_date,1,4) year, count(*) count, {_TOTALS} amount
         FROM entries WHERE kind='contract' GROUP BY year ORDER BY year DESC""", params)
@@ -273,7 +293,7 @@ def agencies(c, q, page, per_page, *, year=None, min_amount=0):
     return dict(items=items, total=total)
 
 
-def agency(c, code, name, page, per_page, *, company_page=None, year=None, min_amount=0):
+def agency(c, code, name, page, per_page, *, company_page=None, year=None, min_amount=0, sort='count'):
     key = 'code' if code else 'name'
     params = _page(page, per_page, year, min_amount, agency=code or name)
     demand = f'contract_no IN (SELECT contract_no FROM contract_demand_agencies WHERE {key}=:agency)'
@@ -288,6 +308,6 @@ def agency(c, code, name, page, per_page, *, company_page=None, year=None, min_a
     result['summary'] = summary
     result['company_page'] = company_page or page
     company_params = _page(result['company_page'], per_page, year, min_amount, agency=code or name)
-    ranking = _events('p.' + demand, award) + _SUMMARY + _AGENCY_ORDER
+    ranking = _events('p.' + demand, award) + _SUMMARY + _AGENCY_ORDER[sort]
     result['companies'], result['company_total'] = _groups(c, ranking, company_params)
     return result
