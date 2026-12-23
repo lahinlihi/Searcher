@@ -9,7 +9,7 @@ import case_store
 import missed_diagnosis
 from database import db, Tender, DismissedTender, Bookmark
 from decorators import login_required
-from relevance import Scorer
+from relevance import Scorer, score_basis_description
 from routes.tenders import _handled, _dashboard_rows, _scored_dict, recommendation_rows
 from recommendation_feedback import split_recommendations
 from scoring import load_user_prefs
@@ -161,12 +161,10 @@ def api_eval():
 
 
 # ── 사례 점수로 정렬 ────────────────────────────────────────────────────────
-# 3부부터 사례 점수는 적합도에 항상 절반 섞인다. 켜고 끄는 전환은 없어졌고, 예전 화면이 부르던 주소만 남긴다.
-
-SORT_FIXED = {'enabled': True, 'allowed': True, 'reason': '사례 점수는 적합도에 항상 절반 반영됩니다.'}
+# 예전 화면이 호출하는 주소다. 전환은 지원하지 않고 현재 적합도 계산 기준만 안내한다.
 
 
 @bp.route('/api/cases/sort-setting', methods=['GET', 'POST'])
 @login_required
 def api_sort_setting():
-    return jsonify(SORT_FIXED)
+    return jsonify({'enabled': True, 'allowed': True, 'reason': score_basis_description()})

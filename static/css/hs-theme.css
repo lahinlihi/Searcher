@@ -33,7 +33,7 @@ body {
 button, input, select, textarea { font-family: inherit; }
 
 /* ── 상단 막대 ─────────────────────────────────────────────────────────── */
-#search-results { scroll-margin-top: 80px; }
+#search-results, #memos { scroll-margin-top: 80px; }
 .hs-topbar {
     position: sticky; top: 0; z-index: 50;
     background: var(--hs-bg);
@@ -99,6 +99,13 @@ button, input, select, textarea { font-family: inherit; }
     background: var(--hs-bad); color: #FFFFFF; line-height: 1.5;
 }
 .hs-count.hs-count-warn { background: var(--hs-brand); }
+.hs-review-menu { display: inline-flex; align-items: center; flex-shrink: 0; }
+.hs-review-menu .hs-count {
+    display: inline-flex; align-items: center; justify-content: center; text-decoration: none;
+    min-width: 32px; min-height: 32px; padding: 0 6px; margin-right: 4px;
+    color: var(--hs-bg); font-size: 13px; border-radius: 999px;
+}
+.hs-review-menu .hs-count.hidden { display: none; }
 
 /* 휴대폰 메뉴 */
 .hs-mobile-menu { border-top: 1px solid var(--hs-line); background: var(--hs-bg); padding: 8px 16px 14px; }
@@ -114,7 +121,7 @@ button, input, select, textarea { font-family: inherit; }
 /* 좁은 화면: 첫 줄 = 로고 · 검색창 · 더보기 단추 / 둘째 줄 = 주 메뉴(항상 보인다, 넘치면 옆으로 민다).
    관리·내 정보만 더보기 단추 안으로 들어간다. */
 @media (max-width: 1199px) {
-    #search-results { scroll-margin-top: 112px; }
+    #search-results, #memos { scroll-margin-top: 112px; }
     .hs-topbar-inner { height: auto; flex-wrap: wrap; padding: 8px 16px 0; gap: 0 10px; }
     .hs-topbar-inner > .hs-search { flex: 1 1 0; min-width: 0; max-width: none; }
     .hs-user, .hs-nav .hs-nav-more { display: none; }
@@ -145,6 +152,10 @@ button, input, select, textarea { font-family: inherit; }
     transition: background-color .15s, border-color .15s;
 }
 .hs-btn:hover, .btn-secondary:hover { background: var(--hs-surface); border-color: #CDD2D9; }
+.hs-review-sort .hs-btn { padding: 0 10px; }
+.hs-review-sort .hs-btn[aria-pressed="true"] {
+    background: var(--hs-brand-soft); color: var(--hs-brand-ink); border-color: var(--hs-brand);
+}
 .hs-btn-primary, .btn-primary {
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
     min-height: 40px; padding: 0 16px; border-radius: var(--hs-r-m);

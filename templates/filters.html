@@ -1,19 +1,38 @@
 {% extends "base.html" %}
 {% block title %}필터 관리 — HIGH-SEARCH{% endblock %}
 
+{% block extra_css %}
+<style>
+    /* 기본 카드의 overflow: hidden은 하단 저장 막대의 sticky 기준을 가둔다. */
+    #notice-filter-card { overflow: visible; }
+    #filter-save-bar {
+        position: sticky; bottom: 0; z-index: 10; display: flex; flex-wrap: wrap;
+        align-items: center; gap: 8px 12px; background: var(--hs-bg);
+        padding: 10px 0 max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--hs-line);
+    }
+    .keyword-chip { max-width: 100%; gap: 8px; overflow-wrap: anywhere; }
+    .keyword-chip button {
+        min-width: 32px; min-height: 32px; flex-shrink: 0;
+        display: inline-flex; align-items: center; justify-content: center; font-size: 18px;
+    }
+</style>
+{% endblock %}
+
 {% block content %}
 <div class="space-y-6">
     <!-- 공고 필터 설정 -->
-    <div class="card">
+    <div class="card" id="notice-filter-card">
         <div class="card-header">
             <h3 class="card-title">공고 필터 설정</h3>
         </div>
         <div class="card-body">
             <p class="text-sm text-gray-600 mb-5">
-                추천공고에 표시할 공고를 선별합니다.<br>
+                관심·제외 키워드와 별표는 자동 저장되며 내 화면에만 적용됩니다.<br>
+                금액과 사업 유형 가중치는 아래의 <strong>필터 저장</strong>을 눌러 적용하세요.<br>
                 <span class="text-xs text-gray-500">관심 키워드 중 하나라도 포함되고, 제외 키워드는 없으며, 금액 범위 조건을 만족하는 공고만 표시됩니다.</span>
             </p>
 
+            <fieldset id="filter-fields" class="min-w-0" disabled>
             <!-- 관심 키워드 -->
             <div class="mb-6">
                 <div class="flex items-center gap-2 mb-2">
@@ -25,7 +44,7 @@
                 <div class="flex gap-2">
                     <input type="text" id="new-keyword-input" class="form-input text-sm"
                            placeholder="키워드 입력 후 Enter 또는 추가 버튼"
-                           onkeydown="if(event.key==='Enter'){addKeyword();event.preventDefault();}">
+                           onkeydown="if(event.key==='Enter'&&!event.isComposing){addKeyword();event.preventDefault();}">
                     <button type="button" onclick="addKeyword()" class="btn-secondary text-sm whitespace-nowrap">+ 추가</button>
                 </div>
             </div>
@@ -41,7 +60,7 @@
                 <div class="flex gap-2">
                     <input type="text" id="new-exclude-keyword-input" class="form-input text-sm"
                            placeholder="제외할 키워드 입력"
-                           onkeydown="if(event.key==='Enter'){addExcludeKeyword();event.preventDefault();}">
+                           onkeydown="if(event.key==='Enter'&&!event.isComposing){addExcludeKeyword();event.preventDefault();}">
                     <button type="button" onclick="addExcludeKeyword()" class="btn-secondary text-sm whitespace-nowrap">+ 추가</button>
                 </div>
             </div>
@@ -89,6 +108,8 @@
                     <!-- JS로 채워짐 -->
                 </div>
             </div>
+
+            </fieldset>
 
             <!-- 발주처 표시 -->
             <div class="mb-6 mt-6 border-t pt-6">
@@ -143,9 +164,11 @@
                 <div id="reason-memo-backlog" class="space-y-2"></div>
             </div>
 
-            <button type="button" onclick="saveKeywordFilters()" class="btn-primary">필터 저장</button>
-            <span id="filter-dirty" role="status" class="ml-2 text-sm font-medium text-orange-800" hidden>저장하지 않은 변경이 있습니다</span>
-            <span id="filter-save-msg" class="text-xs text-green-600 ml-2 hidden">저장되었습니다.</span>
+            <div id="filter-save-bar">
+                <button type="button" id="filter-save-button" onclick="saveKeywordFilters()" class="btn-primary" disabled>필터 저장</button>
+                <span id="filter-save-msg" role="status" class="text-sm text-gray-600">필터를 불러오는 중…</span>
+                <span id="filter-dirty" role="status" class="text-sm font-medium text-orange-800" hidden></span>
+            </div>
         </div>
     </div>
 
@@ -225,12 +248,23 @@ const WEIGHT_OPTIONS = [
 ];
 
 let currentTypeWeights = {};
+let savedKeywords = keywordState();
 let savedFilterState = filterState();
+let keywordTimer = null;
+let saveQueue = Promise.resolve();
+let pendingSaves = 0;
 
-// 필터 저장 대상만 비교한다. 설정이 없는 유형은 화면의 기본값(보통)과 같다.
+function keywordState() {
+    return JSON.stringify({
+        keywords: currentKeywords,
+        exclude_keywords: currentExcludeKeywords,
+        core_keywords: [...currentCoreKeywords].sort(),
+    });
+}
+
+// 금액·가중치는 명시적으로 저장했을 때만 기준을 바꾼다.
 function filterState() {
     return JSON.stringify([
-        currentKeywords, currentExcludeKeywords, [...currentCoreKeywords].sort(),
         BUSINESS_TYPES.map(bt => Number(currentTypeWeights[bt.name] ?? 25)),
         readBudgetAmount('budget-min', 'budget-min-unit'),
         readBudgetAmount('budget-max', 'budget-max-unit'),
@@ -242,16 +276,23 @@ function warnUnsavedFilters(event) {
     event.returnValue = true;
 }
 
+function filterStatus(message, error = false) {
+    const msg = document.getElementById('filter-save-msg');
+    msg.className = error ? 'text-sm text-red-700' : 'text-sm text-green-700';
+    msg.textContent = message;
+}
+
 function updateFilterDirty() {
-    const dirty = filterState() !== savedFilterState;
-    document.getElementById('filter-dirty').hidden = !dirty;
+    const manualDirty = filterState() !== savedFilterState;
+    const dirty = manualDirty || keywordState() !== savedKeywords || pendingSaves > 0;
+    const hint = document.getElementById('filter-dirty');
+    hint.hidden = !dirty;
+    hint.textContent = manualDirty ? '금액·가중치 변경은 필터 저장을 눌러 주세요.' : '';
     if (dirty) {
-        document.getElementById('filter-save-msg').classList.add('hidden');
         window.addEventListener('beforeunload', warnUnsavedFilters);
     } else {
         window.removeEventListener('beforeunload', warnUnsavedFilters);
     }
-    return dirty;
 }
 
 function _scoreBadgeCls(weight) {
@@ -300,17 +341,24 @@ function setTypeWeight(typeName, weight) {
 async function loadInterestKeywords() {
     try {
         const res = await fetch('/api/interest-keywords');
+        if (!res.ok) throw new Error();
         const data = await res.json();
         currentKeywords = data.keywords || [];
         currentExcludeKeywords = data.exclude_keywords || [];
         currentCoreKeywords = data.core_keywords || [];
         currentTypeWeights = data.type_weights || {};
         loadBudgetRangeInputs(data.budget_range || {});
+        savedKeywords = keywordState();
         savedFilterState = filterState();
         renderKeywordTags();
         renderExcludeKeywordTags();
         renderTypeWeightsGrid();
-    } catch (e) { console.error(e); }
+        document.getElementById('filter-fields').disabled = false;
+        document.getElementById('filter-save-button').disabled = false;
+        filterStatus('');
+    } catch {
+        filterStatus('필터를 불러오지 못했습니다. 새로고침해 주세요.', true);
+    }
 }
 
 function escHtml(s) {
@@ -332,14 +380,16 @@ function renderKeywordTags() {
             ? 'bg-yellow-50 border-yellow-400 text-yellow-800'
             : 'bg-green-100 border-green-300 text-green-800';
         const starClass = isCore
-            ? 'text-yellow-500 hover:text-yellow-300'
-            : 'text-gray-300 hover:text-yellow-400';
+            ? 'text-yellow-700 hover:text-yellow-900'
+            : 'text-gray-600 hover:text-yellow-700';
         const starIcon = isCore ? '★' : '☆';
         const starTitle = isCore ? '핵심 키워드 해제' : '핵심 키워드로 지정 (2배 가중치)';
-        return `<span class="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full border ${bgClass} text-xs font-medium">
+        return `<span class="keyword-chip inline-flex items-center pl-3 pr-1 rounded-full border ${bgClass} text-xs font-medium">
             ${escHtml(kw)}
-            <button data-kw="${escHtml(kw)}" onclick="toggleCoreKeyword(this.dataset.kw)" class="${starClass} leading-none" title="${starTitle}">${starIcon}</button>
-            <button onclick="removeKeyword(${i})" class="ml-0.5 opacity-60 hover:opacity-100 font-bold leading-none">×</button>
+            <button type="button" data-kw="${escHtml(kw)}" onclick="toggleCoreKeyword(this.dataset.kw)" class="${starClass}"
+                    aria-label="${escHtml(kw)} 핵심 키워드" aria-pressed="${isCore}" title="${starTitle}">${starIcon}</button>
+            <button type="button" onclick="removeKeyword(${i})" class="opacity-75 hover:opacity-100 font-bold"
+                    aria-label="관심 키워드 ${escHtml(kw)} 삭제">×</button>
         </span>`;
     }).join('');
 }
@@ -353,9 +403,10 @@ function renderExcludeKeywordTags() {
         return;
     }
     c.innerHTML = currentExcludeKeywords.map((kw, i) =>
-        `<span class="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-red-100 text-red-800 text-xs font-medium">
+        `<span class="keyword-chip inline-flex items-center pl-3 pr-1 rounded-full bg-red-100 text-red-800 text-xs font-medium">
             ${escHtml(kw)}
-            <button onclick="removeExcludeKeyword(${i})" class="ml-0.5 text-red-600 hover:text-red-900 font-bold leading-none">×</button>
+            <button type="button" onclick="removeExcludeKeyword(${i})" class="text-red-700 hover:text-red-900 font-bold"
+                    aria-label="제외 키워드 ${escHtml(kw)} 삭제">×</button>
         </span>`
     ).join('');
 }
@@ -368,6 +419,7 @@ function addKeyword() {
     currentKeywords.push(kw);
     input.value = '';
     renderKeywordTags();
+    scheduleKeywordSave();
 }
 
 function removeKeyword(i) {
@@ -376,6 +428,7 @@ function removeKeyword(i) {
     const coreIdx = currentCoreKeywords.indexOf(removed);
     if (coreIdx !== -1) currentCoreKeywords.splice(coreIdx, 1);
     renderKeywordTags();
+    scheduleKeywordSave();
 }
 
 function toggleCoreKeyword(kw) {
@@ -383,6 +436,7 @@ function toggleCoreKeyword(kw) {
     if (idx === -1) { currentCoreKeywords.push(kw); }
     else { currentCoreKeywords.splice(idx, 1); }
     renderKeywordTags();
+    scheduleKeywordSave();
 }
 
 function addExcludeKeyword() {
@@ -393,9 +447,14 @@ function addExcludeKeyword() {
     currentExcludeKeywords.push(kw);
     input.value = '';
     renderExcludeKeywordTags();
+    scheduleKeywordSave();
 }
 
-function removeExcludeKeyword(i) { currentExcludeKeywords.splice(i, 1); renderExcludeKeywordTags(); }
+function removeExcludeKeyword(i) {
+    currentExcludeKeywords.splice(i, 1);
+    renderExcludeKeywordTags();
+    scheduleKeywordSave();
+}
 
 function decomposeAmount(amount) {
     if (!amount) return { value: '', unit: '1' };
@@ -454,32 +513,65 @@ function clearBudgetRange() {
     updateBudgetPreview();
 }
 
-async function saveKeywordFilters() {
-    const submitted = filterState();
-    const minAmt = readBudgetAmount('budget-min', 'budget-min-unit');
-    const maxAmt = readBudgetAmount('budget-max', 'budget-max-unit');
-    const res = await fetch('/api/interest-keywords', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            keywords: currentKeywords,
-            exclude_keywords: currentExcludeKeywords,
-            budget_range: { min: minAmt || null, max: maxAmt || null },
-            type_weights: currentTypeWeights,
-            core_keywords: currentCoreKeywords,
-        }),
-    });
-    if (res.ok) {
-        savedFilterState = submitted;
-        if (updateFilterDirty()) return;  // 응답을 기다리는 동안 다시 수정했다.
-        const msg = document.getElementById('filter-save-msg');
-        msg.classList.remove('hidden');
-        // 1.2초 후 추천공고로 이동 → 변경된 가중치가 즉시 반영된 결과 확인
-        setTimeout(() => { if (!updateFilterDirty()) window.location.href = '/recommendations'; }, 1200);
-    } else {
-        const d = await res.json();
-        alert('저장 실패: ' + (d.error || '오류'));
+function scheduleKeywordSave() {
+    clearTimeout(keywordTimer);
+    keywordTimer = null;
+    if (!pendingSaves && keywordState() === savedKeywords) {
+        filterStatus('');
+        return;
     }
+    filterStatus('키워드 저장 중…');
+    keywordTimer = setTimeout(() => saveKeywordFilters(true), 300);
+}
+
+function saveKeywordFilters(keywordsOnly = false) {
+    if (document.getElementById('filter-fields').disabled) return;
+    clearTimeout(keywordTimer);
+    keywordTimer = null;
+
+    // 대기 중 편집이 섞이지 않도록 요청 시점의 값으로 고정하고 순서대로 보낸다.
+    const keywords = keywordState();
+    const filters = filterState();
+    const body = keywordsOnly ? {} : {
+        budget_range: {
+            min: readBudgetAmount('budget-min', 'budget-min-unit'),
+            max: readBudgetAmount('budget-max', 'budget-max-unit'),
+        },
+        type_weights: {...currentTypeWeights},
+    };
+    pendingSaves++;
+    updateFilterDirty();
+    filterStatus(keywordsOnly ? '키워드 저장 중…' : '필터 저장 중…');
+    saveQueue = saveQueue.then(async () => {
+        let saved = false;
+        try {
+            // 앞선 요청이 끝난 뒤 비교해야 대기 중에 별표를 되돌린 경우도 반영된다.
+            // 손대지 않은 항목은 보내지 않아 다른 탭에서 추가한 제외어 등을 보존한다.
+            const previous = JSON.parse(savedKeywords);
+            for (const [key, values] of Object.entries(JSON.parse(keywords))) {
+                if (JSON.stringify(values) !== JSON.stringify(previous[key])) body[key] = values;
+            }
+            if (Object.keys(body).length) {
+                const res = await fetch('/api/interest-keywords', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body),
+                });
+                if (!res.ok) throw new Error();
+            }
+            savedKeywords = keywords;
+            if (!keywordsOnly) savedFilterState = filters;
+            saved = true;
+        } catch {
+            // 저장에 실패한 값은 이탈 경고와 함께 남겨 두고 수동 저장으로 재시도한다.
+        }
+        pendingSaves--;
+        updateFilterDirty();
+        if (pendingSaves || keywordTimer) return;
+        if (!saved) filterStatus('저장하지 못했습니다. 필터 저장을 눌러 다시 시도하세요.', true);
+        else filterStatus(keywordsOnly ? '키워드를 저장했습니다.' : '필터를 저장했습니다.');
+    });
+    return saveQueue;
 }
 
 // ── 필터 프리셋 관리 ───────────────────────────────────────────────────────────

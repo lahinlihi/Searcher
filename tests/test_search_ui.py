@@ -125,15 +125,31 @@ def test_separate_unconfirmed_closed_and_cancelled_rows_and_link_other_sources()
     """)
 
 
-def test_page_turn_scrolls_the_document_to_results():
+def test_user_search_and_page_turn_scroll_after_render():
     run_search("""
     const page = await openSearch();
+    const results = page.fields['search-results'];
+    assert.ok(!results.scrolls);
+    page.set('min-price', '10000');
+    await page.searchTenders();
+    assert.equal(results.scrolls, 1);
     await page.searchTenders(1);
-    assert.ok(!page.fields['search-results'].scrolls);
-    await page.searchTenders(2);
-    assert.equal(page.fields['search-results'].scrolls, 1);
-    await page.searchTenders(1);
-    assert.equal(page.fields['search-results'].scrolls, 2);
+    assert.equal(results.scrolls, 2);
+    await page.searchTenders(2, true);
+    assert.equal(results.scrolls, 3);
+    await page.searchTenders(1, true);
+    assert.equal(results.scrolls, 4);
+    """)
+
+
+def test_url_restore_does_not_scroll_even_on_later_pages():
+    run_search("""
+    for (const url of ['?include_keywords=교육', '?page=3', '?use_interest=1&page=3',
+        '?unknown_deadline=1', '?filter=new']) {
+        const page = await openSearch(url);
+        assert.ok(page.last(), url);
+        assert.ok(!page.fields['search-results'].scrolls, url);
+    }
     """)
 
 

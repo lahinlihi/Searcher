@@ -40,6 +40,12 @@
         <a href="/admin/digest" class="{% if p == '/admin/digest' %}active{% endif %}">개인 메일 현황</a>
         {% endif %}
     {% endmacro %}
+    {% macro review_link(badge_id) %}
+    <div class="hs-review-menu">
+        <a href="/review-tenders" class="hs-nav-link{% if p == '/review-tenders' %} active{% endif %}"{% if p == '/review-tenders' %} aria-current="page"{% endif %}>검토공고</a>
+        {% if g.user %}<a id="{{ badge_id }}" href="/review-tenders?filter=unread" class="hidden hs-count" aria-label="미열람 검토공고"></a>{% endif %}
+    </div>
+    {% endmacro %}
     <header class="hs-topbar">
         <div class="hs-topbar-inner">
             <a href="/" class="hs-logo"><img src="{{ url_for('static', filename='img/logo.jfif') }}" alt="HIGH-SEARCH 추천공고"></a>
@@ -61,7 +67,11 @@
                     {% set menu = menu + [('/trends', '사업동향')] %}
                 {% endif %}
                 {% for href, label in menu %}
-                <a href="{{ href }}" class="hs-nav-link{% if current == href %} active{% endif %}"{% if current == href %} aria-current="page"{% endif %}>{{ label }}{% if href == '/review-tenders' %}<span id="memo-badge" class="hidden hs-count"></span>{% endif %}</a>
+                {% if href == '/review-tenders' %}
+                {{ review_link('memo-badge') }}
+                {% else %}
+                <a href="{{ href }}" class="hs-nav-link{% if current == href %} active{% endif %}"{% if current == href %} aria-current="page"{% endif %}>{{ label }}</a>
+                {% endif %}
                 {% endfor %}
                 {% if g.user %}
                 <details class="hs-nav-more">
@@ -101,8 +111,8 @@
 
         <!-- 휴대폰·태블릿 메뉴 -->
         <div id="mobile-menu" class="hidden hs-mobile-menu">
-            {# 검색창과 주 메뉴는 좁은 화면에서도 위에 늘 보인다. 여기에는 관리·내 정보만 둔다. #}
             {% if g.user %}
+            {{ review_link('memo-badge-mobile') }}
             <div class="hs-menu-label">관리</div>
             {{ digest_links() }}
             <a href="/filters" class="{% if p == '/filters' %}active{% endif %}">필터관리</a>
@@ -241,15 +251,7 @@
             const data = await res.json();
             const count = data.count || 0;
 
-            // nav 뱃지 업데이트
-            ['#memo-badge', '#memo-badge-mobile'].forEach(sel => {
-                document.querySelectorAll(sel).forEach(el => {
-                    if (count > 0) {
-                        el.textContent = count > 99 ? '99+' : count;
-                        el.classList.remove('hidden');
-                    }
-                });
-            });
+            updateMemoBadge(count);
 
             if (!count || !data.tenders?.length) return;
             memoPopup = memoNotification(accountKey, data.tenders[0]);

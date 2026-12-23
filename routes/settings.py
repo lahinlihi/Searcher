@@ -346,8 +346,8 @@ def api_interest_keywords():
             pref = UserPreference.query.filter_by(user_id=g.user.id).first()
             if not pref:
                 pref = UserPreference(user_id=g.user.id, interest_keywords='[]', exclude_keywords='[]')
-                if adding:
-                    # 파일에서 상속하던 기존 키워드와 예산도 개인 설정으로 보존한다.
+                if keywords is None or exclude_kws is None or budget_range is None:
+                    # 최초 부분 저장에서도 요청에 빠진 기존 키워드와 상속 예산을 보존한다.
                     from scoring import load_user_prefs
                     inherited = load_user_prefs(g.user.id)
                     pref.interest_keywords = json.dumps(inherited['interest_keywords'], ensure_ascii=False)

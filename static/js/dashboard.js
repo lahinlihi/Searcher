@@ -417,18 +417,18 @@ function updateCounts() {
         let total = 0;
         for (const [tab, name] of Object.entries(SECTION_KEY)) {
             const count = includeKeywords.length ? dashData.totals?.[name] ?? _sectionItems(tab).length : 0;
-            document.getElementById('cnt-' + tab).textContent = count;
+            document.getElementById('cnt-' + tab).textContent = count.toLocaleString('ko-KR');
             total += count;
         }
-        document.getElementById('cnt-all').textContent = total;
+        document.getElementById('cnt-all').textContent = total.toLocaleString('ko-KR');
     }
     const emptyCount = dashData && !includeKeywords.length ? 0 : '';
     const rc = document.getElementById('cnt-recent_viewed');
-    rc.textContent = recentData && recentData.items ? _readItems().length : emptyCount;
+    rc.textContent = recentData && recentData.items ? _readItems().length.toLocaleString('ko-KR') : emptyCount;
     const key = document.getElementById('cnt-key');
-    key.textContent = keyData?.agencies?.length ? keyData.totals?.items ?? _tabItems('key').length : emptyCount;
+    key.textContent = keyData?.agencies?.length ? (keyData.totals?.items ?? _tabItems('key').length).toLocaleString('ko-KR') : emptyCount;
     const sim = document.getElementById('cnt-similar');
-    sim.textContent = similarData && similarData.enabled ? _tabItems('similar').length : emptyCount;
+    sim.textContent = similarData && similarData.enabled ? _tabItems('similar').length.toLocaleString('ko-KR') : emptyCount;
 }
 
 // 요약 칸 — 사이트의 목적은 "공고가 나자마자 맞는 사업을 찾아 미리 준비"다.
@@ -457,6 +457,11 @@ function renderToday(items) {
         + `가장 잘 맞는 공고는 <a class="hs-link" href="/tender/${best.id}" target="_blank" rel="noopener">${safeHtml(title)}</a>`
         + (why.length ? `(${why.join(', ')})` : '') + '입니다.';
     box.hidden = false;
+}
+
+function recommendationCount(items) {
+    const complete = document.getElementById('recommendations-more').hidden;
+    return items.length.toLocaleString('ko-KR') + '건' + (complete ? ' (전부)' : '');
 }
 
 function renderList() {
@@ -499,7 +504,7 @@ function renderList() {
         // 본 목록과 달리 여기서는 발주처 이름이 중요하므로 줄마다 등록한 이름을 칩으로 보여 준다
         const items = recommendationItems(keyData);
         const names = keyData.agencies.slice(0, 4).join(', ') + (keyData.agencies.length > 4 ? ` 외 ${keyData.agencies.length - 4}곳` : '');
-        cap.textContent = `${items.length}건 · 중점 발주처(${names})의 아직 안 본 공고 · 관심 키워드와 상관없이 모아 적합도 높은 순으로`;
+        cap.textContent = `${recommendationCount(items)} · 중점 발주처(${names})의 아직 안 본 공고 · 관심 키워드와 상관없이 모아 적합도 높은 순으로`;
         list.innerHTML = items.length
             ? items.map(t => renderTenderRow(t, { explain: true, keywords: includeKeywords, bookmarked: bookmarkedIds, dismiss: true, noAgencyChip: true,
                 metaHtml: t.matched_agency ? `<span class="hs-chip hs-chip-key" title="중점으로 등록한 발주처">${safeHtml(t.matched_agency)}</span>` : '' })).join('')
@@ -529,12 +534,12 @@ function renderList() {
         return;
     }
     const items = recommendationItems(dashData);
-    const total = items.length;
     renderToday(items);
+    const count = recommendationCount(items);
     const allShown = document.getElementById('recommendations-more').hidden;
-    cap.textContent = currentTab === 'all' ? (allShown ? `아직 안 본 맞는 공고 ${total}건 (전부)` : `아직 안 본 맞는 공고 중 상위 ${total}건`)
-        : currentTab === 'pre' ? `${total}건 · 사전규격은 본 공고보다 먼저 나와, 가장 일찍 준비할 수 있는 단계입니다`
-        : `${total}건`;
+    cap.textContent = currentTab === 'all' ? (allShown ? `아직 안 본 맞는 공고 ${count}` : `아직 안 본 맞는 공고 중 상위 ${count}`)
+        : currentTab === 'pre' ? `${count} · 사전규격은 본 공고보다 먼저 나와, 가장 일찍 준비할 수 있는 단계입니다`
+        : count;
     list.innerHTML = items.length
         ? items.map(t => renderTenderRow(t, { explain: true, keywords: includeKeywords, bookmarked: bookmarkedIds, dismiss: true })).join('')
         : '<li class="hs-empty">조건에 맞는 공고가 없습니다.</li>';

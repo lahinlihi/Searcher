@@ -11,7 +11,7 @@ async function openSearch(search = '') {
     const elements = {}, ready = [], requests = [];
     const field = () => ({
         value:'', checked:false, textContent:'', classList:{add(){}, remove(){}},
-        scrollIntoView(){}, addEventListener(name, fn) { (this[name] ??= []).push(fn); }
+        scrollIntoView(options){ this.scrolledTo = options.block; }, addEventListener(name, fn) { (this[name] ??= []).push(fn); }
     });
     for (const [, id] of html.matchAll(/\bid="([^"]+)"/g)) elements[id] = field();
     const counts = {'교육운영':12, '컨설팅':0, '유형 미분류':3};
@@ -83,10 +83,12 @@ test('1억 이상 버튼은 상한 없이 검색·저장·다운로드에 1억�
     ui.useAmount();
     ui.types[0].checked = true;
     await ui.searchTenders();
+    assert.equal(ui.elements['search-results'].scrolledTo, 'start');
     assert.equal(ui.last().get('min_price'), '100000000');
     assert.equal(ui.last().has('max_price'), false);
     const restored = await openSearch(ui.location.search);
     assert.equal(restored.elements['min-price'].value, '10000');
+    assert.equal(restored.elements['search-results'].scrolledTo, undefined);
     restored.exportExcel();
     const query = new URL(restored.location.href, 'http://test').searchParams;
     assert.equal(query.get('min_price'), '100000000');

@@ -101,6 +101,18 @@ function formatPrice(price) {
 }
 
 
+// 알림을 닫은 여부와 관계없이 미열람 공고 수를 표시한다.
+function updateMemoBadge(count) {
+    const label = count > 0 ? count.toLocaleString('ko-KR') : '';
+    for (const id of ['memo-badge', 'memo-badge-mobile']) {
+        const badge = document.getElementById(id);
+        if (!badge) continue;
+        badge.textContent = label;
+        badge.setAttribute('aria-label', '미열람 검토공고 ' + (label || '0') + '건');
+        badge.classList.toggle('hidden', !label);
+    }
+}
+
 // 서버가 최신순으로 보낸 첫 메모를 기준으로 삼는다. 읽음 상태나 배지는 건드리지 않는다.
 function memoNotification(accountKey, latest) {
     // UTC ISO 문자열의 소수점 이하를 맞춰 같은 초에 온 메모도 순서대로 비교한다.

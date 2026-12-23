@@ -942,7 +942,7 @@
 
 
     <!-- 공유 메모 — 검토 결과 작은 창이 카드 밖으로 나오므로 넘침을 허용한다 -->
-    <div class="card" style="overflow: visible">
+    <div id="memos" class="card" style="overflow: visible">
         <div class="card-header">
             <h3 class="card-title">공유 메모</h3>
         </div>
@@ -1311,7 +1311,7 @@ const DETAIL = {
 };
 </script>
 <script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
-<script src="{{ url_for('static', filename='js/detail.js') }}"></script>
+<script src="{{ url_for('static', filename='js/detail.js', v='20261223-persona-r1') }}"></script>
 <script>
 (() => {
     const ref = /^#digest=([A-Za-z0-9_-]{20,100})$/.exec(location.hash);

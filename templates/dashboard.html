@@ -2,6 +2,13 @@
 
 {% block title %}추천공고 - HIGH-SEARCH{% endblock %}
 
+{% block extra_css %}
+<style>
+    .hs-dash .hs-row-body > .hs-match-list { gap: 8px; }
+    .hs-dash .hs-match-list .hs-match-word { min-width: 32px; min-height: 32px; gap: 8px; }
+</style>
+{% endblock %}
+
 {% block content %}
 <div class="hs-dash">
 
@@ -110,5 +117,5 @@ const HS_USER_ID = {{ g.user.id }};
 window.HS_PERSONAL_DASHBOARD = {{ 'false' if sharing and sharing.legacy_owner else 'true' }};
 </script>
 <script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
-<script src="{{ url_for('static', filename='js/dashboard.js', v='20261223-1') }}"></script>
+<script src="{{ url_for('static', filename='js/dashboard.js', v='20261223-2') }}"></script>
 {% endblock %}

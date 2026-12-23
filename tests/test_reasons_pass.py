@@ -46,6 +46,14 @@ def test_put_pass_saves_eligible_too(me, client, make_tender):
     assert RS.get_reasons(me.id, [t.id]) == {t.id: ['eligible', 'pass_budget']}
 
 
+def test_standalone_pass_is_not_a_reason_and_does_not_replace_saved_review(me, client, make_tender):
+    t = make_tender()
+    url = f'/api/tenders/{t.id}/reasons'
+    assert client.put(url, json={'reasons': ['size']}).status_code == 200
+    assert client.put(url, json={'reasons': ['pass']}).status_code == 400
+    assert client.get(url).get_json() == {'reasons': ['size']}
+
+
 def test_put_pass_with_ineligible_is_400(me, client, make_tender):
     t = make_tender()
     r = client.put(f'/api/tenders/{t.id}/reasons', json={'reasons': ['pass_etc', 'region']})

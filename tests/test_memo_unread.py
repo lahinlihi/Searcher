@@ -29,8 +29,8 @@ def test_unread_excludes_older_and_own_memos_without_hiding_them(
     db.session.commit()
 
     popup = client.get('/api/memos/unread-count').json
-    assert popup['count'] == 2
-    assert [t['tender_id'] for t in popup['tenders']] == [viewed.id, mixed.id]
+    assert popup['count'] == 1
+    assert [t['tender_id'] for t in popup['tenders']] == [mixed.id]
     assert all(t['author'] == author.display_name for t in popup['tenders'])
     rows = {t['id']: t for t in client.get('/api/memos/tenders').json}
     assert {i for i, t in rows.items() if t['is_unread']} == {mixed.id}
@@ -39,6 +39,7 @@ def test_unread_excludes_older_and_own_memos_without_hiding_them(
     prefs.memos_last_seen_at = joined + timedelta(seconds=1)
     db.session.commit()
     assert client.get('/api/memos/unread-count').json['count'] == 0
+    assert not any(t['is_unread'] for t in client.get('/api/memos/tenders').json)
 
 
 def test_same_timestamp_newer_memo_changes_notification_even_for_one_tender(
@@ -89,3 +90,66 @@ def test_local_dismissal_is_per_user_survives_navigation_and_expires_on_newer_me
     assert.doesNotThrow(()=>memoNotification(a, first).dismiss());
     """
     subprocess.run(['node', '-e', script], cwd=Path(__file__).resolve().parents[1], check=True)
+
+
+def test_post_marks_only_this_tender_read_through_creation_time(
+        tenders_app, client, make_user, make_tender, login, fake_model):
+    from routes.bookmarks import bp
+    tenders_app.register_blueprint(bp)
+    reader, author = make_user(), make_user()
+    first, other = make_tender(), make_tender()
+    view = TenderView(user_id=reader.id, tender_id=first.id, viewed_at=reader.created_at)
+    db.session.add(view)
+    db.session.commit()
+
+    def post(tender, text):
+        return client.post(f'/api/tenders/{tender.id}/memos', json={'content': text})
+
+    def unread():
+        popup = client.get('/api/memos/unread-count').json
+        ids = {t['id'] for t in client.get('/api/memos/tenders').json if t['is_unread']}
+        assert popup['count'] == len(ids)
+        assert {m['tender_id'] for m in popup['tenders']} == ids
+        return ids
+
+    login(author)
+    assert post(first, '상세 열람 중 도착').status_code == 201
+    assert post(other, '별도 공고').status_code == 201
+    login(reader)
+    assert post(first, ' ').status_code == 400
+    assert unread() == {first.id, other.id}
+    reply = post(first, '검토했습니다')
+    assert reply.status_code == 201
+    assert unread() == {other.id}
+    assert view.viewed_at.isoformat() + 'Z' == reply.json['created_at']
+
+    # 작성과 같은 시각은 읽음, 그 다음에 도착한 타인 메모만 다시 알린다.
+    db.session.add(TenderMemo(user_id=author.id, tender_id=first.id, content='동시',
+                              created_at=view.viewed_at))
+    db.session.commit()
+    assert unread() == {other.id}
+    login(author)
+    assert post(first, '그 다음 의견').status_code == 201
+    login(reader)
+    assert unread() == {first.id, other.id}
+    assert post(other, '직접 작성').status_code == 201
+    assert unread() == {first.id}
+    assert client.post('/api/memos/mark-seen').status_code == 200
+    assert unread() == set()
+
+
+def test_unread_includes_tenders_beyond_first_200_and_only_ten_previews(
+        app, client, make_user, login, fake_model):
+    from database import Tender
+    from routes.bookmarks import bp
+    app.register_blueprint(bp)
+    reader, author = make_user(), make_user()
+    login(reader)
+    for i in range(201):
+        tender = Tender(title=f'검토 {i}', tender_number=f'M{i}', source_site='공개 목록', agency='기관')
+        db.session.add(TenderMemo(tender=tender, user_id=author.id, content='의견',
+                                  created_at=reader.created_at + timedelta(seconds=i)))
+    db.session.commit()
+    popup = client.get('/api/memos/unread-count').json
+    assert popup['count'] == 201 and len(popup['tenders']) == 10
+    assert sum(row['is_unread'] for row in client.get('/api/memos/tenders').json) == 201

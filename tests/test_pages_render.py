@@ -47,6 +47,9 @@ def test_tender_detail_renders_with_new_shell(full_app, client, login, make_user
     code, html = _get(client, login, make_user(role='admin'), f'/tender/{t.id}')
     assert code == 200 and 'class="hs-topbar' in html
     assert 'id="notice-evidence"' not in html
+    from bs4 import BeautifulSoup
+    doc = BeautifulSoup(html, 'html.parser')
+    assert len(doc.select('#memos')) == 1 and doc.select_one('#memos #memos-list')
 
 
 @pytest.mark.parametrize('days, hours, expected', [(10, 2, '예정'), (2, 1, '예정'), (10, 0, '진행중')])
@@ -401,7 +404,9 @@ def test_recommendations_home_and_trends_nav(full_app, client, login, make_user,
         assert doc.select_one('.hs-logo')['href'] == '/'
     assert not doc.select('.scrollable-results, #pagination.sticky')
     assert doc.select_one('#search-results #results-container')
-    assert "window.location.href = '/recommendations'" in _get(client, login, user, '/filters')[1]
+    code, filters = _get(client, login, user, '/filters')
+    assert code == 200 and 'id="filter-save-bar"' in filters
+    assert "window.location.href = '/recommendations'" not in filters
 
 
 def test_trend_link_keeps_options_for_admin(full_app, client, make_user, login):
@@ -477,3 +482,16 @@ def test_evidence_explanation_uses_current_setting(full_app, client, login, make
         assert code == 200
         assert '1건부터' in html and '사례가 늘수록' in html
         assert '5건 이상 담으면' not in html
+
+
+def test_review_badges_link_to_unread_and_keep_default_menu(full_app, client, login, make_user):
+    from bs4 import BeautifulSoup
+    code, html = _get(client, login, make_user(), '/review-tenders?filter=unread')
+    doc = BeautifulSoup(html, 'html.parser')
+    assert code == 200
+    assert doc.select_one('.hs-nav a[href="/review-tenders"][aria-current="page"]')
+    for selector in ('.hs-nav #memo-badge', '#mobile-menu #memo-badge-mobile'):
+        badge = doc.select_one(selector)
+        assert badge and badge.name == 'a' and badge['href'] == '/review-tenders?filter=unread'
+        assert 'hidden' in badge['class'] and '미열람' in badge['aria-label']
+    assert len(doc.select('.sort-btn.hs-btn')) == 3

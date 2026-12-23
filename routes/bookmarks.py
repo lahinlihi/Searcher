@@ -1,7 +1,7 @@
 from flask import Blueprint, request, jsonify, g
 from access import sharing_scope
 from routes import format_deadline
-from database import db, Tender, Bookmark, TenderMemo, AgencyWeight, UserPreference, CaseExample
+from database import db, Tender, Bookmark, TenderMemo, TenderView, UserPreference, CaseExample
 from decorators import login_required
 from scoring import load_user_prefs
 from relevance import Scorer
@@ -70,10 +70,20 @@ def api_bookmarks():
         return jsonify({'error': str(e)}), 500
 
 
-def _new_memo_conditions(user):
-    conditions = [TenderMemo.user_id != user.id]
+def _unread_memo_conditions(user):
+    """회사 범위 안에서 가입 후 도착한 타인 메모 중 아직 읽지 않은 것만 센다."""
+    already_read = db.session.query(TenderView.id).filter(
+        TenderView.user_id == user.id,
+        TenderView.tender_id == TenderMemo.tender_id,
+        TenderView.viewed_at >= TenderMemo.created_at,
+    ).exists()
+    conditions = [TenderMemo.user_id != user.id, ~already_read]
     if user.created_at:
         conditions.append(TenderMemo.created_at >= user.created_at)
+    # 예전 전체 확인 기록은 존중하되 목록을 여는 것만으로 갱신하지 않는다.
+    last_seen = db.session.query(UserPreference.memos_last_seen_at).filter_by(user_id=user.id).scalar()
+    if last_seen:
+        conditions.append(TenderMemo.created_at > last_seen)
     return conditions
 
 
@@ -82,8 +92,7 @@ def _new_memo_conditions(user):
 def api_memo_tenders():
     """같은 회사의 메모가 있는 공고 목록 (최신 메모순 + 개인 열람 여부 포함)"""
     try:
-        from sqlalchemy import func as _sql_func3
-        from database import TenderView, AgencyWeight
+        from sqlalchemy import func
         uid = g.user.id
 
         # 사용자 선호도 (점수 계산용)
@@ -91,17 +100,20 @@ def api_memo_tenders():
         include_keywords = _uprefs['interest_keywords']
 
         visible = sharing_scope(uid).includes(TenderMemo.user_id)
+        latest = func.max(TenderMemo.created_at)
         subq = db.session.query(
             TenderMemo.tender_id,
-            _sql_func3.count(TenderMemo.id).label('memo_count'),
-            _sql_func3.max(TenderMemo.created_at).label('latest_memo_at'),
-            _sql_func3.max(TenderMemo.created_at).filter(*_new_memo_conditions(g.user)).label('latest_other_at')
+            func.count(TenderMemo.id).label('memo_count'),
+            latest.label('latest_memo_at'),
+            func.count(TenderMemo.id).filter(*_unread_memo_conditions(g.user)).label('unread'),
+            func.row_number().over(order_by=(latest.desc(), TenderMemo.tender_id.desc())).label('position'),
         ).filter(visible).group_by(TenderMemo.tender_id).subquery()
 
-        rows = db.session.query(Tender, subq.c.memo_count, subq.c.latest_memo_at, subq.c.latest_other_at)\
-            .join(subq, Tender.id == subq.c.tender_id)\
-            .order_by(subq.c.latest_memo_at.desc())\
-            .limit(200).all()
+        # 최근 200건을 유지하면서 오래된 미열람도 알림에서 찾아갈 수 있게 한다.
+        rows = (db.session.query(Tender, subq.c.memo_count, subq.c.latest_memo_at, subq.c.unread)
+                .join(subq, Tender.id == subq.c.tender_id)
+                .filter(db.or_(subq.c.position <= 200, subq.c.unread > 0))
+                .order_by(subq.c.position).all())
 
         # 열람 기록 일괄 조회
         _mt_ids = [r[0].id for r in rows]
@@ -118,7 +130,7 @@ def api_memo_tenders():
         if _mt_ids:
             _all_memos = TenderMemo.query\
                 .filter(visible, TenderMemo.tender_id.in_(_mt_ids))\
-                .order_by(TenderMemo.tender_id, TenderMemo.created_at.desc()).all()
+                .order_by(TenderMemo.tender_id, TenderMemo.created_at.desc(), TenderMemo.id.desc()).all()
             _seen = set()
             for m in _all_memos:
                 if m.tender_id not in _seen:
@@ -127,14 +139,13 @@ def api_memo_tenders():
 
         _scores = Scorer(uid).score([r[0] for r in rows])
         data = []
-        for tender, memo_count, latest_memo_at, latest_other_at in rows:
+        for tender, memo_count, latest_memo_at, unread in rows:
             d = tender.to_dict(interest_keywords=include_keywords)
             d['memo_count'] = memo_count
             d['latest_memo_at'] = (latest_memo_at.isoformat() + 'Z') if latest_memo_at else None
             d['latest_memo'] = _latest_memos.get(tender.id)
             viewed_at = _view_map.get(tender.id)
-            # 전체 메모·미리보기는 유지하고 미열람 판단에만 가입 이후 타인 메모를 쓴다.
-            d['is_unread'] = latest_other_at is not None and (viewed_at is None or latest_other_at > viewed_at)
+            d['is_unread'] = bool(unread)
             d['viewed_at'] = (viewed_at.isoformat() + 'Z') if viewed_at else None
             # 적합도 점수
             d['relevance_score'] = _scores[tender.id]['total']
@@ -214,16 +225,10 @@ def api_bookmark_ids():
 @bp.route('/api/memos/unread-count')
 @login_required
 def api_memos_unread_count():
-    """내가 아직 확인하지 않은 타인의 새 메모 수 + 공고 목록"""
+    """검토공고 미열람 탭과 같은 공고 수 및 최신 메모 미리보기."""
     try:
-        uid = g.user.id
-        pref = UserPreference.query.filter_by(user_id=uid).first()
-        last_seen = pref.memos_last_seen_at if pref else None
-
-        query = db.session.query(TenderMemo).filter(
-            sharing_scope(uid).includes(TenderMemo.user_id), *_new_memo_conditions(g.user))
-        if last_seen:
-            query = query.filter(TenderMemo.created_at > last_seen)
+        visible = sharing_scope(g.user.id).includes(TenderMemo.user_id)
+        query = TenderMemo.query.join(Tender).filter(visible, *_unread_memo_conditions(g.user))
 
         new_memos = query.order_by(TenderMemo.created_at.desc(), TenderMemo.id.desc()).all()
 
@@ -231,8 +236,10 @@ def api_memos_unread_count():
         seen_tids = set()
         tenders_with_memos = []
         for m in new_memos:
-            if m.tender_id not in seen_tids:
-                seen_tids.add(m.tender_id)
+            if m.tender_id in seen_tids:
+                continue
+            seen_tids.add(m.tender_id)
+            if len(tenders_with_memos) < 10:
                 tenders_with_memos.append({
                     'memo_id': m.id,
                     'tender_id': m.tender_id,
@@ -245,7 +252,7 @@ def api_memos_unread_count():
 
         return jsonify({
             'count': len(seen_tids),
-            'tenders': tenders_with_memos[:10],  # 최대 10개 공고만
+            'tenders': tenders_with_memos,
         })
     except Exception as e:
         return jsonify({'error': str(e)}), 500
@@ -254,7 +261,7 @@ def api_memos_unread_count():
 @bp.route('/api/memos/mark-seen', methods=['POST'])
 @login_required
 def api_memos_mark_seen():
-    """타인 메모 확인 처리 — 관심공고 메모 탭 진입 시 호출"""
+    """이전 클라이언트의 명시적 전체 확인 요청 처리"""
     try:
         uid = g.user.id
         pref = UserPreference.query.filter_by(user_id=uid).first()

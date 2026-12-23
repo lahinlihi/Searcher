@@ -17,13 +17,13 @@
         </div>
 
         <!-- 정렬 옵션 -->
-        <div class="flex items-center gap-1.5">
+        <div class="hs-review-sort flex flex-wrap items-center gap-1.5">
             <span class="text-xs text-gray-400 mr-0.5">정렬</span>
-            <button class="sort-btn px-2.5 py-1 text-xs rounded border transition-colors"
+            <button type="button" class="sort-btn hs-btn"
                     data-sort="memo_date" onclick="setSort('memo_date')">최신 메모순</button>
-            <button class="sort-btn px-2.5 py-1 text-xs rounded border transition-colors"
+            <button type="button" class="sort-btn hs-btn"
                     data-sort="deadline" onclick="setSort('deadline')">마감일순</button>
-            <button class="sort-btn px-2.5 py-1 text-xs rounded border transition-colors"
+            <button type="button" class="sort-btn hs-btn"
                     data-sort="memo_count" onclick="setSort('memo_count')">메모 많은 순</button>
         </div>
 
@@ -41,5 +41,5 @@
 
 {% block extra_js %}
 <script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
-<script src="{{ url_for('static', filename='js/review_tenders.js', v='20261223-1') }}"></script>
+<script src="{{ url_for('static', filename='js/review_tenders.js', v='20261223-persona-r1') }}"></script>
 {% endblock %}

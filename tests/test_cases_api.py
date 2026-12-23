@@ -126,9 +126,17 @@ def test_legacy_sort_switch_changes_nothing(user, client, make_tender, fake_mode
 
 # ── 정렬 설정 (3부에서 없어진 전환 — 주소만 남는다) ─────────────────────────
 
-def test_sort_setting_is_fixed(user, client):
-    fixed = {'enabled': True, 'allowed': True, 'reason': '사례 점수는 적합도에 항상 절반 반영됩니다.'}
-    assert client.get('/api/cases/sort-setting').get_json() == fixed
+@pytest.mark.parametrize('mode, expected', [
+    ('legacy', ('비교할 수 있는 사례가 5건 이상', '절반씩', '그전에는 키워드와 사업 유형만')),
+    ('evidence', ('비교할 수 있는 사례 1건부터', '사례가 늘수록')),
+])
+def test_sort_setting_is_fixed(user, client, monkeypatch, mode, expected):
+    import relevance
+    monkeypatch.setattr(relevance, 'blend_mode', lambda: mode)
+    fixed = client.get('/api/cases/sort-setting').get_json()
+    assert fixed['enabled'] is True and fixed['allowed'] is True
+    assert all(text in fixed['reason'] for text in expected)
+    assert '항상 절반' not in fixed['reason']
     r = client.post('/api/cases/sort-setting', json={'enabled': False})
     assert r.status_code == 200 and r.get_json() == fixed
     assert case_store.get_sort_enabled(user.id) is False      # 저장값은 건드리지 않는다
@@ -244,8 +252,19 @@ def test_cases_page_renders(cases_app, client, login, make_user):
     r = client.get('/cases')
     assert r.status_code == 200
     html = r.get_data(as_text=True)
-    for text in ('놓친 공고 신고', '채점', '사례 점수가 쓰이는 곳', 'js/cases.js'):
+    for text in ('놓친 공고', '순위 비교하기', '추천 점수', 'js/cases.js'):
         assert text in html
+    for text in ('지금 채점', '정답 목록', '항상 절반'):
+        assert text not in html
+
+
+@pytest.mark.parametrize('count, compared', [(1, 0), (2, 2)])
+def test_rank_comparison_excludes_itself_even_below_score_threshold(
+        user, client, make_tender, fake_model, count, compared):
+    _cases(user, make_tender, n=count)
+    result = client.post('/api/cases/eval').get_json()
+    assert result['all']['case']['n'] == compared
+    assert result['all']['current']['n'] == count
 
 
 def test_similar_items_have_rule_score(user, client, make_tender, make_prefs, fake_model):

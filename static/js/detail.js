@@ -27,8 +27,16 @@ const MY_USER_ID = DETAIL.userId;
 const MY_ROLE = DETAIL.role;
 
 document.addEventListener('DOMContentLoaded', () => {
-    loadMemos();
-    loadReasonChips();
+    const memosReady = loadMemos();
+    const reasonsReady = loadReasonChips();
+    // 위쪽 카드가 늦게 펼쳐져도 최초 ‘의견 보기’ 위치를 한 번만 맞춘다.
+    if (location.hash === '#memos') {
+        Promise.allSettled([memosReady, reasonsReady, bookmarkReady, relatedReady]).then(() => {
+            requestAnimationFrame(() => {
+                if (location.hash === '#memos') document.getElementById('memos')?.scrollIntoView({block: 'start'});
+            });
+        });
+    }
     const inp = document.getElementById('new-memo-input');
     if (inp) inp.addEventListener('input', () => {
         document.getElementById('memo-char-count').textContent = inp.value.length + ' / 1000';
@@ -88,9 +96,10 @@ function _renderReviewPop(mode) {
     box.innerHTML =
         '<div class="hs-review-row">' +
         `<button type="button" class="hs-reason-chip" data-pick="eligible" aria-pressed="${isOk}">자격 가능</button>` +
-        `<button type="button" class="hs-reason-chip" data-pick="pass" aria-pressed="${isPass || openPass}">참여 안 함</button>` +
-        `<button type="button" class="hs-reason-chip" data-pick="no" aria-pressed="${isNo || openNo}">자격 불가</button>` +
+        `<button type="button" class="hs-reason-chip" data-pick="pass" aria-pressed="${isPass}" aria-expanded="${openPass}">참여 안 함</button>` +
+        `<button type="button" class="hs-reason-chip" data-pick="no" aria-pressed="${isNo}" aria-expanded="${openNo}">자격 불가</button>` +
         '</div>' +
+        (openPass && !isPass ? '<div class="hs-reason-title" role="status">참여 안 함 · 이유를 골라야 저장됩니다.</div>' : '') +
         (openPass ? '<div class="hs-review-why"><div class="hs-reason-group-label">자격은 되지만 왜 안 들어가나요?</div><div class="hs-review-row">' + chips('pass') + '</div></div>' : '') +
         (openNo ? '<div class="hs-review-why"><div class="hs-reason-group-label">어떤 자격이 안 되나요?</div><div class="hs-review-row">' + chips('ineligible') + '</div></div>' : '') +
         (st.kind !== 'none' ? '<button type="button" class="hs-review-clear" data-pick="clear">검토 결과 지우기</button>' : '') +
@@ -321,7 +330,7 @@ function _showBookmark(on) {
     btn.title = on ? '관심공고 해제' : '관심공고 추가';
 }
 
-(async function initBookmark() {
+const bookmarkReady = (async function initBookmark() {
     try {
         const ids = await (await fetch('/api/bookmarks/ids')).json();
         _showBookmark(ids.includes(TENDER_ID));
@@ -345,7 +354,7 @@ async function toggleBookmark() {
 }
 
 // ── 연관 공고 로드 ────────────────────────────────────────────────────────────
-(async function loadRelated() {
+const relatedReady = (async function loadRelated() {
     const tenderId = TENDER_ID;
     const isPreSpecExpired = DETAIL.isPreSpecExpired;
     try {

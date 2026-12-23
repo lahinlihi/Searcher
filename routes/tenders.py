@@ -857,6 +857,15 @@ def api_tender_memos(tender_id):
             memo = TenderMemo(tender_id=tender_id, user_id=g.user.id, content=content,
                               created_at=created, updated_at=created)
             db.session.add(memo)
+            # 작성 시각까지 이 공고에 도착한 메모만 읽음 처리한다. 더 늦은 열람은 되돌리지 않는다.
+            from database import TenderView
+            from sqlalchemy.dialects.sqlite import insert
+            db.session.execute(insert(TenderView).values(
+                user_id=g.user.id, tender_id=tender_id, viewed_at=created,
+            ).on_conflict_do_update(
+                index_elements=['user_id', 'tender_id'],
+                set_={'viewed_at': created}, where=TenderView.viewed_at < created,
+            ))
             db.session.commit()
             return jsonify(memo.to_dict()), 201
         except Exception as e:

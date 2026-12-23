@@ -256,7 +256,7 @@ document.addEventListener('DOMContentLoaded', function() {
         const start = new Date();
         start.setDate(start.getDate() - 29);
         document.getElementById('announced-date-from').value = start.toLocaleDateString('sv-SE');
-        searchTenders(1);
+        searchTenders(1, false, {fromUrl: true});
     } else {
         restoreSearch(urlParams);
     }
@@ -303,8 +303,8 @@ function restoreSearch(params) {
     syncUnknownOption();
     const n = Number(params.get('page'));
     const page = Number.isSafeInteger(n) && n > 0 ? n : 1;
-    if (interest) applyInterestAndSearch(page, params.has('page'));
-    else searchTenders(page, params.has('page'));
+    const search = interest ? applyInterestAndSearch : searchTenders;
+    search(page, params.has('page'), {fromUrl: true});
 }
 
 function saveSearchUrl(params) {
@@ -321,7 +321,7 @@ function saveSearchUrl(params) {
     try { window.history.replaceState(window.history.state, '', '?' + query); } catch (_) { /* 주소 변경이 제한돼도 검색은 계속한다. */ }
 }
 
-async function applyInterestAndSearch(page = 1, paging = false) {
+async function applyInterestAndSearch(page = 1, paging = false, options) {
     try {
         const res = await fetch('/api/interest-keywords');
         const data = await res.json();
@@ -329,7 +329,7 @@ async function applyInterestAndSearch(page = 1, paging = false) {
             keywords: data.keywords || [],
             exclude_keywords: data.exclude_keywords || []
         };
-        searchTenders(page, paging);
+        searchTenders(page, paging, options);
     } catch (e) { console.error('관심 키워드 로드 실패:', e); }
 }
 
@@ -364,7 +364,7 @@ function applyDashboardFilter(filter) {
 
     }
     // 'all'은 별도 필터 없이 전체 검색
-    searchTenders(1);
+    searchTenders(1, false, {fromUrl: true});
 }
 
 // 지역 배지 토글
@@ -403,7 +403,7 @@ async function loadBookmarkedIds() {
 }
 
 // 검색 실행
-async function searchTenders(page = 1, paging = false) {
+async function searchTenders(page = 1, paging = false, {fromUrl = false} = {}) {
     _hideSearchHero();
 
     const includeKeywords = interestMode
@@ -478,7 +478,6 @@ async function searchTenders(page = 1, paging = false) {
             return;
         }
 
-        const pageChanged = currentPage !== page;
         currentPage = page;
         // 결과 저장 후 정렬 적용하여 렌더링
         currentResults = data.tenders || [];
@@ -533,8 +532,8 @@ async function searchTenders(page = 1, paging = false) {
                 mobileTools.classList.add('hidden');
             }
         }
-        // 다음 페이지가 그려진 뒤 문서 자체를 결과 제목으로 이동한다.
-        if (pageChanged) document.getElementById('search-results').scrollIntoView({block: 'start'});
+        // 주소 복원은 브라우저의 위치를 유지하고, 직접 검색하거나 쪽을 옮기면 결과 제목을 보여 준다.
+        if (!fromUrl) document.getElementById('search-results').scrollIntoView({block: 'start'});
 
         // 결과 내 검색 초기화
         withinResultsQuery = '';
