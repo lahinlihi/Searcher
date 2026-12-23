@@ -1,5 +1,6 @@
 from database import UserPreference
 from datetime import datetime, timedelta
+from functools import lru_cache
 import json
 import re
 
@@ -463,6 +464,7 @@ def load_budget_range(user_id=None):
     return load_user_prefs(user_id)['budget_range']
 
 
+@lru_cache(maxsize=16_384)
 def _clean_title_for_scoring(title, agency=None):
     """
     점수 계산용 제목 정제
@@ -527,6 +529,7 @@ def _keyword_match_weight(keyword, title):
     return 0.5  # 복합어 중간 (예: 취업지원센터 → 지원)
 
 
+@lru_cache(maxsize=16_384)
 def _detect_business_type(title):
     """복합 패턴 기반 사업 유형 감지 → (유형명, 원점수) 반환"""
     for type_name, score, patterns in _BUSINESS_TYPE_CATEGORIES:

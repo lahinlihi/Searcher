@@ -7,6 +7,8 @@ import re
 import unicodedata
 from urllib.parse import parse_qsl, urlencode
 
+from notice_cache import lookup
+
 
 _G2B = {f'나라장터 API ({kind})' for kind in ('용역', '물품', '공사', '외자')}
 _ALIO = '알리오 공공기관 입찰공고'
@@ -56,7 +58,7 @@ def _bid_edition(tender):
 
 def linked_alio_inactive(tenders, now=None, *, confirmed=None):
     """취소·대체된 입찰과, 동향에서 요청한 경우 같은 번호·차수·제목의 대표 ID를 찾는다."""
-    from sqlalchemy import String, column, values
+    from sqlalchemy import String, column, func, values
     from database import Tender
 
     by_number = defaultdict(list)
@@ -68,10 +70,19 @@ def linked_alio_inactive(tenders, now=None, *, confirmed=None):
     for start in range(0, len(roots), 2000):
         keys = values(column('root', String)).data([(n,) for n in roots[start:start + 2000]]).cte('linked')
         evidence = (Tender.id, Tender.title, Tender.announced_date, Tender.is_duplicate) if confirmed is not None else ()
-        rows = Tender.query.with_entities(Tender.tender_number, Tender.url, Tender.status,
-                                          Tender.deadline_date, *evidence).select_from(keys).join(
+        query = Tender.query.with_entities(Tender.tender_number, Tender.url, Tender.status,
+                                           Tender.deadline_date, *evidence).select_from(keys).join(
             Tender, Tender.tender_number.between(keys.c.root, keys.c.root + '-999')
-        ).filter(Tender.source_site.in_(_G2B), Tender.status != '사전규격')
+        )
+        # SQLite가 출처별 전체 행 × 원번호를 대조하지 않고 번호 UNIQUE 범위를 먼저 읽게 한다.
+        # 빈 출처는 _G2B에 없다. 동향의 대표 ID와 옛 URL·명시 차수가 겹치는 경우는
+        # 먼저 읽은 행이 판정을 정하므로 기존 질의 순서를 유지한다.
+        rows = None
+        if confirmed is None:
+            rows = query.filter(func.coalesce(Tender.source_site, '').in_(_G2B),
+                                Tender.status != '사전규격').all()
+        if rows is None or len({_bid_edition(row) for row in rows}) != len(rows):
+            rows = query.filter(Tender.source_site.in_(_G2B), Tender.status != '사전규격')
         latest = {}
         for row in rows:
             number, order = _bid_edition(row)
@@ -289,11 +300,13 @@ def procurement_version(row):
 
 def alio_cancellations(active):
     """같은 기관·제목(원문번호 포함)·마감의 단일 원본에만 뒤따른 취소를 연결한다."""
+    deadlines = {t.deadline_date for t in active if t.source_site == _ALIO and t.deadline_date}
+    return {n for group in lookup(deadlines, _alio_by_deadline).values() for n in group}
+
+
+def _alio_by_deadline(deadlines):
     from database import Tender
 
-    deadlines = {t.deadline_date for t in active if t.source_site == _ALIO and t.deadline_date}
-    if not deadlines:
-        return set()
     # 검색 조건 밖의 동명 글까지 한꺼번에 확인해야 잘못 짝짓지 않는다.
     rows = Tender.query.with_entities(
         Tender.tender_number, Tender.title, Tender.agency, Tender.announced_date,
@@ -314,47 +327,37 @@ def alio_cancellations(active):
             ref = alio_reference(row)
             groups[(row.agency, row.deadline_date, title, ref[0] if ref else None)].append(
                 (int(number[1]), row.announced_date, cancelled, row.tender_number))
-    removed = set()
-    for events in groups.values():
+    removed = defaultdict(list)
+    for (_, deadline, _, _), events in groups.items():
         pending = []
         for _, announced, cancelled, number in sorted(events):
             if not cancelled:
                 pending.append((announced, number))
             elif len(pending) == 1 and pending[0][0] <= announced:
-                removed.add(pending.pop()[1])
-    return removed
+                removed[deadline].append(pending.pop()[1])
+    return {day: tuple(numbers) for day, numbers in removed.items()}
 
 
-def inactive_notices(tenders, *, now=None):
-    """공고번호별로 취소·대체 여부를 반환한다. 원래 상태와 사용자 이력은 보존한다."""
+def _cancelled(t):
+    return (t.status in ('취소공고', '취소') or
+            (t.source_site == _SEOUL and '취소공고' in normalize_title(t.title)))
+
+
+def _lookup_root(t):
+    match = _BID_EDITION.fullmatch(t.tender_number)
+    if match:
+        return 'FEED:' + match[1]
+    version = procurement_version(t)
+    return version[0] if version else None
+
+
+def _revisions_by_root(roots):
     from sqlalchemy import String, column, values
     from database import Tender
 
-    def cancelled(t):
-        return (t.status in ('취소공고', '취소') or
-                (t.source_site == _SEOUL and '취소공고' in normalize_title(t.title)))
-
-    active = [t for t in tenders if not cancelled(t)]
-    by_root = defaultdict(list)
-    def lookup_root(t):
-        match = _BID_EDITION.fullmatch(t.tender_number)
-        if match:
-            return 'FEED:' + match[1]
-        version = procurement_version(t)
-        return version[0] if version else None
-
-    for t in active:
-        root = lookup_root(t)
-        if root:
-            by_root[root].append(t)
-
+    evidence = defaultdict(list)
     # 검색어·마감일 필터 밖의 후속 차수도 본다. 공고번호 UNIQUE 색인으로 각
     # 원번호부터 -999까지 범위를 조회해 차수 누락과 공고별 추가 쿼리를 피한다.
-    inactive = {t.tender_number: '취소' for t in tenders if cancelled(t)}
-    inactive.update(dict.fromkeys(alio_cancellations(active), '취소'))
-    inactive.update(linked_alio_inactive(active, now))
-    latest = {}
-    roots = list(by_root)
     for start in range(0, len(roots), 2000):
         keys = values(column('root', String)).data([(n,) for n in roots[start:start + 2000]]).cte('keys')
         fields = (Tender.tender_number, Tender.source_site, Tender.announced_date, Tender.url,
@@ -369,24 +372,46 @@ def inactive_notices(tenders, *, now=None):
                 ~Tender.url.contains('Ord=000')))
         for row in revisions:
             order = _revision_number(row)
-            if not order:
-                continue
-            for t in by_root.get(lookup_root(row), ()):
-                if (t.source_site != row.source_site and _SEOUL not in (t.source_site, row.source_site)
+            if order:
+                evidence[_lookup_root(row)].append((order, row.source_site, row.announced_date, _cancelled(row)))
+    return {root: tuple(rows) for root, rows in evidence.items()}
+
+
+def inactive_notices(tenders, *, now=None, membership_only=False):
+    """공고번호별로 취소·대체 여부를 반환한다. 원래 상태와 사용자 이력은 보존한다."""
+    active = [t for t in tenders if not _cancelled(t)]
+    by_root = defaultdict(list)
+    for t in active:
+        root = _lookup_root(t)
+        if root:
+            by_root[root].append(t)
+
+    inactive = {t.tender_number: '취소' for t in tenders if _cancelled(t)}
+    inactive.update(dict.fromkeys(alio_cancellations(active), '취소'))
+    inactive.update(linked_alio_inactive(active, now))
+    latest = {}
+    # 두 출처의 같은 차수가 충돌하면 먼저 읽은 쪽이 사유를 정한다. 서울시 행은
+    # 첫 2,000개 뒤에 붙으므로 사유까지 표시할 때는 원래 묶음과 순서를 보존한다.
+    roots = list(by_root)
+    evidence = lookup(roots, _revisions_by_root) if membership_only else _revisions_by_root(roots)
+    for root, originals in by_root.items():
+        for order, site, announced, cancelled in evidence.get(root, ()):
+            for t in originals:
+                if (t.source_site != site and _SEOUL not in (t.source_site, site)
                         or order <= _revision_number(t)):
                     continue
-                if t.announced_date and row.announced_date and row.announced_date < t.announced_date:
-                    if _SEOUL not in (t.source_site, row.source_site) or row.announced_date.date() < t.announced_date.date():
+                if t.announced_date and announced and announced < t.announced_date:
+                    if _SEOUL not in (t.source_site, site) or announced.date() < t.announced_date.date():
                         continue
                 if order > latest.get(t.tender_number, -1):
                     latest[t.tender_number] = order
-                    inactive[t.tender_number] = '취소' if cancelled(row) else '이전 공고'
+                    inactive[t.tender_number] = '취소' if cancelled else '이전 공고'
     return inactive
 
 
 def current_notices(tenders, *, now=None):
     """기본 목록은 취소되거나 후속 차수로 대체된 공고를 제외한다."""
-    inactive = inactive_notices(tenders, now=now)
+    inactive = inactive_notices(tenders, now=now, membership_only=True)
     return [t for t in tenders if t.tender_number not in inactive and not getattr(t, 'application_closed', False)]
 
 
