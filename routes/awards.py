@@ -1,7 +1,8 @@
 """로그인 회원 공통 수주 이력. 모든 조회는 로컬 DB만 사용한다."""
-from flask import Blueprint, jsonify, render_template, request
+from flask import Blueprint, Response, jsonify, render_template, request
 
 import award_db as db
+import award_export
 import award_queries as queries
 from database import Tender
 from decorators import admin_required, login_required
@@ -46,9 +47,18 @@ def _page(query, *args):
         return jsonify(error='연도를 네 자리 숫자로 입력하세요.'), 400
     if minimum and minimum not in {str(n) for n in (0, *db.AMOUNT_LEVELS)}:
         return jsonify(error='최소 금액은 전체 또는 1·5·10·50억 중에서 선택하세요.'), 400
+    export = request.args.get('export', '')
+    if export and export != 'csv' and not (export == 'ranking' and query is queries.agency):
+        return jsonify(error='내보낼 목록을 확인하세요.'), 400
+    if export:
+        page = company_page = 1
+        size = award_export.LIMIT
     options = dict(year=year, min_amount=int(minimum or 0))
     if query is queries.agency:
-        options['company_page'] = company_page
+        sort = request.args.get('sort', 'count')
+        if sort not in ('count', 'amount'):
+            return jsonify(error='업체 순위 정렬 기준을 확인하세요.'), 400
+        options.update(company_page=company_page, sort=sort)
     with db.connect() as c:
         c.execute('BEGIN')
         result = query(c, *args, page, size, **options)
@@ -56,6 +66,14 @@ def _page(query, *args):
             result['range'] = _range_text(_periods(queries.event_ranges(c)))
     if result is None:
         return jsonify(error='해당 사업자번호의 수주 이력이 없습니다.'), 404
+    if export:
+        kind = {queries.companies: 'companies', queries.agencies: 'agencies'}.get(query, 'events')
+        rows = result['items']
+        if export == 'ranking':
+            kind, rows = 'companies', result['companies']
+        return Response(award_export.csv_bytes(kind, rows), content_type='text/csv; charset=utf-8',
+                        headers={'Content-Disposition': f'attachment; filename="awards_{kind}.csv"',
+                                 'Cache-Control': 'private, no-store'})
     if query in (queries.company, queries.agency):
         _with_links(result['items'])
     return jsonify(**result, page=page, per_page=size)

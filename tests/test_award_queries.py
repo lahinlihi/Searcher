@@ -312,3 +312,70 @@ class LogicalContractTests(unittest.TestCase):
         db.save(self.c, 'contract', contract('5', chgDt='20261225', dminsttList=''))
         self.c.rollback()
         self.assertEqual(queries.agencies(self.c, '한강', 1, 1, min_amount=50)['items'][0]['contract_count'], 1)
+
+    def test_search_does_not_reread_contracts_or_drop_secondary_aliases(self):
+        import sqlite3
+        db.save(self.c, 'contract', contract('original', dcsnCntrctNo=BASE+'00'))
+        db.save(self.c, 'contract', contract('latest', dcsnCntrctNo=BASE+'01',
+                corpList=CORP.replace('^60^', '^0^') + CORP.replace('부린', '다른역할')))
+        self.c.commit()
+        reads = set()
+
+        def trace(action, table, *args):
+            if action == sqlite3.SQLITE_READ:
+                reads.add(table)
+            return sqlite3.SQLITE_OK
+
+        self.c.set_authorizer(trace)
+        row, = queries.companies(self.c, '다른역할', 1, 20)['items']
+        self.assertEqual((row['name'], row['contract_count'], row['total_amount']), ('(주)부린', 1, 720))
+        self.assertFalse({'contracts', 'contract_parties'} & reads, reads)
+        self.c.set_authorizer(None)
+        db.save(self.c, 'contract', contract('new', dcsnCntrctNo=BASE+'02', corpList=PARTNER))
+        self.assertEqual(queries.companies(self.c, '부린', 1, 1)['total'], 0)
+        self.c.rollback()
+        self.assertEqual(queries.companies(self.c, '부린', 1, 1)['items'], [row])
+
+    def test_search_keeps_global_order_filters_aliases_and_late_share_updates(self):
+        db.save(self.c, 'contract', contract('latest', dcsnCntrctNo=BASE+'01',
+                corpList=CORP.replace('^60^', '^0^').replace('부린', '과거')))
+        db.save(self.c, 'award', award(bidwinnrNm='신규', fnlSucsfDate='20270101'))
+        db.save(self.c, 'contract', contract('other', corpList=PARTNER.replace('동료사', '과거'),
+                                            totCntrctAmt='100000000'))
+        self.assertEqual(queries.companies(self.c, '과거', 1, 1)['items'][0]['name'], '신규')
+        db.save(self.c, 'contract', contract('old', dcsnCntrctNo=BASE+'00', corpList=CORP))
+        self.assertEqual(queries.companies(self.c, '과거', 2, 1, year=2026)['items'][0]['total_amount'], 720)
+        self.assertEqual(queries.companies(self.c, '과거', 1, 1, year=2027)['total'], 1)
+        self.assertEqual(queries.companies(self.c, '부린', 1, 1)['total'], 0)
+
+    def test_progress_clips_overlaps_and_counts_only_completed_days(self):
+        from datetime import date
+        self.c.executemany("""INSERT INTO award_fetch_windows(api,window_start,window_end,status)
+                           VALUES (?,?,?,?)""", [
+            ('award','2021-12-20','2026-12-22','done'),
+            ('contract','2021-12-16','2021-12-22','done'),
+            ('contract','2026-12-10','2026-12-16','done'),
+            ('contract','2026-12-11','2026-12-17','done'),
+            ('contract','2026-12-18','2026-12-24','partial'),
+            ('contract','2026-12-03','2026-12-09','running')])
+        def progress():
+            return queries.coverage(self.c, today=date(2026,12,23))['progress']
+        data = progress()
+        self.assertEqual((data['award'], data['contract'], data['target_weeks']), (261, 1, 261))
+        self.assertEqual((data['per_day'], data['eta']), (20, '2027-01-05'))
+        self.c.execute("""INSERT INTO award_fetch_windows(api,window_start,window_end,status)
+                          VALUES ('contract','2021-12-23','2026-12-23','done')""")
+        self.assertEqual(progress()['contract'], 261)
+        self.assertTrue(progress()['complete'])
+        self.assertIsNone(progress()['eta'])
+
+    def test_amount_sort_uses_same_disclosed_and_unknown_totals_as_count_tiebreaker(self):
+        db.save(self.c, 'contract', contract('1', corpList=CORP))
+        db.save(self.c, 'contract', contract('2', corpList=CORP))
+        db.save(self.c, 'contract', contract('3', corpList=PARTNER.replace('^40^','^^'), totCntrctAmt='5000'))
+        def ranking(sort, page=1):
+            return queries.agency(self.c, '', AGENCY, 1, 1, sort=sort, company_page=page)
+        self.assertEqual(ranking('count')['companies'][0]['bizno'], BIZ)
+        self.assertEqual(ranking('amount')['companies'][0]['unknown_amount'], 5000)
+        self.assertEqual(ranking('amount', 2)['companies'][0]['bizno'], BIZ)
+        self.assertEqual(ranking('count')['items'], ranking('amount')['items'])

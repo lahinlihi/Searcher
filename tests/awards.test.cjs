@@ -57,9 +57,9 @@ test('search, summary, paging and safe links', async () => {
     await ui.submit('부린 &');
     assert.equal(new URL(urls[0],'https://local').searchParams.get('q'),'부린 &');
     assert.match(ui.html(), /&lt;부린&gt;/);
-    assert.match(ui.html(), /지분 반영 금액 720원/);
+    assert.match(ui.html(), /확인된 업체 몫 720원/);
     await ui.click({bizno:company.bizno});
-    for (const text of ['지분 반영 금액 720원','1,200원','공동 · 지분 60%','주계약업체','관측','2026','&lt;수위&gt;','&lt;기관&gt;','/tender/2','www.g2b.go.kr']) {
+    for (const text of ['확인된 업체 몫 720원','1,200원','공동 · 지분 60%','주계약업체','관측','2026','&lt;수위&gt;','&lt;기관&gt;','/tender/2','www.g2b.go.kr']) {
         assert.ok(ui.html().includes(text), text);
     }
     assert.ok(!ui.html().includes('<기관>'));
@@ -262,7 +262,7 @@ test('unpublished consortium total leads, earlier share and other linked members
     const ui = setup(async () => response({...page,summary,by_year:[],top_agencies:[],top_classifications:[],
         items:[{kind:'contract',amount:100000000,participation:'분담',share:null,partners}]}));
     await ui.click({bizno:company.bizno});
-    assert.doesNotMatch(ui.html(), /지분 반영 금액 —|지분 미상/);
+    assert.doesNotMatch(ui.html(), /확인된 업체 몫 —|지분 미상/);
     assert.match(ui.html(), /<strong>지분 미공개 1건 · 공동수급체 전체 계약 금액 1억/);
     assert.match(ui.html(), /이 업체의 몫은 공개되지 않았습니다/);
     assert.match(ui.html(), /분담 · 지분 미공개/);
@@ -322,4 +322,58 @@ test('filters round trip through search, details, both pagers, empty result and 
     assert.equal(urls.at(-1).get('min_amount'), '5');
     await ui.submit('새 검색');
     assert.equal(urls.at(-1).has('year'), false);
+});
+
+test('agency ranking sort is in the URL, survives paging and only resets ranking page', async () => {
+    const urls = [];
+    const ui = setup(async url => {
+        const params = new URL(url,'https://local').searchParams;
+        urls.push(params);
+        return response({...page, total:23, page:Number(params.get('page')),summary:company,companies:[company],
+            company_page:Number(params.get('company_page')),company_total:5,items:[]});
+    });
+    await ui.restore('?mode=agency&agency=서울시&page=3&company_page=2&year=2026&min_amount=5');
+    assert.match(ui.html(), /계약 건수순/);
+    assert.match(ui.html(), /금액순/);
+    await ui.click({sort:'amount'});
+    for (const params of [urls.at(-1),new URLSearchParams(ui.pushed.at(-1))]) {
+        assert.deepEqual(['sort','page','company_page','year','min_amount'].map(k => params.get(k)),
+            ['amount','3','1','2026','5']);
+    }
+    await ui.click({companyPage:'2'});
+    assert.equal(urls.at(-1).get('sort'),'amount');
+    await ui.restore(ui.pushed.at(-1));
+    assert.match(ui.html(), /data-sort="amount" aria-pressed="true"/);
+    await ui.click({sort:'count'});
+    assert.equal(urls.at(-1).get('sort'),'count');
+});
+
+test('CSV links export selected filters and list types with no page offset', async () => {
+    const ui = setup(async () => response({...page, total:7000,summary:company, by_year:[],
+        top_agencies:[],top_classifications:[],companies:[company],company_total:1,company_page:1}));
+    const links = () => [...ui.html().matchAll(/href="([^"]*export=[^"]*)"/g)]
+        .map(m => new URL(m[1].replaceAll('&amp;','&'),'https://local'));
+    for (const [query, suffix] of [['mode=company&q=서울%26시','companies'],['mode=agency&q=서울','agencies'],
+        ['mode=company&bizno=1088197749','company/1088197749'],['agency=서울시&sort=amount','agency']]) {
+        await ui.restore('?' + query + '&min_amount=5&year=2026&page=2');
+        const [first, ranking] = links();
+        assert.equal(first.pathname,'/api/awards/' + suffix);
+        assert.equal(first.searchParams.get('year'),'2026');
+        assert.equal(first.searchParams.get('min_amount'),'5');
+        assert.equal(first.searchParams.has('page'),false);
+        assert.match(ui.html(),/5,000/);
+        if (suffix === 'companies') assert.equal(first.searchParams.get('q'),'서울&시');
+        if (suffix === 'agency') {
+            assert.equal(ranking.searchParams.get('sort'),'amount');
+            assert.equal(ranking.searchParams.get('export'),'ranking');
+        }
+    }
+});
+
+test('one visible line and a closed guide explain amounts before searching', () => {
+    const html = fs.readFileSync(path.resolve(__dirname,'../templates/awards.html'),'utf8');
+    const [visible, guide] = html.split('<details>');
+    assert.match(visible, /<\/fieldset>[\s\S]*업체 합계에는 확인된 몫만/);
+    assert.doesNotMatch(visible, /지분 반영 금액|최신 차수/);
+    assert.match(guide, /숫자 읽는 법[\s\S]*최신 차수[\s\S]*지분 반영 금액[\s\S]*3천만 원[\s\S]*<\/details>/);
 });
