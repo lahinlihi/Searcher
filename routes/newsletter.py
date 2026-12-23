@@ -14,9 +14,14 @@ SQLAlchemy 세션이 아니라 자체 커넥션을 연다.
 """
 from flask import Blueprint, render_template, request, jsonify
 
-from decorators import login_required, moderator_required
+from decorators import legacy_staff_required, moderator_required, site_write_required
 
 bp = Blueprint('newsletter', __name__)
+
+
+def editorial_required(f):
+    # 편집실·발송 대상·프리셋은 기존 한 벌이다. 공개 공고 보관함과 수신거부 링크는 별도다.
+    return moderator_required(legacy_staff_required(f))
 
 
 def _conn():
@@ -28,14 +33,14 @@ def _conn():
 
 
 @bp.route('/newsletter/review')
-@moderator_required
+@editorial_required
 def review_page():
     """검수 화면"""
     return render_template('newsletter_review.html')
 
 
 @bp.route('/api/newsletter/runs')
-@moderator_required
+@editorial_required
 def api_runs():
     """검수 대상 날짜 목록"""
     import insight
@@ -47,7 +52,7 @@ def api_runs():
 
 
 @bp.route('/api/newsletter/run')
-@moderator_required
+@editorial_required
 def api_run():
     """특정 날짜의 시사점 목록. ?date=YYYY-MM-DD (생략 시 최신)"""
     import insight
@@ -60,7 +65,7 @@ def api_run():
 
 
 @bp.route('/api/newsletter/insight/<int:insight_id>', methods=['PUT'])
-@moderator_required
+@editorial_required
 def api_update(insight_id):
     """
     시사점 편집. 편집 결과는 즉시 재검사된다.
@@ -90,7 +95,7 @@ def api_update(insight_id):
 
 
 @bp.route('/api/newsletter/insight/<int:insight_id>/status', methods=['POST'])
-@moderator_required
+@editorial_required
 def api_status(insight_id):
     """상태 전이 — pending / approved / skipped"""
     import insight
@@ -110,7 +115,7 @@ def api_status(insight_id):
 
 
 @bp.route('/api/newsletter/candidates', methods=['POST'])
-@moderator_required
+@editorial_required
 def api_candidates():
     """오늘의 추가 후보 조회, 재수집 또는 선택한 기사 한 건만 초안 생성."""
     import insight
@@ -149,7 +154,7 @@ def api_candidates():
 
 
 @bp.route('/api/newsletter/generate', methods=['POST'])
-@moderator_required
+@editorial_required
 def api_generate():
     """
     수동 생성 — 스케줄(07:30)을 기다리지 않고 지금 돌린다.
@@ -179,7 +184,7 @@ def api_generate():
 # ════════════════════════════════════════════════════════════ 내가 정하는 주제 (계약서 48부)
 
 @bp.route('/api/newsletter/focus', methods=['GET', 'PUT'])
-@moderator_required
+@editorial_required
 def api_focus():
     """주제 설정 읽기/저장. 저장은 검색어를 운영자가 확인한 뒤에만 이루어진다."""
     import topic_focus
@@ -200,7 +205,7 @@ def api_focus():
 
 
 @bp.route('/api/newsletter/focus/propose', methods=['POST'])
-@moderator_required
+@editorial_required
 def api_focus_propose():
     """주제 문장 → 검색어 제안. 저장하지 않는다."""
     import topic_focus
@@ -214,7 +219,7 @@ def api_focus_propose():
 
 
 @bp.route('/api/newsletter/focus/run', methods=['POST'])
-@moderator_required
+@editorial_required
 def api_focus_run():
     """저장된 주제 검색어로 기사를 새로 모으고, 노출 수에 모자란 만큼 만든다."""
     import topic_focus
@@ -235,7 +240,7 @@ def api_focus_run():
 
 
 @bp.route('/api/newsletter/focus/hidden/<int:hidden_id>', methods=['DELETE'])
-@moderator_required
+@editorial_required
 def api_focus_restore(hidden_id):
     """숨긴 토픽 되살리기 — 다음 생성부터 다시 후보가 된다."""
     import topic_focus
@@ -251,7 +256,7 @@ def api_focus_restore(hidden_id):
 # ════════════════════════════════════════════════════════════ 검증·재작성
 
 @bp.route('/api/newsletter/insight/<int:insight_id>/verify')
-@moderator_required
+@editorial_required
 def api_verify(insight_id):
     """
     근거 대조. 기본은 코드 대조만(즉시·무료), ai=1 이면 위치 지목까지.
@@ -275,7 +280,7 @@ def api_verify(insight_id):
 
 
 @bp.route('/api/newsletter/insight/<int:insight_id>/rewrite', methods=['POST'])
-@moderator_required
+@editorial_required
 def api_rewrite(insight_id):
     """
     다시 쓰기 요청 — 대안을 가져오기만 한다. 저장하지 않는다.
@@ -312,7 +317,7 @@ def api_rewrite(insight_id):
 # ════════════════════════════════════════════════════════════ 미리보기·발송
 
 @bp.route('/newsletter/send')
-@moderator_required
+@editorial_required
 def send_page():
     """
     발송 전 최종 화면 — 편집실(/newsletter/review)과 분리한다.
@@ -324,7 +329,7 @@ def send_page():
 
 
 @bp.route('/api/newsletter/send-status')
-@moderator_required
+@editorial_required
 def api_send_status():
     """발송 전 점검 — 무엇이 실릴지, 보낼 수 있는 상태인지."""
     import newsletter as nl
@@ -385,7 +390,7 @@ def api_send_status():
 
 
 @bp.route('/api/newsletter/tenders/refresh', methods=['POST'])
-@moderator_required
+@editorial_required
 def api_tenders_refresh():
     """메일용 입찰동향을 지금 다시 계산해 저장한다."""
     import tender_brief as tb
@@ -415,7 +420,7 @@ def _send_progress(nl, conn, run_date, subs):
 
 
 @bp.route('/newsletter/preview')
-@moderator_required
+@editorial_required
 def preview_page():
     """메일 미리보기 — 승인된 시사점으로 실제 발송될 HTML 을 그대로 보여준다."""
     import newsletter as nl
@@ -442,7 +447,7 @@ def preview_page():
 
 
 @bp.route('/api/newsletter/send-test', methods=['POST'])
-@moderator_required
+@editorial_required
 def api_send_test():
     """테스트 발송 — 지정한 주소로만. 구독자에게 나가지 않는다."""
     import newsletter as nl
@@ -461,7 +466,7 @@ def api_send_test():
 
 
 @bp.route('/api/newsletter/send', methods=['POST'])
-@moderator_required
+@editorial_required
 def api_send():
     """
     실제 발송 — 승인된 시사점만, 활성 구독자 전체.
@@ -494,7 +499,7 @@ def api_send():
 
 
 @bp.route('/api/newsletter/subscribers', methods=['GET', 'POST'])
-@moderator_required
+@editorial_required
 def api_subscribers():
     """구독자 조회·등록. 등록 시 수신동의 기록(일시·경로·IP)을 남긴다."""
     import newsletter as nl
@@ -525,7 +530,7 @@ def api_subscribers():
 
 
 @bp.route('/api/newsletter/subscribers/<int:subscriber_id>', methods=['DELETE'])
-@moderator_required
+@editorial_required
 def api_subscriber_delete(subscriber_id):
     """잘못 등록한 구독자 삭제. 수신거부한 주소는 기록을 남겨야 해서 지우지 않는다."""
     import newsletter as nl
@@ -543,7 +548,7 @@ def api_subscriber_delete(subscriber_id):
 
 
 @bp.route('/api/newsletter/history')
-@moderator_required
+@editorial_required
 def api_history():
     import newsletter as nl
     conn = _conn()
@@ -655,14 +660,14 @@ def unsubscribe_page(token):
 # ════════════════════════════════════════════════════════════ 입찰동향 조건
 
 @bp.route('/newsletter/brief')
-@moderator_required
+@editorial_required
 def brief_page():
     """입찰동향 발송 조건 설정 화면"""
     return render_template('brief_settings.html')
 
 
 @bp.route('/api/brief/preset', methods=['GET', 'PUT'])
-@moderator_required
+@editorial_required
 def api_brief_preset():
     """발송 조건 프리셋 조회·저장. 저장 시 변경 이력을 남긴다."""
     import tender_brief as tb
@@ -683,7 +688,7 @@ def api_brief_preset():
 
 
 @bp.route('/api/brief/preview', methods=['POST'])
-@moderator_required
+@editorial_required
 def api_brief_preview():
     """
     즉시 미리보기 — 조건을 저장하지 않고 결과만 본다.
@@ -704,7 +709,7 @@ def api_brief_preview():
 
 
 @bp.route('/api/brief/classify', methods=['POST'])
-@moderator_required
+@editorial_required
 def api_brief_classify():
     """미분류 후보를 분류한다. 건수에 따라 수십 초 걸릴 수 있다."""
     import tender_brief as tb
@@ -725,7 +730,7 @@ def api_brief_classify():
 
 
 @bp.route('/api/brief/history')
-@moderator_required
+@editorial_required
 def api_brief_history():
     import tender_brief as tb
     conn = tb.connect()
@@ -738,14 +743,15 @@ def api_brief_history():
 # ════════════════════════════════════════════════════════════ 메일 계정 설정
 
 @bp.route('/newsletter/settings')
-@moderator_required
+@editorial_required
 def mail_settings_page():
     """발송 계정·구독자 관리 화면"""
     return render_template('newsletter_settings.html')
 
 
 @bp.route('/api/newsletter/mail-settings', methods=['GET', 'PUT'])
-@moderator_required
+@editorial_required
+@site_write_required
 def api_mail_settings():
     """
     메일 설정 조회·저장.
@@ -768,7 +774,7 @@ def api_mail_settings():
 
 
 @bp.route('/api/newsletter/test-connection', methods=['POST'])
-@moderator_required
+@editorial_required
 def api_test_connection():
     """
     SMTP 연결 시험 — 로그인만 하고 끊는다. 메일은 보내지 않는다.

@@ -400,7 +400,7 @@ def _get_user_pref(user_id):
 
 
 def load_user_prefs(user_id=None):
-    """단일 DB 조회로 사용자 설정 전체 반환.
+    """개인 설정이 없을 때만 최초 회사의 기존 설정 상속 여부를 확인한다.
 
     Returns:
         dict with keys: interest_keywords, exclude_keywords, budget_range,
@@ -418,7 +418,13 @@ def load_user_prefs(user_id=None):
             'pref': pref,
         }
 
-    # fallback: settings.json (레거시, user_id 없는 경우)
+    from access import sharing_scope
+    empty = dict(interest_keywords=[], exclude_keywords=[], budget_range={},
+                 type_weights={}, core_keywords=[], pref=None)
+    if not sharing_scope(user_id).legacy_owner:
+        return empty
+
+    # 이관 전 또는 최초 회사에 한해서만 파일을 읽는다.
     try:
         with open('data/settings.json', 'r', encoding='utf-8') as f:
             settings = json.load(f)
@@ -439,14 +445,7 @@ def load_user_prefs(user_id=None):
                 'pref': None,
             }
     except BaseException:
-        return {
-            'interest_keywords': [],
-            'exclude_keywords': [],
-            'budget_range': {},
-            'type_weights': {},
-            'core_keywords': [],
-            'pref': None,
-        }
+        return empty
 
 
 def load_interest_keywords(user_id=None):

@@ -1,7 +1,8 @@
 from flask import Blueprint, request, jsonify, g, current_app
+from access import sharing_scope
 from database import db, User, Tender, CrawlLog, TenderMemo, DismissedTender, Filter, RecommendationOverride
 from recommendation_feedback import split_recommendations
-from decorators import login_required, admin_required, trends_required
+from decorators import legacy_staff_required, login_required, admin_required, trends_required
 from scoring import load_user_prefs, load_interest_keywords
 from relevance import Scorer
 from notice_kinds import NOTICE_KINDS, classify_notice, filter_by_kind
@@ -554,7 +555,12 @@ def _keyword_expression(expr):
 
 def _apply_preset(query, filter_id):
     """저장된 필터(Filter)의 조건을 적용한다. 포함 키워드는 모두 포함(AND)."""
-    preset = Filter.query.get(filter_id) if filter_id else None
+    if not filter_id:
+        return query
+    presets = Filter.query.filter_by(id=filter_id)
+    if not sharing_scope(g.user.id).legacy:
+        presets = presets.filter_by(user_id=g.user.id)
+    preset = presets.first()
     if not preset:
         return query
     for keyword in (json.loads(preset.include_keywords) if preset.include_keywords else []):
@@ -727,7 +733,8 @@ def api_tenders():
         if page_items:
             memo_counts = dict(db.session.query(
                 TenderMemo.tender_id, sql_func.count(TenderMemo.id)
-            ).filter(TenderMemo.tender_id.in_([t.id for t in page_items])
+            ).filter(sharing_scope(uid).includes(TenderMemo.user_id),
+                     TenderMemo.tender_id.in_([t.id for t in page_items])
                      ).group_by(TenderMemo.tender_id).all())
 
         result = []
@@ -764,6 +771,7 @@ def api_tender_memos(tender_id):
     if request.method == 'GET':
         try:
             memos = TenderMemo.query.filter_by(tender_id=tender_id)\
+                .filter(sharing_scope(g.user.id).includes(TenderMemo.user_id))\
                 .order_by(TenderMemo.created_at.asc()).all()
             return jsonify([m.to_dict() for m in memos])
         except Exception as e:
@@ -792,7 +800,10 @@ def api_tender_memos(tender_id):
 def api_tender_memo_edit_delete(tender_id, memo_id):
     """공고 공유 메모 수정/삭제 (본인 또는 admin)"""
     try:
-        memo = TenderMemo.query.filter_by(id=memo_id, tender_id=tender_id).first_or_404()
+        memo = TenderMemo.query.filter_by(id=memo_id, tender_id=tender_id).filter(
+            sharing_scope(g.user.id).includes(TenderMemo.user_id)).first()
+        if memo is None:
+            return jsonify(error='Not found'), 404
 
         if request.method == 'PUT':
             # 수정: 본인 또는 admin
@@ -960,6 +971,7 @@ _REGION_ALIASES: dict = {
 
 @bp.route('/api/search', methods=['POST'])
 @admin_required
+@legacy_staff_required
 def api_search():
     """즉시 검색 시작 (크롤링)"""
     return _start_crawl()
@@ -1048,6 +1060,7 @@ def api_internal_crawl_status():
 
 @bp.route('/api/crawl/stop', methods=['POST'])
 @admin_required
+@legacy_staff_required
 def api_crawl_stop():
     """실행 중인 크롤링 강제 중지"""
     scheduler = getattr(current_app, 'crawler_scheduler', None)
@@ -1061,6 +1074,7 @@ def api_crawl_stop():
 
 @bp.route('/api/notice-audit')
 @admin_required
+@legacy_staff_required
 def api_notice_audit():
     """현황 조회로 외부 요청을 발생시키지 않는다."""
     from notice_audit import summary
@@ -1081,6 +1095,7 @@ def _quality_context():
 @bp.route('/api/quality')
 @bp.route('/api/quality/items')
 @admin_required
+@legacy_staff_required
 def api_quality():
     from notice_quality import report
     options = {}
@@ -1095,6 +1110,7 @@ def api_quality():
 
 @bp.route('/api/conflicts')
 @admin_required
+@legacy_staff_required
 def api_conflicts():
     from notice_quality import conflicts
     return jsonify(conflicts(*_quality_context()))
@@ -1102,6 +1118,7 @@ def api_conflicts():
 
 @bp.route('/api/conflicts/<int:tender_id>', methods=['POST'])
 @admin_required
+@legacy_staff_required
 def api_decide_conflict(tender_id):
     from notice_quality import decide, StaleReview
     if not request.is_json or request.headers.get('Sec-Fetch-Site') == 'cross-site':
@@ -1118,6 +1135,7 @@ def api_decide_conflict(tender_id):
 
 @bp.route('/api/crawl/status')
 @admin_required
+@legacy_staff_required
 def api_crawl_status():
     """최근 크롤링 상태 조회"""
     try:
@@ -1140,6 +1158,7 @@ def api_crawl_status():
 
 @bp.route('/api/crawl/site-stats')
 @admin_required
+@legacy_staff_required
 def api_crawl_site_stats():
     """
     사이트별 평균 소요 시간 및 성공률 통계.

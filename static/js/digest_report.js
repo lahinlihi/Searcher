@@ -103,7 +103,8 @@
             deliveries = data.deliveries;
             const info = el('capacity');
             info.textContent = '오늘 개인 메일 발송 시도 ' + count(data.attempts_today) + ' / ' +
-                count(data.daily_limit) + '회 (내부 제한) · 뉴스 보충 검색 실패 ' + count(data.news_errors) + '건';
+                count(data.daily_limit) + '회 (내부 제한)' +
+                (data.news_errors == null ? '' : ' · 뉴스 보충 검색 실패 ' + count(data.news_errors) + '건');
             info.className = data.news_errors || data.attempts_today >= data.daily_limit ? 'dg-error' : 'dg-note';
             members(data.members);
             history();

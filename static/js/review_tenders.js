@@ -8,7 +8,7 @@ document.addEventListener('DOMContentLoaded', () => {
     fetch('/api/memos/mark-seen', { method: 'POST' })
         .then(() => {
             document.querySelectorAll('#memo-badge, #memo-badge-mobile').forEach(el => el.classList.add('hidden'));
-            sessionStorage.setItem('memoToastDismissed', '1');
+            sessionStorage.setItem(memoToastKey, '1');
         })
         .catch(() => {});
 });

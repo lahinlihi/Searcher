@@ -103,7 +103,11 @@ def test_migrate_legacy_deliveries_twice(conn):
     assert len(sent) == 1
     assert conn.execute("SELECT attempts FROM digest_deliveries WHERE id=21").fetchone()[0] == 1
     assert conn.execute("SELECT count(*) FROM digest_deliveries WHERE slot='09:00'").fetchone()[0] == 1
-    report = store.report(conn, 1, end=NOW.date() - timedelta(days=1))
+    from access import sharing_scope
+    from company_schema import create_company_tables, ensure_user_columns
+    create_company_tables(conn)
+    ensure_user_columns(conn)
+    report = store.report(conn, 1, end=NOW.date() - timedelta(days=1), scope=sharing_scope(1, conn=conn))
     assert len(report['deliveries']) == 1 and report['deliveries'][0]['slot'] == '08:00'
     assert report['members'][0]['received'] == report['members'][0]['opened'] == 1
     store.stop(conn, uid=1)

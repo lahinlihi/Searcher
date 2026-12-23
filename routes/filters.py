@@ -1,6 +1,7 @@
 from flask import Blueprint, request, jsonify, g
+from access import sharing_scope
 from database import db, Filter, CrawlLog, Tender, AgencyWeight
-from decorators import login_required, admin_required, moderator_required
+from decorators import legacy_staff_required, login_required, admin_required, moderator_required
 from datetime import datetime, timedelta
 import json
 
@@ -52,7 +53,10 @@ def api_filters():
 @login_required
 def api_filter_detail(filter_id):
     """필터 수정 또는 삭제 (본인 소유만)"""
-    filter_obj = Filter.query.get_or_404(filter_id)
+    filters = Filter.query.filter_by(id=filter_id)
+    if not sharing_scope(g.user.id).legacy:
+        filters = filters.filter_by(user_id=g.user.id)
+    filter_obj = filters.first_or_404()
     if filter_obj.user_id != g.user.id:
         return jsonify({'error': '본인 필터만 수정/삭제할 수 있습니다.'}), 403
 
@@ -101,6 +105,7 @@ def api_filter_detail(filter_id):
 
 @bp.route('/api/logs')
 @admin_required
+@legacy_staff_required
 def api_logs():
     """크롤링 로그 조회"""
     logs = CrawlLog.query.order_by(CrawlLog.started_at.desc()).limit(20).all()

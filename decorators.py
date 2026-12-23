@@ -1,13 +1,37 @@
 from functools import wraps
 from flask import g, request, session, jsonify, redirect, url_for, render_template
 from database import User
+from access import sharing_scope
 
 
 def _current_user():
     uid = session.get('user_id')
     if uid is None:
         return None
-    return User.query.get(uid)
+    user = User.query.get(uid)
+    if user and user.status != 'active' and not sharing_scope(uid).legacy:
+        return None
+    return user
+
+
+def legacy_staff_required(f):
+    """소유자 열이 없는 기존 편집실·운영 자료. 기존 역할 검사 안에서만 호출한다."""
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if not sharing_scope(g.user.id).legacy_owner:
+            return jsonify(error='Forbidden'), 403
+        return f(*args, **kwargs)
+    return decorated
+
+
+def site_write_required(f):
+    """다른 회사에 영향을 주는 일괄 삭제 및 공용 발신자 변경을 막는다."""
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if request.method not in ('GET', 'HEAD', 'OPTIONS') and not sharing_scope(g.user.id).covers_site():
+            return jsonify(error='Forbidden'), 403
+        return f(*args, **kwargs)
+    return decorated
 
 
 def login_required(f):

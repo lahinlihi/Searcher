@@ -10,6 +10,7 @@ from flask import (Blueprint, abort, current_app, g, jsonify, redirect, render_t
                    request, session)
 
 from database import db
+from access import sharing_scope
 from decorators import login_required, role_forbidden
 import digest_store as store
 import newsletter
@@ -135,10 +136,15 @@ def verify():
     proof = _proof(f'{uid}|{email}|{code}')
     with store.connect() as c:
         c.execute('BEGIN IMMEDIATE')
-        if _used(c, uid, email):
+        single = sharing_scope(uid, conn=c).covers_site(c)
+        used = _used(c, uid, email)
+        if single and used:
             return jsonify(error='다른 계정에서 사용하는 주소입니다.'), 409
+        message = ('인증번호를 보냈습니다. 10분 안에 입력해 주세요.' if single else
+                   '사용 가능한 주소라면 인증번호가 발송됩니다. 10분 안에 입력해 주세요.')
         c.execute('DELETE FROM digest_requests WHERE requested<?', (str(now-timedelta(days=1)),))
-        recipient = _proof(email)
+        # 사용 중인 주소의 가입 여부를 알리거나 그 회원의 인증 한도를 소모하지 않는다.
+        recipient = _proof(f'blocked|{uid}' if used else email)
         row = c.execute("""SELECT count(*),max(requested) FROM digest_requests
                            WHERE user_id=? OR recipient=?""", (uid, recipient)).fetchone()
         if (row[0] >= 5 or (row[1] and row[1] > str(now-timedelta(minutes=1)))
@@ -146,7 +152,11 @@ def verify():
             return jsonify(error='인증 요청 간격은 1분이며 24시간에 최대 5회까지 가능합니다.'), 429
         c.execute('INSERT INTO digest_requests VALUES (?,?,?)', (uid, recipient, str(now)))
         c.execute('INSERT OR REPLACE INTO digest_codes VALUES(?,?,?,?,0)',
-                  (uid, email, proof, str(now+timedelta(minutes=10))))
+                  (uid, email, '' if used else proof, str(now+timedelta(minutes=10))))
+    if used:
+        # 응답과 재시도 동작은 동일하되 빈 증명값은 어떤 인증번호와도 일치하지 않는다.
+        session['digest_email'] = email
+        return jsonify(message=message)
     try:
         newsletter._send_one(cfg, email, '[HIGH-SEARCH] 본인 이메일 인증',
             f'<p>하이서치 인증번호입니다. 10분 안에 입력해 주세요.</p><p><b>{code}</b></p>'
@@ -157,7 +167,7 @@ def verify():
         current_app.logger.warning('개인 메일 인증 발송 실패 (%s)', type(exc).__name__)
         return jsonify(error='인증번호 발송에 실패했습니다. 잠시 후 다시 시도해 주세요.'), 502
     session['digest_email'] = email
-    return jsonify(message='인증번호를 보냈습니다. 10분 안에 입력해 주세요.')
+    return jsonify(message=message)
 
 
 @bp.post('/api/digest/confirm')
@@ -177,7 +187,9 @@ def confirm():
             c.execute('UPDATE digest_codes SET failures=failures+1 WHERE user_id=?', (uid,))
             return jsonify(error='인증번호 또는 이메일이 일치하지 않습니다.'), 400
         if _used(c, uid, email):
-            return jsonify(error='다른 계정에서 사용하는 주소입니다.'), 409
+            error = ('다른 계정에서 사용하는 주소입니다.' if sharing_scope(uid, conn=c).covers_site(c)
+                     else '사용할 수 없는 주소입니다.')
+            return jsonify(error=error), 409
         c.execute("""UPDATE users SET email=?,email_verify_code=NULL,email_verify_expiry=NULL
                      WHERE id=? AND status='active'""", (email, uid))
         c.execute("""INSERT INTO digest_subscriptions(user_id,verified_email,prefs,stop_token,updated_at)
@@ -197,7 +209,8 @@ def admin_report():
     if days not in ('7', '30', '90'):
         return jsonify(error='7일, 30일, 90일 중 선택해 주세요.'), 400
     with store.connect() as c:
-        result = store.report(c, int(days))
+        c.execute('BEGIN')
+        result = store.report(c, int(days), scope=sharing_scope(g.user.id, conn=c))
     from digest_delivery import DAILY_LIMIT
     return jsonify(**result, ready=_ready(), daily_limit=DAILY_LIMIT)
 
@@ -206,7 +219,13 @@ def admin_report():
 def unsubscribe(token):
     # 메일 검사기의 자동 방문만으로 구독을 해지하지 않는다.
     with store.connect() as c:
-        if not c.execute('SELECT 1 FROM digest_subscriptions WHERE stop_token=?', (token,)).fetchone():
+        # 로그인하지 않은 수신자의 기존 해지 링크는 유효하다.
+        c.execute('BEGIN IMMEDIATE' if request.method == 'POST' else 'BEGIN')
+        scope = sharing_scope(g.user.id, conn=c) if g.user else None
+        visible = scope.sql('user_id') if scope else '1'
+        params = dict(scope.params if scope else {}, token=token)
+        if not c.execute(f"""SELECT 1 FROM digest_subscriptions
+                             WHERE stop_token=:token AND {visible}""", params).fetchone():
             abort(404)
         if request.method == 'POST':
             store.stop(c, token=token)

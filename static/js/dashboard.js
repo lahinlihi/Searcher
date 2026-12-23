@@ -15,13 +15,14 @@ let currentTab = 'all';
 
 const SECTION_KEY = { pre: 'pre_tenders', urgent: 'urgent_tenders', recent: 'recent_tenders' };
 // 계정마다 따로 둔다 — 같은 브라우저에서 다른 계정으로 들어왔을 때 앞 사람의 점수·표시가 비치지 않게
-const _RECOMMENDATION_CACHE_KEY = 'dashboard_cache_v6_u' + HS_USER_ID;
+// 다른 회사와 미배정 계정에는 이관 전 공용 설정으로 만든 응답을 잠시라도 표시하지 않는다.
+const _RECOMMENDATION_CACHE_KEY = (window.HS_PERSONAL_DASHBOARD ? 'dashboard_cache_v7_u' : 'dashboard_cache_v6_u') + HS_USER_ID;
 try {
     // 이전 묶음 규칙으로 저장한 추천 목록은 처음 화면에도 쓰지 않는다.
     const _DASH_CACHE_KEY = 'dashboard_cache_v5_u' + HS_USER_ID;
     ['dashboard_cache_v3', 'dashboard_cache_v4', _DASH_CACHE_KEY].forEach(k => localStorage.removeItem(k));
 } catch (_) { /* 저장소 사용 불가 */ }
-const _SORT_KEY = 'dashboard_sort';
+const _SORT_KEY = window.HS_PERSONAL_DASHBOARD ? 'dashboard_sort_u' + HS_USER_ID : 'dashboard_sort';
 let _lastFetchTime = 0;
 
 // ── 불러오기 ────────────────────────────────────────────────────────────────

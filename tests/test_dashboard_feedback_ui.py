@@ -137,3 +137,27 @@ def test_restore_or_dismiss_refreshes_recommendations_without_storing_evidence()
     })().catch(err => {console.error(err); process.exitCode = 1});
     """
     subprocess.run([node, '-e', script], cwd=ROOT, check=True, timeout=10)
+
+
+def test_shared_browser_does_not_load_staff_sort_or_pre_migration_recommendations():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js 미설치')
+    script = r"""
+    const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
+    const js = fs.readFileSync('static/js/dashboard.js','utf8');
+    const shared = new Map([['dashboard_cache_v6_u2', 'old defaults']]);
+    function keys(id, personal) {
+      const ctx = vm.createContext({HS_USER_ID:id, document:{addEventListener(){}},
+          window:{addEventListener(){}, HS_PERSONAL_DASHBOARD:personal},
+          localStorage:{removeItem:k=>shared.delete(k)}});
+      return vm.runInContext(js+'\n;[_SORT_KEY, _RECOMMENDATION_CACHE_KEY]',ctx);
+    }
+    const a=keys(1, false), b=keys(2, true), u=keys(3, true);
+    shared.set(a[0],'price');
+    assert.equal(a[0],'dashboard_sort');
+    assert.equal(shared.get(b[0]),undefined);
+    assert.equal(shared.get(b[1]),undefined);
+    assert.notEqual(u[0],b[0]);
+    """
+    subprocess.run([node, '-e', script], cwd=ROOT, check=True)

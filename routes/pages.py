@@ -1,11 +1,20 @@
 from flask import Blueprint, render_template, g, redirect, request
+from access import sharing_scope
 from routes import format_deadline
 from database import db, Tender, UserPreference, AgencyWeight, TenderView
-from decorators import login_required, admin_required, moderator_required, trends_required
+from decorators import legacy_staff_required, login_required, admin_required, moderator_required, trends_required
 from datetime import datetime
 from scoring import load_interest_keywords
 
 bp = Blueprint('pages', __name__)
+
+
+@bp.app_context_processor
+def staff_navigation():
+    user = getattr(g, 'user', None)
+    scope = sharing_scope(user.id) if user else None
+    return {'sharing': scope, 'legacy_staff': user and user.role in ('admin', 'moderator')
+            and scope.legacy_owner}
 
 
 @bp.app_errorhandler(404)
@@ -61,6 +70,7 @@ def filters_page():
 
 @bp.route('/settings')
 @admin_required
+@legacy_staff_required
 def settings_page():
     """설정 페이지"""
     return render_template('settings.html')
@@ -82,6 +92,7 @@ def review_tenders_page():
 
 @bp.route('/logs')
 @admin_required
+@legacy_staff_required
 def logs_page():
     """로그 페이지"""
     return render_template('logs.html')
@@ -89,12 +100,14 @@ def logs_page():
 
 @bp.route('/quality')
 @admin_required
+@legacy_staff_required
 def quality_page():
     return render_template('quality.html', mode='quality')
 
 
 @bp.route('/conflicts')
 @admin_required
+@legacy_staff_required
 def conflicts_page():
     return render_template('quality.html', mode='conflicts')
 

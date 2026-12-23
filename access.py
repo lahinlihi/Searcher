@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 
-from sqlalchemy import func, inspect, select, text
+from sqlalchemy import func, inspect, select, text, true
 from sqlalchemy.orm import Session
 
 from database import Company, CompanyPayment, User, db
@@ -16,6 +16,68 @@ class Scope:
     role: str
     is_operator: bool
     company_status: str
+
+
+@dataclass(frozen=True)
+class SharingScope:
+    """공유 자료의 경계만 판정한다. 계약 상태나 운영자 권한으로 범위를 넓히지 않는다."""
+    user_id: int
+    company_id: int | None
+    first_company_id: int | None
+
+    @property
+    def legacy(self):
+        # 2a 임시 호환 경로. 최초 회사 이관이 끝나면 이 분기를 제거한다.
+        return self.first_company_id is None
+
+    @property
+    def legacy_owner(self):
+        return self.legacy or self.company_id == self.first_company_id
+
+    @property
+    def _member_filter(self):
+        if self.company_id is None:
+            return 'id = :member_key'
+        return 'company_id = :member_key'
+
+    @property
+    def params(self):
+        return {'member_key': self.user_id if self.company_id is None else self.company_id}
+
+    def includes(self, owner):
+        """ORM 쿼리의 WHERE 조건. 집계·정렬·제한보다 먼저 적용한다."""
+        if self.legacy:
+            return true()
+        members = select(User.id).where(text(self._member_filter).bindparams(**self.params))
+        return owner.in_(members.correlate(None))
+
+    def sql(self, column):
+        """sqlite3용 동일 조건. column은 호출부에 고정된 열 이름만 받는다."""
+        return '1' if self.legacy else f'{column} IN (SELECT id FROM users WHERE {self._member_filter})'
+
+    def covers_site(self, conn=None):
+        """소유자별로 나눌 수 없는 전체 집계·삭제에 다른 회사나 미배정 회원이 끼는지 확인."""
+        if conn is None:
+            conn = db.session.connection().connection.driver_connection
+        return self.legacy or (self.legacy_owner and not conn.execute(
+            'SELECT 1 FROM companies WHERE id != ? UNION ALL '
+            'SELECT 1 FROM users WHERE company_id IS NOT ? LIMIT 1',
+            (self.company_id, self.company_id)).fetchone())
+
+
+def sharing_scope(user_id: int, *, conn=None) -> SharingScope:
+    """요청과 예약 작업 모두 현재 DB로 판정한다. 이관 전 결과를 캐시하지 않는다."""
+    if conn is None:
+        conn = db.session.connection().connection.driver_connection
+    first, company = conn.execute("""
+        SELECT (SELECT id FROM companies ORDER BY created_at, id LIMIT 1),
+               (SELECT c.id FROM users u JOIN companies c ON c.id=u.company_id WHERE u.id=?)
+    """, (user_id,)).fetchone()
+    return SharingScope(user_id, company, first)
+
+
+def company_users(user_id: int):
+    return User.query.filter(sharing_scope(user_id).includes(User.id))
 
 
 def _user_id(user):
@@ -92,6 +154,20 @@ def _expire_cached(model, key, fields):
     cached = db.session.identity_map.get(Session.identity_key(model, key))
     if cached is not None:
         db.session.expire(cached, fields)
+
+
+def create_member(company_id: int, *, username: str, password_hash: str, role: str) -> User | None:
+    """관리자가 직접 만드는 활성 회원도 좌석 확인과 저장을 한 트랜잭션에서 처리한다."""
+    with _writer() as session:
+        company = session.get(Company, company_id)
+        if company is None or company.status != 'active':
+            return None
+        limit, used = _seats(session, company_id)
+        if used >= limit:
+            return None
+        member = User(company_id=company_id, username=username, password_hash=password_hash, role=role)
+        session.add(member)
+    return member
 
 
 def activate_member(company_id: int, user: User) -> bool:

@@ -190,15 +190,15 @@ def stop(conn, *, uid=None, token=None):
         WHERE user_id=? OR stop_token=?""", (str(now_kst()), uid, token)).rowcount
 
 
-def member_totals(conn, start, end):
+def member_totals(conn, start, end, *, scope):
     """요청 기간 전체의 회원별 메일 통계. 시작·종료일은 한국 날짜 문자열이다."""
-    return [dict(row) for row in conn.execute("""
+    return [dict(row) for row in conn.execute(f"""
         WITH per_mail AS (
           SELECT d.id,d.user_id,d.status,d.received_at,
                  count(i.item_id) total,count(i.opened_at) opened
           FROM digest_deliveries d LEFT JOIN digest_items i
             ON i.delivery_id=d.id AND i.kind='tenders' AND d.status IN ('accepted','unknown')
-          WHERE d.day BETWEEN ? AND ? GROUP BY d.id
+          WHERE d.day BETWEEN :start AND :end AND {scope.sql('d.user_id')} GROUP BY d.id
         )
         SELECT u.id user_id,coalesce(nullif(u.nickname,''),u.username) name,coalesce(u.email,'') email,
           (u.email IS NOT NULL AND u.email IS s.verified_email) verified,coalesce(s.enabled,0) enabled,
@@ -206,20 +206,22 @@ def member_totals(conn, start, end):
           count(CASE WHEN d.status='failed' THEN 1 END) failed,
           coalesce(sum(d.total),0) total,coalesce(sum(d.opened),0) opened
         FROM users u LEFT JOIN digest_subscriptions s ON u.id=s.user_id
-        LEFT JOIN per_mail d ON u.id=d.user_id WHERE u.status='active' OR d.id IS NOT NULL
-        GROUP BY u.id ORDER BY name, u.id""", (start, end))]
+        LEFT JOIN per_mail d ON u.id=d.user_id
+        WHERE (u.status='active' OR d.id IS NOT NULL) AND {scope.sql('u.id')}
+        GROUP BY u.id ORDER BY name, u.id""", dict(scope.params, start=start, end=end))]
 
 
-def report(conn, days, end=None):
+def report(conn, days, end=None, *, scope):
     """전체 기간의 인원별 집계와 최근 500통의 상세를 분리한다."""
     end = end or now_kst().date()
     start = str(end - timedelta(days=days - 1))
-    members = member_totals(conn, start, str(end))
-    mails = [dict(row, news_count=0, tenders=[]) for row in conn.execute("""
+    members = member_totals(conn, start, str(end), scope=scope)
+    mails = [dict(row, news_count=0, tenders=[]) for row in conn.execute(f"""
         SELECT d.id,u.id user_id,coalesce(nullif(u.nickname,''),u.username) name,d.day,
                d.slot,d.status,d.accepted_at,d.received_at,d.error
         FROM digest_deliveries d JOIN users u ON d.user_id=u.id
-        WHERE d.day BETWEEN ? AND ? ORDER BY d.day DESC,d.slot DESC,d.id DESC LIMIT 501""", (start, str(end)))]
+        WHERE d.day BETWEEN :start AND :end AND {scope.sql('d.user_id')}
+        ORDER BY d.day DESC,d.slot DESC,d.id DESC LIMIT 501""", dict(scope.params, start=start, end=str(end)))]
     by_id = {r.pop('id'): r for r in mails[:500]}
     if by_id:
         marks = ','.join('?' for _ in by_id)
@@ -233,9 +235,13 @@ def report(conn, days, end=None):
             else:
                 row['news_count'] += 1
     today = str(now_kst().date())
-    attempts = conn.execute('SELECT coalesce(sum(attempts),0) FROM digest_deliveries WHERE day=?',
-                            (today,)).fetchone()[0]
-    errors = conn.execute("SELECT count(*) FROM digest_lookups WHERE day=? AND status='error'",
-                          (today,)).fetchone()[0]
+    attempts = conn.execute(f"""SELECT coalesce(sum(attempts),0) FROM digest_deliveries
+                                WHERE day=:today AND {scope.sql('user_id')}""",
+                            dict(scope.params, today=today)).fetchone()[0]
+    # 공용 뉴스 조회는 검색어별로 합쳐져 소유자가 없다. 회사별 실패 수로 표시할 수 없다.
+    errors = None
+    if scope.covers_site(conn):
+        errors = conn.execute("SELECT count(*) FROM digest_lookups WHERE day=? AND status='error'",
+                              (today,)).fetchone()[0]
     return dict(members=members, deliveries=mails[:500], truncated=len(mails)>500,
                 attempts_today=attempts, news_errors=errors)
