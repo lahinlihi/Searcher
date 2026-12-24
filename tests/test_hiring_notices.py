@@ -99,7 +99,6 @@ OPPORTUNITIES = [
     '직원 역량강화 교육 수강생 모집 공고',
     '경북 기업 & 근로자 모집 공고',
     '청년 인턴십 참여기업 모집',
-    '직원 채용 대행 용역 제안서 평가위원 모집',
     '직원 채용 대행',
     '채용박람회',
     '청년 채용 지원사업',
@@ -125,6 +124,142 @@ OPPORTUNITIES = [
     '연구직 채용계획 연계 장려금',
     '상담원 채용공고 연계 박람회',
 ]
+
+INDIVIDUAL_CALLS = [
+    '2027년 공공근로 참여자 모집 공고',
+    '공공 근로 사업 근로자 모집',
+    '공공근로 모집',
+    '디딤돌일자리(복지센터 민원안내) 참여자 모집 공고',
+    '디딤돌 일자리（도서관 자료실 지원）참여자 모집 재공고',
+    '디딤돌일자리사업(청년센터 운영 지원) 참여자 추가 모집',
+    '디딤돌일자리(도서관(센터) 운영) 참여자 모집',
+    '「디딤돌일자리사업」(센터 지원) 참여자 모집',
+    '노인일자리 사업 참여자 모집',
+    '노인 일자리 모집 공고',
+    '지역공동체 일자리사업 근로희망자 모집',
+    '희망일자리 사업 참여자 모집',
+    '대학생주말일자리사업 참여자 모집',
+    '대학생 동계 방학 일자리 모집',
+    '대학생 여름방학 행정 일자리 참여자 모집',
+    '행정 인턴 참여자 공개 모집',
+    '청년 아르바이트 모집',
+    '외국인계절근로자 근로희망자 모집',
+    '농촌 계절근로자 참여자 모집',
+    '금천구 일자리위원회 위원 모집',
+    '문화예술교육지원협의회 위원 공개모집',
+    '위원 공모',
+    '복지 지원 심의위원 위촉',
+    '직원 채용 대행 용역 제안서 평가위원 모집',
+    '제안서 평가위원(후보자) 공개 모집 공고',
+    '제안서 평가위원 모집 공고(청소년센터 운영 용역)',
+    '제안서 평가위원(후보자) 공개 모집 공고 [정보시스템 구축 용역]',
+    '제안서 평가위원 모집 공고_노인일자리 운영 위탁',
+    '교육 운영 위탁 제안서 평가위원 후보자 모집',
+    '평가위원 모집',
+    '자문위원 공개 공모',
+    '별양동 제40통장 공개모집 재공고',
+    '마을 이장 모집 공고',
+    '제3반 반장 위촉',
+    '주민자치위원 공개모집',
+    '명예 식품위생 감시원 모집',
+    '명예 구민 기자 공개 모집',
+    '명예 관광 홍보대사 위촉',
+    '시민 서포터즈 모집',
+    '청년 기자단 공모',
+    '행사 자원봉사자 공개모집',
+    '해외 봉사단 모집',
+]
+
+
+@pytest.mark.parametrize('title', INDIVIDUAL_CALLS)
+def test_recommendations_exclude_individual_applicants(title):
+    assert is_staff_hiring(title, '일반')
+
+
+@pytest.mark.parametrize('title,expected', [
+    ('참여기업 모집', '지원사업 신청'),
+    ('수행기관 모집', '사업운영'),
+    ('운영기관 공모', '사업운영'),
+    ('교육기관 모집', '기타'),
+    ('입주기업 모집', '지원사업 신청'),
+    ('협력업체 모집', '기타'),
+    ('강사풀 등록', '교육운영'),
+    ('전문가풀 등록', '기타'),
+    ('공공근로 참여기업 모집', '지원사업 신청'),
+    ('디딤돌일자리 수행기관 모집', '사업운영'),
+    ('노인일자리 사업 운영기관 공모', '사업운영'),
+    ('지역공동체일자리 교육기관 모집', '기타'),
+    ('대학생 일자리 입주기업 모집', '지원사업 신청'),
+    ('외국인계절근로자 협력업체 모집', '기타'),
+    ('지원사업 참여자 모집', '지원사업 신청'),
+    ('교육 프로그램 참여자 모집', '지원사업 신청'),
+    ('무료교육 참여자 및 참여기업 모집', '지원사업 신청'),
+    ('노인일자리 사업 운영 위탁', '사업운영'),
+    ('서포터즈 운영 용역', '사업운영'),
+    ('평가위원 후보자 관리시스템 구축', '콘텐츠개발'),
+])
+def test_application_and_delivery_types_unchanged(title, expected):
+    import scoring
+
+    assert not is_staff_hiring(title)
+    assert scoring._detect_business_type(title)[0] == expected
+
+
+@pytest.mark.parametrize('title', [
+    '디딤돌일자리(공공시설 지원) 참여기업 모집',
+    '디딤돌일자리(참여기업) 모집',
+    '공공근로사업(수행기관) 모집 공고',
+    '희망일자리(운영기관) 모집 공고',
+    '계절근로자(협력업체) 모집',
+    '공공근로 사업 참여자 모집 대행 용역',
+    '대학생 일자리사업 참여자 모집 시스템 구축',
+    '희망일자리 참여자 모집 홍보 위탁',
+    '계절근로자 모집 대행업체 모집',
+    '행정인턴 운영기관 모집',
+    '아르바이트 참여기업 모집',
+    '서포터즈 모집 및 운영 대행',
+    '서포터즈 모집 및 운영',
+    '평가위원 위촉식 행사 운영',
+    '제안서 평가위원 모집 공고 게시 용역',
+    '제안서 평가위원 모집 공고(긴급) 게시 대행 용역',
+    '제안서 평가위원 모집 공고(게시 대행 용역)',
+    '위원 공모 접수 플랫폼 구축',
+    '위원 위촉 관리시스템 구축',
+    '자원봉사자 모집 운영기관 공모',
+    '기자단 모집 홍보 협력업체 모집',
+    '명예 기자단 운영기관 공모',
+    '일자리센터 상담 프로그램 참여자 모집',
+    '대학생 지역기업탐방연계 일자리 참여자 모집',
+    '전문가풀 참여자 모집',
+    '일자리위원회 공모사업 수행기관 모집',
+    '봉사단 활동 사진 공모전',
+    '서포터즈 공모전 운영',
+])
+def test_recommendations_keep_organizers_and_other_applications(title):
+    assert not is_staff_hiring(title)
+
+
+def test_individual_call_is_still_searchable_under_its_original_kind(
+        tenders_app, client, login, make_user, make_prefs, make_tender, add_mark):
+    import missed_diagnosis
+
+    user = make_user()
+    login(user)
+    make_prefs(user, interest=['일자리', '센터', '지원'])
+    add_mark(user, '테스트기관', 'key')
+    calls = [make_tender(title=title, source_site='지자체') for title in (
+        '디딤돌일자리(센터 지원) 참여자 모집 공고', '일자리위원회 위원 모집',
+        '센터 운영 용역 제안서 평가위원 모집')]
+    provider = make_tender(title='노인일자리 사업 운영기관 공모', source_site='지자체')
+    dashboard = client.get('/api/dashboard?limit=1').json
+    assert dashboard['totals']['recent_tenders'] == 1
+    assert [row['id'] for row in dashboard['recent_tenders']] == [provider.id]
+    assert [row['id'] for row in client.get('/api/dashboard/key-agencies').json['items']] == [provider.id]
+    rows = client.get('/api/tenders', query_string={'notice_kind': '모집·공모'}).json['tenders']
+    assert {row['id'] for row in rows} == {provider.id, *(call.id for call in calls)}
+    assert next(row for row in rows if row['id'] == calls[0].id)['business_type'] == '지원사업 신청'
+    diagnosis = missed_diagnosis.diagnose(calls[0], user.id)
+    assert diagnosis['verdict'] == '걸러짐' and any('개인 모집' in s for s in diagnosis['reasons'])
 
 
 @pytest.mark.parametrize('title', HIRING)

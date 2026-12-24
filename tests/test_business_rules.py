@@ -384,11 +384,75 @@ def test_training_and_service_pair(word):
 def test_default_words_are_not_substrings_of_agencies_or_non_contract_terms():
     from goods_rules import DEFAULT_RULES
     for word in DEFAULT_RULES.words:
-        assert DEFAULT_RULES.reason(word + ' 용역') == word
-        assert not DEFAULT_RULES.reason(word + ' 용역', '조달청', word)
+        contract = '1품목' if word == '품목' else word + ' 용역'
+        assert DEFAULT_RULES.reason(contract) == word
+        assert not DEFAULT_RULES.reason(contract, '조달청', word)
         assert not DEFAULT_RULES.reason(word + '혁신 아카데미 운영')
         assert not DEFAULT_RULES.reason('컨설팅 및 ' + word + ' 용역')
         assert not DEFAULT_RULES.reason('교육 기획 및 ' + word + ' 용역')
+
+
+@pytest.mark.parametrize('title', [
+    '[A260586010]새울본부 ICT부 이동형 위성전화 1품목',
+    '롤러베어링 외 1품목',
+    'KTX-청룡 이음 특실의자 등 8품목',
+    '전선 12 품목',
+    '필터외3품목',
+    '필터 등2 품목',
+    '필터 외  24  품목 재공고',
+    '계측기 1품목(재입찰)',
+    '소모품 외 11품목 구매',
+    '차륜 4품목 납품',
+    '케이블 등 12품목 제조',
+    '모터 외 3품목 견적제출',
+    '발전소 밸브 외 2품목(긴급) 재공고',
+    '사무용 의자 120품목 연간 단가',
+    '수배전반 2품목 설치 포함',
+    '고속열차 제어기 등 8품목 [정정]',
+    '필기구 ７ 품목',
+    '안전교육용 모형 1품목',
+    '교육청 실습 재료 외 5품목',
+    '한국철도공사 경고등 외 3품목',
+    '한국연구원 실험시약 등 6품목',
+    '연구지원센터 센서 1품목',
+])
+def test_counted_goods_are_hidden(title):
+    from goods_rules import DEFAULT_RULES
+
+    assert DEFAULT_RULES.reason(title) == '품목'
+
+
+@pytest.mark.parametrize('title', [
+    '품목',
+    '품목 용역',
+    '전시 품목 모집',
+    '신규 수출 품목 선정',
+    '품목별 단가 합계',
+    '품목 분류표 개정',
+    '지원 대상 품목 공고',
+    '지원 품목 10개',
+    '제1차 품목 공모',
+    '지원 대상 3개 품목',
+    '수출 2개사 품목 조사',
+    '2027년 품목별 지원사업',
+    '산업별 8대 품목 혁신',
+    '차륜 외 1품목 유지보수 용역',
+    '용역 입찰 (실태조사 대상 25품목)',
+    '실습 재료 1품목 관리 위탁',
+    '위탁 분석 대상 등 3품목',
+    '원가 컨설팅 12품목',
+    '영농 10 품목 교육 운영',
+    '교육운영 교재 등 2품목',
+    '산업 동향 연구 대상 7품목',
+    '수출 10품목 연구개발',
+    '환경영향 연구 시료 외 2품목 구매',
+    '철도 차륜 1품목 구매 용역',
+    '장치 구입 및 교체 용역 3품목',
+])
+def test_non_goods_and_counted_service_contracts_remain(title):
+    from goods_rules import DEFAULT_RULES
+
+    assert DEFAULT_RULES.reason(title) is None
 
 
 def test_agency_and_physical_work_are_not_training():

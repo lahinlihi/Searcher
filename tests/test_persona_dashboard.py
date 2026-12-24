@@ -48,6 +48,26 @@ def test_dashboard_uses_scored_matches_once(tenders_app, client, login, make_use
     assert calls == ['AI', '교육']
 
 
+def test_numeric_matches_do_not_become_display_keywords_or_change_scores(
+        tenders_app, client, login, make_user, make_prefs, make_tender):
+    import scoring
+
+    user = make_user()
+    prefs = make_prefs(user, interest=[60, '5G, 3D'])
+    login(user)
+    tender = make_tender(title='[A260586010] 5G 3D 지원')
+    only_number = make_tender(title='60')
+    keywords = prefs.get_interest_keywords()
+    assert keywords == ['60', '5G', '3D']
+    rows = {row['id']: row for row in client.get('/api/dashboard').json['urgent_tenders']}
+    for item, raw_score, displayed in [(tender, 17.7, ['5G', '3D']), (only_number, 7.1, [])]:
+        row = rows[item.id]
+        assert scoring._score_and_type(item, keywords)[2] == raw_score
+        assert [m['keyword'] for m in row['score_matches']] == displayed
+        assert row['score_matches'] == scoring.explain_keywords(item, keywords)
+        assert row['matched_keywords'] == displayed
+
+
 def test_exclude_one_word_preserves_personal_preferences(app, client, login, make_user, make_prefs):
     from routes.settings import bp
     app.register_blueprint(bp)

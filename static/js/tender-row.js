@@ -229,7 +229,9 @@ function renderTenderRow(t, opts) {
     const price = hsHeadlinePrice(t);
     const kind = hsKind(t);
     const title = typeof cleanNoticeTitle === 'function' ? cleanNoticeTitle(t.title || '') : (t.title || '');
-    const kws = (opts.keywords || []).filter(k => k && title.toLowerCase().indexOf(String(k).toLowerCase()) >= 0);
+    // 추천은 서버의 표시용 일치어를 쓰고, 상세검색은 직접 입력한 숫자도 강조한다.
+    const words = opts.explain && Array.isArray(t.matched_keywords) ? t.matched_keywords : opts.keywords || [];
+    const kws = words.filter(k => k && title.toLowerCase().indexOf(String(k).toLowerCase()) >= 0);
     const titleHtml = typeof highlightSafe === 'function' ? highlightSafe(title, kws, 'hs-mark') : safeHtml(title);
     const badges = typeof getNoticeBadgesHtml === 'function' ? getNoticeBadgesHtml(t.title || '') : '';
     const score = (t.relevance_score !== undefined && t.relevance_score !== null) ? Number(t.relevance_score) : null;

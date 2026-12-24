@@ -178,6 +178,11 @@ def test_scored_keyword_chips_escape_confirm_and_save_one_exclusion():
     assert.match(html,/이 낱말 제외/);
     assert.match(html,/교육운영/);
     assert.ok(!html.includes('<img>'));
+    const row = {id:8, title:'코드 A260586010 5G', matched_keywords:['5G'], score_matches:[{keyword:'5G'}]};
+    const recommended = renderTenderRow(row, {explain:true, keywords:['60','5G']});
+    assert.match(recommended, /<mark class="hs-mark">5G<\/mark>/);
+    assert.doesNotMatch(recommended, /<mark class="hs-mark">60<\/mark>/);
+    assert.match(renderTenderRow(row, {keywords:['60']}), /<mark class="hs-mark">60<\/mark>/);
     const saved = [], button = {dataset:{keyword:word}};
     let refreshes=0;
     refreshRecommendations = async () => { refreshes++; };

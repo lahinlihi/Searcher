@@ -22,6 +22,14 @@ _STAFF_HIRING = re.compile(
 # 직종 어미는 채용 절차가 명시된 경우에만 쓴다. '전문위원 모집' 등은 남긴다.
 _ROLE_HIRING = re.compile(
     r'(?:공무직노동자|청원경찰|[가-힣][직원사장])(?P<action>채용)(?=계획|시험|재?공고)')
+# 검색 유형과 사업 유형은 그대로 둔다. 사업명과 참여자 사이에는 세부 일자리명만 허용한다.
+_INDIVIDUAL_CALL = re.compile(
+    r'(?:공공근로|디딤돌일자리|노인일자리|지역공동체일자리|희망일자리|대학생.{0,6}일자리|'
+    r'행정인턴|아르바이트|계절근로자)(?:사업)?[」』]?(?:\((?:[^()]|\([^()]*\))*\)[」』]?)?'
+    r'(?:참여자|근로희망자|근로자)?(?:공개|추가|재)?모집|'
+    r'(?:평가위원(?:\(후보자\)|후보자)|(?<!전문)위원|통장|이장|반장|'
+    r'명예.{0,6}(?:감시원|기자|홍보대사)|서포터즈|기자단|자원봉사자|봉사단)'
+    r'(?:공개)?(?:모집|공모(?!전)|위촉(?!식))')
 _RECRUIT = re.compile(
     r'채용|공개경쟁임용|임용시험|경력경쟁임용|기간제근로자|임기제공무원|공무직근로자|'
     r'(?:직원|강사|근로자|교사|교원|공무원|청년인턴|연구원|조사원|상담원|행정인턴|인력)'
@@ -38,9 +46,14 @@ _PANEL = re.compile(r'(?:평가|선정|심사|심의)위원.{0,12}(?:공모|모�
 _AGENCY = re.compile(
     r'채용(?:촉진|지원|연계).*?(?:수행기관|참여기업|기관)(?:공개)?모집|'
     r'채용(?:지원사업|지원금|장려금|박람회)|기업(?:및|과|&|·)근로자모집')
+_DELIVERY = r'대행|위탁|용역|입찰|솔루션|시스템|플랫폼|컨설팅'
 _HIRING_SERVICE = re.compile(
     r'채용.{0,30}(?:박람회|지원사업|장려금)|'
-    r'(?:채용|모집|면접|서류전형|서류심사|합격자).{0,30}(?:대행|위탁|용역|입찰|솔루션|시스템|플랫폼|컨설팅)')
+    rf'(?:채용|모집|면접|서류전형|서류심사|합격자).{{0,30}}(?:{_DELIVERY})')
+_CALL_DELIVERY = re.compile(rf'{_DELIVERY}|및운영')
+_ORGANIZATION_CALL = re.compile(r'(?:기업|기관|업체|법인|단체)\)?(?:공개|추가|재)?(?:모집|공모|선정)')
+# '제안서 평가위원 모집 공고(… 용역)'의 괄호 안은 평가 대상이다. 게시·접수 대행은 남긴다.
+_PANEL_PROJECT = re.compile(r'재?공고(?!.(?:게시|접수|대행))(?:\([^()]+\)|\[[^\]]+\]|[_:-].+)')
 
 
 def _compact(title):
@@ -54,8 +67,14 @@ def _staff_subject(text):
 
 
 def is_staff_hiring(title, status=''):
-    """추천에서만 직접 채용과 그 전형 결과를 뺀다. 검색의 결과 분류는 유지한다."""
+    """추천에서만 직접 채용·전형 결과와 개인 모집을 뺀다."""
     text = _compact(title)
+    # '용역 제안서 평가위원 모집'은 개인 모집, '평가위원 모집 대행 용역'은 발주다.
+    call = _INDIVIDUAL_CALL.search(text)
+    if call:
+        if '제안서평가위원' in text and _PANEL_PROJECT.fullmatch(text, call.end()):
+            return True
+        return not (_ORGANIZATION_CALL.search(text, call.start()) or _CALL_DELIVERY.search(text, call.end()))
     subject = _staff_subject(text)
     return bool(subject and not _HIRING_SERVICE.search(subject)
                 and classify_notice(text, status) in ('채용', '결과'))

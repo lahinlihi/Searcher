@@ -193,7 +193,7 @@ class Tender(db.Model):
         if interest_keywords and self.title:
             title_lower = self.title.lower()
             for keyword in interest_keywords:
-                if keyword.lower() in title_lower:
+                if not keyword.isdigit() and keyword.lower() in title_lower:
                     matched_keywords.append(keyword)
 
         return {

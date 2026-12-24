@@ -688,7 +688,7 @@ def explain_keywords(tender, include_keywords, core_keywords=None):
     """화면의 '왜 이 점수?' 용 — 제목에서 걸린 관심 키워드와 그 가중치.
 
     [{'keyword', 'core', 'weight'}], weight = 핵심 2배 × 경계 가중치. `_score_and_type` 의 키워드 점수와
-    같은 규칙으로 고르며(같은 정리·같은 제외), 점수는 바꾸지 않는다. 점수를 못 내는 공고는 빈 목록.
+    같은 규칙으로 고르되 숫자만 있는 일치는 표시하지 않는다. 점수를 못 내는 공고는 빈 목록.
     """
     if not include_keywords or not getattr(tender, 'title', None):
         return []
@@ -698,7 +698,8 @@ def explain_keywords(tender, include_keywords, core_keywords=None):
         return []
     cleaned = _clean_title_for_scoring(tender.title, tender.agency)
     out = [dict(keyword=kw, core=core, weight=round(weight, 2))
-           for kw, core, weight in _keyword_weights(cleaned, include_keywords, core_keywords)]
+           for kw, core, weight in _keyword_weights(cleaned, include_keywords, core_keywords)
+           if not kw.isdigit()]
     out.sort(key=lambda m: -m['weight'])
     return out
 
@@ -739,7 +740,8 @@ def _score_and_type(tender, include_keywords, type_weights=None, agency_weights=
     for kw, is_core, weight in _keyword_weights(cleaned, include_keywords, core_keywords):
         matched = True
         weighted_sum += weight
-        if matches is not None:
+        # 공고번호 일부와 일치한 숫자도 기존 점수에는 반영하고, 화면용 목록에서만 뺀다.
+        if matches is not None and not kw.isdigit():
             matches.append(dict(keyword=kw, core=is_core, weight=round(weight, 2)))
     if matches:
         matches.sort(key=lambda m: -m['weight'])

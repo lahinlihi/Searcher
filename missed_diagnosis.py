@@ -85,7 +85,7 @@ def diagnose(tender, user_id):
     if word := rules.match(tender):
         reasons.append(f'물품·공사 제외 낱말 ({word})')
     if is_staff_hiring(tender.title, tender.status):
-        reasons.append('기관 직접 채용 또는 전형 결과')
+        reasons.append('기관 직접 채용·전형 결과 또는 개인 모집')
     reasons += _interest_reasons(tender, prefs)
     dismissed = {d.tender_id for d in DismissedTender.query.filter_by(user_id=user_id).all()}
     if tender.id in dismissed:

@@ -7,7 +7,7 @@ import re
 DEFAULT_WORDS = tuple(
     '구매 구입 납품 제조 공사 감리 청소 폐기물 임차 렌탈 급식 버스 경비 방역 수질검사 보험 관급자재 '
     '세탁 소독 운반 수거 시설관리 측량 지장물 배송 안전점검 안전진단 제설 예초 미화 건설사업관리 '
-    '건강검진 슬러지 분뇨 운송 준설 단가계약 기자재 물품 장비 부품 교구 교구재'.split()) + (
+    '건강검진 슬러지 분뇨 운송 준설 단가계약 기자재 물품 장비 부품 교구 교구재 품목'.split()) + (
         '제작 및 설치', '서버 도입', '서버 구축')
 DEFAULT_EXCEPTIONS = ('교육', '컨설팅', '연구')
 _NON_CONTRACT = re.compile(
@@ -89,6 +89,8 @@ def compact(word):
 
 # 품목명은 납품 대상일 때만 잡는다. '장비 실습교육', '장비 유지관리'는 품목 조달이 아니다.
 _GOODS_NOUN = {'기자재', '물품', '장비', '부품', '교구', '교구재'}
+# 공백을 없앤 뒤 숫자 바로 뒤의 '품목'만 매치해 회사 설정과 표시 사유에 같은 낱말을 쓴다.
+_COUNTED_ITEM = re.compile(r'(?<=\d)품목')
 # 품목·과업 뒤의 규격과 계약 절차는 발주 대상이 아니다.
 _CONTRACT_END = (
     r'(?:[(（][^()（）]*[)）]|[\[\]()（）·.,-]|용역|수의계약|계약|안내|전자입찰|입찰|'
@@ -114,6 +116,8 @@ def _pattern(word):
     literal = re.escape(compact(word))
     if word not in DEFAULT_WORDS:
         return literal
+    if word == '품목':
+        return _COUNTED_ITEM.pattern
     if word in _GOODS_NOUN:
         return literal + '(?=' + _CONTRACT_END + ')'
     prefix = {'버스': '(?<!메타)', '경비': '(?<!여행)(?<!소요)'}.get(word, '')
@@ -147,7 +151,16 @@ class RemovalRules:
         match = self._pattern.search(text)
         if match:
             word = self._names[match[0]]
-            if any(exception in text for exception in self._exceptions):
+            # '구입 ... 3품목'처럼 다른 기본어가 먼저 나와도 과업 단서는 제목 전체에서 본다.
+            counted_service = False
+            if ('품목' in text and '품목' in self._names and word in DEFAULT_WORDS
+                    and _COUNTED_ITEM.search(text)):
+                work = compact(title_subject(_EXCEPTION_FACILITY.sub(' ', title), agency, demand_agency))
+                # '교육용 모형'은 물품이다. 컨설팅·연구와 회사가 추가한 예외는 그대로 적용한다.
+                if any(('교육운영' if e == '교육' else e) in work for e in self._exceptions):
+                    return None
+                counted_service = '용역' in work or '위탁' in work
+            elif any(exception in text for exception in self._exceptions):
                 # '교육 연수원'처럼 기관명 일부가 이미 사라진 경우도 원문에서 다시 본다.
                 work = _EXCEPTION_FACILITY.sub(' ', title)
                 work = compact(title_subject(work, agency, demand_agency))
@@ -158,7 +171,8 @@ class RemovalRules:
                     work_match = match if work == text else self._pattern.search(work)
                     if _service_exception(work, work_match):
                         return None
-            if (word in DEFAULT_WORDS and _NON_CONTRACT.search(text)
+            if (counted_service
+                    or word in DEFAULT_WORDS and _NON_CONTRACT.search(text)
                     or word == '감리' and _IT_AUDIT.search(text)):
                 return next((w for w in self.words if w not in DEFAULT_WORDS and compact(w) in text), None)
             return word

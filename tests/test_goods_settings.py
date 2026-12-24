@@ -225,3 +225,34 @@ def test_literal_added_word_is_reversible(web, client, make_tender):
     assert client.get('/api/tenders').json['total'] == 1
     change(client, '[a+]', 'remove')
     assert client.get('/api/tenders').json['total'] == 2
+
+
+def test_counted_goods_use_company_defaults_and_overrides(web, client, make_tender, make_user, login):
+    other = make_user('admin')
+    for slug, user in [('a', web), ('b', other)]:
+        company = Company(name=slug, slug=slug, plan_code='basic', seat_limit=5)
+        db.session.add(company)
+        db.session.flush()
+        user.company_id = company.id
+    db.session.commit()
+    item = make_tender(title='지역 롤러베어링 외 1품목')
+    service = make_tender(title='지역 차륜 8품목 점검 용역')
+    assert [t['id'] for t in client.get('/api/dashboard').json['urgent_tenders']] == [service.id]
+    assert client.get('/api/tenders').json['hidden_goods'] == 1
+    included = client.get('/api/tenders?include_goods=1').json['tenders']
+    assert next(t for t in included if t['id'] == item.id)['goods_word'] == '품목'
+    assert change(client, '품목', 'remove', preview=True)['count'] == 1
+    change(client, '품목', 'remove')
+    assert load_rules(web.id).match(item) is None
+    assert load_rules(web.id).reason('차륜 1품목 구매') == '구매'
+    assert client.get('/api/tenders').json['total'] == 2
+    assert load_rules(other.id).match(item) == '품목'
+    change(client, '품목')
+    assert load_rules(web.id).match(item) == '품목'
+    assert load_rules(web.id).reason('품목 선정') is None
+    change(client, '롤러베어링', target='exceptions')
+    assert load_rules(web.id).match(item) is None
+    change(client, '점검')
+    assert load_rules(web.id).match(service) == '점검'
+    login(other)
+    assert client.get('/api/tenders').json['hidden_goods'] == 1
