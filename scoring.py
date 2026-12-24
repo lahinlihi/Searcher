@@ -564,7 +564,8 @@ _EDUCATION = re.compile(
 _INFRASTRUCTURE_WORK = re.compile(
     r'(?:시스템|플랫폼|포털|홈페이지|전산장비).{0,16}(?:구축|유지보수|유지관리|고도화)|시설유지(?:보수|관리)')
 # 통신·장비가 교육 주제인 명시적 ‘실습교육 위탁’ 등은 보존하고 보완 판정만 제한한다.
-_TRAINING_IT = re.compile(r'전산망|통신|회선|통화|소프트웨어|전산사무기기|정보화전략계획|플랫폼.{0,16}운영')
+_IT_WORK = re.compile(r'전산망|통신|회선|통화|전산사무기기|정보화전략계획|플랫폼.{0,16}운영')
+_TRAINING_IT = re.compile(_IT_WORK.pattern + r'|소프트웨어')
 _CONTENT_WORK = re.compile(
     r'(?:콘텐츠|컨텐츠|교재|영상(?:기록)?|이러닝(?:과정)?|커리큘럼|강의보조자료|전자저작물)'
     r'(?:기획(?:및)?)?(?:개발|제작)|'
@@ -597,8 +598,28 @@ _APPLICANT = re.compile(
 _NON_TRAINING = re.compile(r'이동(?:및)?체류지원|설계도서(?:검토|검증)')
 _EXCHANGE_EVENT = re.compile(r'(?:성과)?교류회.{0,16}(?:기획|운영|대행|개최)')
 _OPERATIONS = re.compile(r'운영용역|운영대행|사무국운영|전문기관운영')
+_PROGRAM_CONTRACT = re.compile(r'프로그램(?:용역|업체위탁)')
+_PROGRAM_NON_SERVICE = re.compile(r'모집|공모|선발|위촉|공급|라이센스')
+_PROGRAM_SOFTWARE = re.compile(
+    r'스크랩|검색|자동|전산|평가|심사|채점|관리|회계|급여|백신|보안|통계|분석|설계|CAD|ERP|SW|'
+    r'소프트웨어|전형|입학|성적|출결|수강신청|예약|발권|결제', re.I)
+_PROGRAM_ACTIVITY = re.compile(
+    r'방과후|늘봄|돌봄|맞춤형|교육|연수|캠프|체험|교류|글로벌|액셀러레이팅|비교과|멘토링|컨설팅|역량|창업|사업화')
 _RURAL_DEVELOPMENT = re.compile(r'기초생활거점조성|권역단위거점개발|마을만들기|농촌중심지활성화|어촌뉴딜|어촌신활력')
 _SECURITY_OPERATIONS = re.compile(r'사이버보안관제센터운영(?:용역)?$')
+
+
+def _is_program_contract(text):
+    contract = _PROGRAM_CONTRACT.search(text)
+    if not contract or _IT_WORK.search(text) or _PROGRAM_NON_SERVICE.search(text):
+        return False
+    # 발주 뒤의 수강신청 안내·소프트웨어는 기존대로 제외한다.
+    suffix = text[contract.end():]
+    if '수강신청' in suffix or '소프트웨어' in suffix:
+        return False
+    # ‘제안서 평가’ 등 뒷말은 도구의 단서가 아니다. _COMPACT가 S/W도 SW로 합친다.
+    prefix = text[:contract.start()]
+    return not _PROGRAM_SOFTWARE.search(prefix) or bool(_PROGRAM_ACTIVITY.search(text))
 
 
 def _is_rural_capacity_work(text):
@@ -673,6 +694,10 @@ def _detect_business_type(title, rules=DEFAULT_RULES, agency=None, demand_agency
         elif name == '기타' and _RESEARCH.search(text) and (not physical or text.endswith('연구')):
             name = '연구용역'
         elif name == '기타' and not physical and (_ENTRUST.search(text) or _OPERATIONS.search(text)):
+            name = '사업운영'
+        # ‘프로그램 운영 용역’에서 운영을 생략한 발주만 보완한다. 교육 등 기존 유형은 유지한다.
+        elif (name == '기타' and not physical and _is_program_contract(text)
+              and classify_notice(title) in ('입찰·용역', '위탁')):
             name = '사업운영'
     if provider and not infrastructure and name in ('기타', '지원사업 신청'):
         name = '사업운영'
