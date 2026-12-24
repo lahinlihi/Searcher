@@ -143,6 +143,30 @@ from notice_kinds import classify_notice
     ('직원 역량강화 과정 운영 평가 용역', '연구용역', False),
     ('2027년 국가유산 교육 사업 실행 평가 용역', '연구용역', False),
     ('[강동구 청년해냄센터] 취약분야 상시 컨설팅 1월 참가자 모집 공고', '지원사업 신청', False),
+    ('낙서면 기초생활거점조성사업(2단계) 지역역량강화 용역', '사업운영', False),
+    ('증도 증동 권역단위 거점개발 지역역량강화 용역', '사업운영', False),
+    ('용역 발주[미산면 봉성리 마을만들기 자율개발사업 지역역량강화 용역]', '사업운영', False),
+    ('농촌중심지활성화사업 지역 역량강화 S/W 용역', '사업운영', False),
+    ('어촌뉴딜300사업 주민역량강화 용역', '사업운영', False),
+    ('어촌신활력증진사업 지역역량강화사업 용역', '사업운영', False),
+    ('기초생활거점조성사업 주민역량강화 위탁 운영 용역', '사업운영', False),
+    ('마을만들기 지역역량강화 성과평가 용역', '연구용역', False),
+    ('마을만들기 주민역량강화 AI 교육 운영 용역', '교육운영', False),
+    ('어촌뉴딜 주민역량강화 리더십 교육 위탁 용역', '교육운영', False),
+    ('마을만들기 직원 역량강화 위탁운영 용역', '교육운영', False),
+    ('주민역량강화 교육 운영 용역', '교육운영', False),
+    ('직원 역량강화 위탁운영 용역', '교육운영', False),
+    ('리더십역량강화과정 설계 및 운영 용역', '교육운영', False),
+    ('AI 혁신 역량강화 교육', '교육운영', False),
+    ('2027~2028년 행정안전부 사이버 보안관제센터 운영', '사업운영', False),
+    ('사이버보안관제센터 운영 용역', '사업운영', False),
+    ('사이버 보안관제센터 유지관리 용역', '유지관리', False),
+    ('청소년센터 운영 용역', '시설운영', False),
+    ('국회AI의정지원플랫폼 구축 2단계 사업(통합발주)', '콘텐츠개발', False),
+    ('(26F224-A)군 급식류 구매요구서(품질개선) 연구용역2', '연구용역', False),
+    ('아카데미 운영 성과평가 용역', '연구용역', False),
+    ('교육 프로그램 선정 결과 발표 및 참가자 추가 모집', '지원사업 신청', False),
+    ('교육 운영 평가 결과 발표회 운영 용역', '교육운영', False),
     ('2027년 직원 역량강화 위탁운영 용역', '교육운영', False),
     ('2026학년도 예비산학반 및 취업동아리 취업역량 집체캠프 위탁교육 용역', '교육운영', False),
     ('2027학년도 현흥초등학교 초등돌봄·교육 프로그램 위탁 운영 용역 2단계 [규격·가격 동시] 입찰 공고', '교육운영', False),
@@ -260,6 +284,21 @@ def test_business_title(title, expected, removed):
     from goods_rules import DEFAULT_RULES
     assert bool(DEFAULT_RULES.match(tender)) == removed
     assert scoring.business_type(tender)[0] == expected
+
+
+@pytest.mark.parametrize('title', [
+    '부산시니어아카데미(노인대학) 운영 민간위탁 성과평가 결과 공고',
+    '청소년 아카데미 운영 결과 공고',
+    '평생학습 운영 성과평가 결과',
+    '교육 프로그램 위탁기관 선정 결과',
+    '일자리센터 위탁 운영 평가 결과 공고',
+    '마을만들기 주민역량강화 용역 선정결과',
+])
+def test_result_title_without_result_status(title):
+    tender = SimpleNamespace(title=title, agency='조달청', status='일반')
+    assert scoring.business_type(tender) == ('기타', 0)
+    assert scoring._score_and_type(tender, ['운영', '용역']) == (0, '결과공고', 0, 0, 0)
+    assert scoring.explain_keywords(tender, ['운영', '용역']) == []
 
 
 @pytest.mark.parametrize('noun', '센터 시설 회관 기숙사 구내식당 어린이집 주차장 체육관 도서관 수영장'.split())

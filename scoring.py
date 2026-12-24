@@ -576,12 +576,27 @@ _APPLICANT = re.compile(
 _NON_TRAINING = re.compile(r'이동(?:및)?체류지원|설계도서(?:검토|검증)')
 _EXCHANGE_EVENT = re.compile(r'(?:성과)?교류회.{0,16}(?:기획|운영|대행|개최)')
 _OPERATIONS = re.compile(r'운영용역|운영대행|사무국운영|전문기관운영')
+_RURAL_DEVELOPMENT = re.compile(r'기초생활거점조성|권역단위거점개발|마을만들기|농촌중심지활성화|어촌뉴딜|어촌신활력')
+_SECURITY_OPERATIONS = re.compile(r'사이버보안관제센터운영(?:용역)?$')
+
+
+def _is_rural_capacity_work(text):
+    if not _RURAL_DEVELOPMENT.search(text):
+        return False
+    # 지역·주민 역량강화 외에 별도 교육 과업이 명시되면 기존 교육 판정을 유지한다.
+    rest, count = re.subn(r'(?:지역|주민)역량강화', ' ', text)
+    return count > 0 and not _EDUCATION.search(rest)
+
+
+def _is_result_notice(title, status=None):
+    # 일반 공고로 수집된 결과도 제외하되, 결과 발표회 운영이나 후속 모집은 남긴다.
+    return status == '결과공고' or ''.join(title.split()).endswith(('결과공고', '성과평가결과', '선정결과'))
 
 
 @lru_cache(maxsize=16_384)
 def _detect_business_type(title, rules=DEFAULT_RULES, agency=None, demand_agency=None):
     """기관명을 뺀 제목에 회사 규칙을 먼저 적용한다. 키워드 점수용 정제와 분리한다."""
-    if not title or rules.reason(title, agency, demand_agency):
+    if not title or _is_result_notice(title) or rules.reason(title, agency, demand_agency):
         return '기타', 0
     title = title_subject(title, agency, demand_agency)
     text = _COMPACT.sub('', title)
@@ -593,6 +608,8 @@ def _detect_business_type(title, rules=DEFAULT_RULES, agency=None, demand_agency
             return '지원사업 신청', _TYPE_POINTS['지원사업 신청']
     if _EXCHANGE_EVENT.search(text):
         return '행사운영', _TYPE_POINTS['행사운영']
+    if _SECURITY_OPERATIONS.search(text):
+        return '사업운영', _TYPE_POINTS['사업운영']
     name = '기타'
     infrastructure = _INFRASTRUCTURE_WORK.search(text)
     for category, _, patterns in _BUSINESS_TYPE_CATEGORIES:
@@ -616,6 +633,9 @@ def _detect_business_type(title, rules=DEFAULT_RULES, agency=None, demand_agency
             name = '연구용역'
         elif _CONTENT_WORK.search(text) and classify_notice(title) != '결과':
             name = '콘텐츠개발'
+        # 농어촌 개발의 역량강화는 사업 수행이다. ‘거점’과 ‘역량강화’ 보완보다 먼저 본다.
+        elif education and not physical and not infrastructure and _is_rural_capacity_work(text):
+            return '사업운영', _TYPE_POINTS['사업운영']
     if name in ('기타', '사업운영'):
         if _ENTRUST.search(text) and _FACILITY.search(text):
             name = '시설운영'
@@ -663,7 +683,9 @@ def explain_keywords(tender, include_keywords, core_keywords=None):
     [{'keyword', 'core', 'weight'}], weight = 핵심 2배 × 경계 가중치. `_score_and_type` 의 키워드 점수와
     같은 규칙으로 고르며(같은 정리·같은 제외), 점수는 바꾸지 않는다. 점수를 못 내는 공고는 빈 목록.
     """
-    if not include_keywords or not getattr(tender, 'title', None) or getattr(tender, 'status', None) == '결과공고':
+    if not include_keywords or not getattr(tender, 'title', None):
+        return []
+    if _is_result_notice(tender.title, getattr(tender, 'status', None)):
         return []
     cleaned = _clean_title_for_scoring(tender.title, tender.agency)
     if any(p in cleaned for p in _EXCLUDE_PATTERNS):
@@ -697,7 +719,7 @@ def _score_and_type(tender, include_keywords, type_weights=None, agency_weights=
         return 0, '기타', 0.0, 0.0, 0.0
 
     # 결과공고(선정결과·낙찰결과 등)는 기본 점수 0 — 필터에서 별도 표시 제어
-    if getattr(tender, 'status', None) == '결과공고':
+    if _is_result_notice(tender.title, getattr(tender, 'status', None)):
         return 0, '결과공고', 0.0, 0.0, 0.0
 
     cleaned = _clean_title_for_scoring(tender.title, tender.agency)
