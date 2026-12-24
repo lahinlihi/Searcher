@@ -371,3 +371,37 @@ def test_removal_is_the_contract_subject_not_the_organization():
     assert classify_notice('교육 프로그램 강사 (추가) 모집') == '채용'
     assert classify_notice('교육 프로그램 운영 인력 재모집') == '채용'
     assert classify_notice('교육 프로그램 강사 모집 대행 용역') == '입찰·용역'
+
+
+@pytest.mark.parametrize('title,reason', [
+    ('2027년 SW․AI교육거점센터 환경미화 용역 계약', '미화'),
+    ('SW·AI교육 거점 센터 환경미화 용역', '미화'),
+    ('○○교육원 환경미화 용역', '미화'),
+    ('○○연구원 운영서버 도입', '서버 도입'),
+    ('교육 연수원 경비 용역', '경비'),
+    ('컨설팅지원센터 환경미화 용역', '미화'),
+    ('연구 센터 경비 용역', '경비'),
+    ('컨설팅지원센터 교육용 서버 구축 사업', '서버 구축'),
+    ('교육연수원연구용 서버 도입', '서버 도입'),
+    ('서버도입 설치', '서버 도입'),
+    ('서버 구축 설치', '서버 구축'),
+    ('운영 서버 구매 사업', '구매'),
+    ('구매 사업 설명회', None),
+    ('서버 구축방안 검토', None),
+    ('교육원 직무교육 운영 용역', None),
+    ('○○교육원 직무교육 운영 용역', None),
+    ('연구원 정책연구 용역', None),
+    ('구매 컨설팅 교육 운영 용역', None),
+    ('교육 실습 서버 구축 교육과정 운영', None),
+    ('정보시스템 구축 사업', None),
+    ('○○교육원서버 구축 및 직무교육 운영 용역', None),
+    ('○○연구원서버 도입 및 정책연구 용역', None),
+    ('교육 거점 센터 환경미화 및 컨설팅 용역', None),
+    ('교육거점센터 공사 발주 컨설팅', None),
+    ('○○교육원환경미화및직무교육원격과정운영', None),
+    ('시설 임차 및 교육부문 운영 위탁 용역', None),
+    ('시설 임차 및 연구소재 분석 용역', None),
+])
+def test_facility_names_do_not_protect_physical_work_but_service_tasks_do(title, reason):
+    from goods_rules import DEFAULT_RULES
+    assert DEFAULT_RULES.reason(title, '조달청') == reason

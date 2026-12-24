@@ -5,7 +5,7 @@ import sqlite3
 
 import pytest
 
-from database import Company, db
+from database import Company, GoodsRuleSetting, db
 from goods_rules import DEFAULT_RULES, load_rules
 
 API = '/api/settings/goods'
@@ -147,6 +147,53 @@ def test_default_removal_and_exceptions_do_not_override_personal_exclusions(web,
     assert client.get('/api/dashboard').json['summary']['keyword_match'] == 2
     assert client.get('/api/tenders?use_interest=1').json['total'] == 2
     assert client.get('/api/tenders').json['total'] == 3
+
+
+def test_facility_work_is_hidden_from_search_and_recommendations(
+        tenders_app, client, make_user, make_prefs, login, fake_model, make_tender):
+    user = make_user()
+    make_prefs(user, interest=['미화', '청소', '서버'])
+    login(user)
+    facilities = ('2027년 SW․AI교육거점센터', '○○교육원', '○○연구원', '○○교육청')
+    tasks = (
+        ('환경미화 용역', '미화'),
+        ('청소 용역', '청소'),
+        ('서버 구매', '구매'),
+        ('운영서버 도입', '서버 도입'),
+        ('서버 구축 사업', '서버 구축'),
+    )
+    expected = {}
+    for facility in facilities:
+        for task, reason in tasks:
+            for title in (f'{facility} {task}', facility + task.replace(' ', '')):
+                make_tender(title=title, agency='조달청')
+                expected[title] = reason
+
+    default = client.get('/api/tenders?per_page=40').json
+    assert (default['total'], default['hidden_goods']) == (0, 40)
+    assert default['tenders'] == []
+    included = client.get('/api/tenders?include_goods=1&per_page=40').json
+    assert (included['total'], included['hidden_goods']) == (40, 0)
+    assert {t['title']: t['goods_word'] for t in included['tenders']} == expected
+    dashboard = client.get('/api/dashboard').json
+    assert dashboard['summary']['total'] == dashboard['summary']['keyword_match'] == 0
+    assert not any(dashboard[key] for key in ('urgent_tenders', 'recent_tenders', 'pre_tenders'))
+
+
+def test_old_company_spellings_merge_with_editable_server_defaults(web, client):
+    delta = {'words': {'add': ['서버도입', '서버구축', '특 강', '특강'], 'remove': []},
+             'exceptions': {'add': [], 'remove': []}}
+    db.session.add(GoodsRuleSetting(scope_key='legacy', delta=json.dumps(delta)))
+    db.session.commit()
+    rules = load_rules(web.id)
+    assert rules.words == DEFAULT_RULES.words + ('특 강',)
+    assert rules.reason('서버도입부 검토') is None
+    assert rules.reason('서버 구축 사업') == '서버 구축'
+    change(client, '서버구축', 'remove')
+    assert load_rules(web.id).reason('서버 구축 사업') is None
+    assert load_rules(web.id).reason('서버도입') == '서버 도입'
+    change(client, '서버구축')
+    assert load_rules(web.id).reason('서버구축사업') == '서버 구축'
 
 
 def test_snapshot_key_and_custom_exceptions(web, client, make_tender):

@@ -7,22 +7,30 @@ import re
 DEFAULT_WORDS = tuple(
     '구매 구입 납품 제조 공사 감리 청소 폐기물 임차 렌탈 급식 버스 경비 방역 수질검사 보험 관급자재 '
     '세탁 소독 운반 수거 시설관리 측량 지장물 배송 안전점검 안전진단 제설 예초 미화 건설사업관리 '
-    '건강검진 슬러지 분뇨 운송 준설 단가계약 기자재 물품 장비 부품 교구 교구재'.split()) + ('제작 및 설치',)
+    '건강검진 슬러지 분뇨 운송 준설 단가계약 기자재 물품 장비 부품 교구 교구재'.split()) + (
+        '제작 및 설치', '서버 도입', '서버 구축')
 DEFAULT_EXCEPTIONS = ('교육', '컨설팅', '연구')
 _NON_CONTRACT = re.compile(
     r'기간제근로자|채용(?:공고|시험|서류|최종)|합격자|지원사업가입희망자|(?:평가|심사)위원.{0,14}(?:모집|공모)')
 _IT_AUDIT = re.compile(r'(?:정보화|시스템|소프트웨어|홈페이지|전산망|플랫폼).{0,30}감리')
 _AGENCY_PART = re.compile(r'[\s()（）\[\]【】]+')
+# 붙임 표기에서도 '교육부문', '교육 원격과정', '연구소재'를 기관명으로 자르지 않는다.
+_INSTITUTION = (
+    r'교육학술정보원|교육지원청|교육청|교육대학교|교육연수원|교육진흥원|교육개발원|'
+    r'교육부(?!문)|교육원(?!격)|연수원|연구원|연구소(?!재)|연수구|보험공단|시설관리공단')
 # 조달청 대리 발주 등에서 제목에만 남은 기관. '신축공사' 같은 공종은 지우지 않는다.
 _ORGANIZATION = re.compile(
     r'(?:한국[가-힣]{0,15}|[가-힣]{1,8}(?:도시|교통|관광|개발|시설관리|항만)|[○〇O]{2,})공사'
-    r'|[가-힣]*(?:교육학술정보원|교육지원청|교육청|교육대학교|교육연수원|교육진흥원|교육개발원|'
-    r'교육부|교육원|연수원|연구원|연구소|연수구|보험공단|시설관리공단)(?![가-힣])'
+    rf'|[가-힣]*(?:{_INSTITUTION})(?![가-힣])'
 )
+# 예외 판정에만 적용한다. '교육원환경미화용역'도 기관명 뒤의 과업은 남긴다.
+_EXCEPTION_FACILITY = re.compile(
+    rf'(?<![\w·․])[\w·․]*(?:(?:(?:교육|연구|컨설팅)\s+)?(?:{_INSTITUTION})|'
+    r'(?:교육|연구|컨설팅)\s*(?:(?:거점|지원)\s*)?센터)')
 # 일반적인 계약 끝맺음 외에는 각 낱말이 가리키는 작업 표현만 허용한다.
 _END = r'$|[^\w가-힣]|용역|입찰|전자입찰|공고|재공고|견적|수의계약|수의견적|연간단가계약|단가계약|계약|업체선정|사업자선정|및|위탁용역'
 _FOLLOW = {
-    '구매': '설치|제작|조건부입찰|단가|건$',
+    '구매': '설치|제작|조건부입찰|단가|건$|(?<=서버구매)사업',
     '구입': '설치|단가|건$',
     '납품': '설치|단가',
     '제조': '구매|납품|설치',
@@ -57,6 +65,8 @@ _FOLLOW = {
     '분뇨': '처리|운반|위탁|수집|협잡물위탁|폐수처리',
     '운송': '위탁|대행|서비스|계약|업무위탁',
     '준설': '작업|공사|토운반|토처리|토위탁처리',
+    '서버 도입': '사업|설치',
+    '서버 구축': '사업|설치',
 }
 
 
@@ -95,7 +105,7 @@ def _service_exception(text, match):
         return True
     if _PHYSICAL_END.search(text):
         return False
-    if match[0] == '공사' and text[match.end():].startswith('발주'):
+    if match and match[0] == '공사' and text[match.end():].startswith('발주'):
         return bool(_SERVICE.search(text[match.end():]))
     return bool(_SERVICE.search(text))
 
@@ -138,9 +148,16 @@ class RemovalRules:
         if match:
             word = self._names[match[0]]
             if any(exception in text for exception in self._exceptions):
-                # 직접 지정한 제외 낱말의 예외는 기존처럼 문자 그대로 적용한다.
-                if word not in DEFAULT_WORDS or _service_exception(text, match):
-                    return None
+                # '교육 연수원'처럼 기관명 일부가 이미 사라진 경우도 원문에서 다시 본다.
+                work = _EXCEPTION_FACILITY.sub(' ', title)
+                work = compact(title_subject(work, agency, demand_agency))
+                if any(exception in work for exception in self._exceptions):
+                    if word not in DEFAULT_WORDS:
+                        return None
+                    # '컨설팅지원센터'가 수행 단서로 되살아나지 않도록 같은 과업에서 판정한다.
+                    work_match = match if work == text else self._pattern.search(work)
+                    if _service_exception(work, work_match):
+                        return None
             if (word in DEFAULT_WORDS and _NON_CONTRACT.search(text)
                     or word == '감리' and _IT_AUDIT.search(text)):
                 return next((w for w in self.words if w not in DEFAULT_WORDS and compact(w) in text), None)
@@ -187,8 +204,11 @@ def rule_delta(rules):
 
 
 def _effective(defaults, changes):
-    words = [w for w in defaults if w not in changes.get('remove', ())]
-    return tuple(dict.fromkeys(words + changes.get('add', [])))
+    # 회사가 먼저 등록한 '서버도입'도 새 기본어의 표기와 문맥 규칙을 따른다.
+    words = {compact(w): w for w in defaults if w not in changes.get('remove', ())}
+    for word in changes.get('add', ()):
+        words.setdefault(compact(word), word)
+    return tuple(words.values())
 
 
 def load_rules(user_id=None, *, conn=None, newsletter=False):
