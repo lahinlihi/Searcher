@@ -602,6 +602,10 @@ _APPLICANT = re.compile(
 _NON_TRAINING = re.compile(r'이동(?:및)?체류지원|설계도서(?:검토|검증)')
 _EXCHANGE_EVENT = re.compile(r'(?:성과)?교류회.{0,16}(?:기획|운영|대행|개최)')
 _OPERATIONS = re.compile(r'운영용역|운영대행|사무국운영|전문기관운영')
+_OPERATION_END = re.compile(r'(평가|프로그램기획(?:및)?)운영(?:긴급|입찰|재?공고)*$')
+# 공백을 지운 ‘서울시 공무원’의 ‘시공’은 공사 단서가 아니다.
+_OPERATION_EXCLUDE = re.compile(
+    r'시스템|하수처리|셔틀|선박|설비|기계|기기|냉난방|단말기|컴퓨터|건설|건축|시공(?!무원)|제조|부품|교구|자재')
 _PROGRAM_CONTRACT = re.compile(r'프로그램(?:용역|업체위탁)')
 _EXTERNAL_PROGRAM_CONTRACT = re.compile(r'프로그램외부(?:업체)?위탁')
 _PROGRAM_NON_SERVICE = re.compile(r'모집|공모|선발|위촉|공급|라이센스')
@@ -618,6 +622,16 @@ def _is_grant_service(text):
     # 사업명 앞의 용역 표현이나 발주 분야의 참여기업 모집에는 적용하지 않는다.
     _, grant, work = text.rpartition('지원사업')
     return bool(grant and _GRANT_SERVICE.search(work) and not _GRANT_CALL.search(work))
+
+
+def _is_operation_without_contract(title, text):
+    # ‘운영 용역’에서 용역이 생략된 두 과업만 허용한다. ‘운영’ 단독은 시설 등과 구분할 수 없다.
+    ending = _OPERATION_END.search(text)
+    if not ending or _FACILITY.search(text) or _TRAINING_IT.search(text) or _OPERATION_EXCLUDE.search(text):
+        return False
+    if _PROGRAM_NON_SERVICE.search(text) or classify_notice(title) not in ('기타', '입찰·용역', '위탁'):
+        return False
+    return ending[1] == '평가' or not _PROGRAM_SOFTWARE.search(text[:ending.start()])
 
 
 def _is_program_contract(text):
@@ -726,6 +740,9 @@ def _classify_subject(title, text, *, grant_service=False):
               and classify_notice(title) in ('입찰·용역', '위탁')):
             name = '사업운영'
     if provider and not infrastructure and name in ('기타', '지원사업 신청'):
+        name = '사업운영'
+    # 지원사업 신청을 다시 판정하는 경로에서는 기존 유형을 바꾸지 않는다.
+    if name == '기타' and not grant_service and not physical and _is_operation_without_contract(title, text):
         name = '사업운영'
     return name
 
