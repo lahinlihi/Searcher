@@ -330,6 +330,108 @@ def test_business_title(title, expected, removed):
     assert scoring.business_type(tender)[0] == expected
 
 
+@pytest.mark.parametrize('title,expected', [
+    ('2027년 제19회 예비관광벤처 지원사업 및 관광기업 이음주간 운영 대행', '사업운영'),
+    # 동일 사업의 나머지 네 건은 원문 미제공으로 띄어쓰기와 용역 표기를 달리해 시험한다.
+    ('2027년 제19회 예비관광벤처 지원사업 및 관광기업 이음주간 운영대행', '사업운영'),
+    ('2027년 제19회 예비관광벤처 지원 사업 및 관광기업 이음주간 운영 대행', '사업운영'),
+    ('2027년 제19회 예비관광벤처지원사업 및 관광기업 이음주간 운영 대행', '사업운영'),
+    ('2027년 제19회 예비관광벤처 지원사업 및 관광기업 이음주간 운영 대행 용역', '사업운영'),
+    ('2027학년도 기지초등학교 온돌봄(늘봄학교) 프로그램 외부업체 위탁 용역', '사업운영'),
+    ('2027학년도 천안아름초등학교 온돌봄(방과후학교) 프로그램 위탁용역 구매규격 사전공개', '사업운영'),
+    ('2027년 길고양이 중성화 수술(TNR) 지원 사업 위탁 용역', '사업운영'),
+    ('2027년 직원 등 장례서비스 지원사업 위탁용역', '사업운영'),
+    ('탄소중립 지원사업 운영을 위한 통합플랫폼 고도화 용역', '사업운영'),
+    ('(추경) 2026년 중예산 한국영화 제작지원 사업 장편영화 카르텔(가제) CG 용역', '콘텐츠개발'),
+    ('중예산 한국영화 제작지원사업 장편영화 혈육(BOUND) 사운드 편집 및 믹싱 용역', '콘텐츠개발'),
+    # 중복 건의 원문이 없어 제작지원 사업의 띄어쓰기 변형을 사용한다.
+    ('중예산 한국영화 제작지원 사업 장편영화 혈육(BOUND) 사운드 편집 및 믹싱 용역', '콘텐츠개발'),
+])
+def test_grant_and_school_contract_regressions(title, expected):
+    tender = SimpleNamespace(title=title, agency='조달청', demand_agency=None, status='일반')
+    assert scoring.business_type(tender)[0] == expected
+    assert scoring._score_and_type(tender, ['지원사업', '프로그램'])[1] == expected
+
+
+@pytest.mark.parametrize('title,expected', [
+    ('2027년 제19회 예비관광벤처 지원사업 및 관광기업 이음주간 운영 대행', '사업운영'),
+    ('예비관광벤처 지원사업 및 투자상담회 운영대행 입찰공고', '사업운영'),
+    ('스타트업 지원사업 통합 사무국 운영 용역', '사업운영'),
+    ('벤처지원사업 성장지원단 운영용역(긴급)', '사업운영'),
+    ('사업화 지원사업 통합 창구 위탁운영', '사업운영'),
+    ('스타트업 지원사업 리더십 연수 위탁 용역', '교육운영'),
+    ('투자 유치 지원사업 실태조사 용역', '연구용역'),
+    ('벤처 지원사업 지역 축제 대행 (용역)', '행사운영'),
+    ('사업화 지원사업 해외 진출 수행기관 선정', '사업운영'),
+    ('예비관광벤처 지원사업 해외 진출 운영기관 선정 공고', '사업운영'),
+    ('벤처 지원사업 지역축제 운영사 선정', '행사운영'),
+    ('사업화 지원사업 성과 평가 용역', '연구용역'),
+    ('스타트업 지원사업 통합 플랫폼 유지관리 용역', '유지관리'),
+    ('벤처 지원사업 박람회 홍보 용역', '행사운영'),
+    ('스타트업 지원사업 만족도조사 용역(재공고)', '연구용역'),
+    ('벤처 지원사업 성장전략 컨설팅 용역', '컨설팅'),
+    ('사업화 지원사업 홍보 영상 제작 용역', '콘텐츠개발'),
+    ('예비관광벤처 지원사업 역량강화 교육 운영 대행', '교육운영'),
+    ('스타트업 지원사업 전시 공간 위탁 운영', '시설운영'),
+    ('벤처 지원사업 운영 대행 용역 입찰공고', '사업운영'),
+    ('벤처 지원 사업 및 관광기업 교류주간 운영 대행', '사업운영'),
+])
+def test_grant_service_follows_the_procured_work(title, expected):
+    without_grant = title.replace('지원사업', '').replace('지원 사업', '')
+    for subject in (without_grant, title):
+        tender = SimpleNamespace(title=subject, agency='조달청')
+        assert scoring.business_type(tender)[0] == expected, subject
+
+
+@pytest.mark.parametrize('title,expected,control', [
+    ('컨설팅 지원사업 운영 용역', '사업운영', '컨설팅'),
+    ('창작물 제작 지원사업 성과평가 용역', '콘텐츠개발', '연구용역'),
+    ('벤처 지원사업 위탁 용역', '사업운영', '기타'),
+    ('벤처 지원사업 운영사 선정', '사업운영', '기타'),
+    ('스타트업 지원사업 홍보 용역 제안서 접수 공고', '지원사업 신청', '기타'),
+    ('벤처 지원사업 성과 홍보 용역', '지원사업 신청', '기타'),
+    ('사업화 지원사업 주관사 관리 용역', '지원사업 신청', '기타'),
+    ('벤처 지원사업 및 시장 조사 평가 용역', '지원사업 신청', '기타'),
+    ('예비관광벤처 지원사업 스타트업 대상 용역', '지원사업 신청', '기타'),
+])
+def test_grant_keeps_existing_type_when_removing_its_name_changes_the_work(title, expected, control):
+    assert scoring.business_type(SimpleNamespace(title=title, agency='조달청'))[0] == expected
+    without_grant = title.replace('지원사업', '')
+    assert scoring.business_type(SimpleNamespace(title=without_grant, agency='조달청'))[0] == control
+
+
+@pytest.mark.parametrize('program', ['예비관광벤처', '사업화', '스타트업', '투자 유치'])
+@pytest.mark.parametrize('call', [
+    '참여기업 모집', '시행 공고', '모집 공고', '신청 공고', '접수 공고', '주관기관 모집 공고', '참여자 추가 모집',
+])
+def test_grant_calls_keep_application_type(program, call):
+    tender = SimpleNamespace(title=f'{program} 지원사업 {call}', agency='조달청')
+    assert scoring.business_type(tender)[0] == '지원사업 신청'
+
+
+@pytest.mark.parametrize('title,expected', [
+    ('지원사업 주관기관 모집 공고', '기타'),
+    ('중소기업 지원사업 주관기관 모집 공고', '기타'),
+    ('콘텐츠 제작 지원사업 주관기관 모집 공고', '콘텐츠개발'),
+    ('소기업 해외진출 지원사업 모집 공고', '기타'),
+    ('해외 마케팅 용역 벤처 지원사업 모집 공고', '지원사업 신청'),
+    ('운영대행 분야 벤처 지원사업 주관기관 모집 공고', '지원사업 신청'),
+    ('벤처 지원사업 홍보 용역 참여기업 모집', '지원사업 신청'),
+    ('벤처 지원사업 위탁운영 분야 참여자 추가 모집', '지원사업 신청'),
+    ('벤처 지원사업 디자인 용역 지원기업 모집', '지원사업 신청'),
+    ('벤처 지원사업 참여기업 모집 공고(디자인 용역 비용 지원)', '지원사업 신청'),
+    ('예비관광벤처 지원사업 및 관광기업 이음주간 운영 대행 안내', '사업운영'),
+    ('스타트업 지원사업 참여기업 모집 대행 및 성과평가 용역', '연구용역'),
+    ('스타트업 지원 사업 참여 기업 모집 위탁 용역', '지원사업 신청'),
+    ('벤처 지원사업 컨설팅 용역업체 선정', '사업운영'),
+    ('홍보 영상 지원사업 제작 용역', '기타'),
+    ('벤처 지원사업 용역업체 선정 결과 공고', '기타'),
+    ('벤처 지원사업 교구 구매 용역', '기타'),
+])
+def test_grant_service_requires_a_procurement_after_the_program(title, expected):
+    assert scoring.business_type(SimpleNamespace(title=title, agency='조달청'))[0] == expected
+
+
 @pytest.mark.parametrize('subject,expected', [
     ('방과후·돌봄', '사업운영'),
     ('방과후, 맞춤형', '사업운영'),
@@ -341,10 +443,47 @@ def test_business_title(title, expected, removed):
     ('초등돌봄·교육 맞춤형 및 선택형', '교육운영'),
     ('학생 역량강화', '교육운영'),
 ])
-@pytest.mark.parametrize('contract', ['운영 용역', '용역', '위탁', '업체 위탁', '용역 선정', '위탁 운영업체 선정'])
+@pytest.mark.parametrize('contract', [
+    '운영 용역', '용역', '위탁', '업체 위탁', '용역 선정', '위탁 운영업체 선정',
+    '외부업체 위탁', '외부 위탁', '위탁 용역', '민간위탁',
+])
 def test_program_contract_keeps_operation_type(subject, expected, contract):
     tender = SimpleNamespace(title=f'{subject} 프로그램 {contract}', agency='조달청')
     assert scoring.business_type(tender)[0] == expected
+
+
+@pytest.mark.parametrize('subject', [
+    '신문 스크랩', '편입학 전형 서류평가', '자동검색', '급여 정산', 'ERP', '소프트웨어',
+])
+@pytest.mark.parametrize('contract,expected', [
+    ('외부업체 위탁 용역', '기타'), ('외부 위탁', '기타'),
+    ('위탁 용역', '사업운영'), ('민간위탁', '사업운영'),
+])
+def test_outsourced_software_keeps_original_type(subject, contract, expected):
+    tender = SimpleNamespace(title=f'{subject} 프로그램 {contract}', agency='조달청')
+    assert scoring.business_type(tender)[0] == expected
+
+
+@pytest.mark.parametrize('title,expected', [
+    ('서울초등학교 피아노 프로그램 외부업체 위탁', '사업운영'),
+    ('방과후 SW 프로그램 외부 업체 위탁 사전규격 공개', '사업운영'),
+    ('늘봄 출결 관리 프로그램 외부위탁', '사업운영'),
+    ('소프트웨어 체험 프로그램 위탁용역', '사업운영'),
+    ('비교과 수강신청 프로그램 민간 위탁', '사업운영'),
+    ('청소년 문화 프로그램 외부위탁 제안서 평가 공고', '사업운영'),
+    ('방과후 프로그램 외부업체 위탁 강사 모집', '기타'),
+    ('늘봄 프로그램 외부 위탁 및 교재 구매', '기타'),
+    ('프로그램 외부업체 위탁 선정 결과', '기타'),
+    ('학사관리 프로그램 외부 위탁 유지보수 용역', '유지관리'),
+    ('신문 스크랩 프로그램 외부업체 위탁 운영', '사업운영'),
+    ('ERP 프로그램 외부 위탁 운영 용역', '사업운영'),
+    ('전산망 프로그램 위탁 용역', '사업운영'),
+    ('학교 ERP 프로그램 외부업체 위탁', '기타'),
+    ('도면 변환 프로그램 외부업체 위탁', '기타'),
+    ('프로그램 민간위탁 및 라이선스 공급', '기타'),
+])
+def test_program_outsourcing_context(title, expected):
+    assert scoring.business_type(SimpleNamespace(title=title, agency='조달청'))[0] == expected
 
 
 @pytest.mark.parametrize('title', [

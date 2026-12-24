@@ -590,15 +590,20 @@ _RESEARCH = re.compile(
     r'설문조사|만족도조사|실태(?:조사|분석)|타당성(?:검토|조사|분석|평가|용역)|성과(?:분석|평가)|학술용역')
 # 분야 낱말보다 신청자·수행자 구분을 먼저 본다. 모집 대행과 수요조사 용역은 발주다.
 _PROVIDER = re.compile(r'(?:수행기관|운영기관|위탁기관|수탁기관|용역업체)(?:공개|추가|재)?(?:모집|선정|공모)')
-_APPLICANT = re.compile(
+_GRANT_SERVICE = re.compile(r'용역|운영대행|위탁운영|(?:수행기관|운영기관|운영사)선정|대행(?:입찰|재?공고|$)')
+_RECRUIT_APPLICANTS = (
     r'(?:참가팀|참가자|참여자|참여기업|수요기업|신입생|수강생|교육생|훈련생|수혜기업|지원기업)'
-    r'(?:수시|추가|상시|공개|재|\d+차)*(?:모집|선발)|'
+    r'(?:수시|추가|상시|공개|재|\d+차)*(?:모집|선발)')
+_GRANT_CALL = re.compile(rf'^(?:시행|모집|신청|접수)공고|(?:{_RECRUIT_APPLICANTS}|주관기관모집)(?!대행|위탁)')
+_APPLICANT = re.compile(
+    rf'{_RECRUIT_APPLICANTS}|'
     r'(?:보조금|지원사업|지원금)(?:지원)?(?:사업)?(?:추가|재)?(?:공모(?!전)|신청)|'
     r'지원사업$|(?:컨설팅지원사업|교육지원사업|수요조사|안내)(?:(?:재|수정|변경)?공고)?[」』”’]*$')
 _NON_TRAINING = re.compile(r'이동(?:및)?체류지원|설계도서(?:검토|검증)')
 _EXCHANGE_EVENT = re.compile(r'(?:성과)?교류회.{0,16}(?:기획|운영|대행|개최)')
 _OPERATIONS = re.compile(r'운영용역|운영대행|사무국운영|전문기관운영')
 _PROGRAM_CONTRACT = re.compile(r'프로그램(?:용역|업체위탁)')
+_EXTERNAL_PROGRAM_CONTRACT = re.compile(r'프로그램외부(?:업체)?위탁')
 _PROGRAM_NON_SERVICE = re.compile(r'모집|공모|선발|위촉|공급|라이센스')
 _PROGRAM_SOFTWARE = re.compile(
     r'스크랩|검색|자동|전산|평가|심사|채점|관리|회계|급여|백신|보안|통계|분석|설계|CAD|ERP|SW|'
@@ -609,9 +614,19 @@ _RURAL_DEVELOPMENT = re.compile(r'기초생활거점조성|권역단위거점개
 _SECURITY_OPERATIONS = re.compile(r'사이버보안관제센터운영(?:용역)?$')
 
 
+def _is_grant_service(text):
+    # 사업명 앞의 용역 표현이나 발주 분야의 참여기업 모집에는 적용하지 않는다.
+    _, grant, work = text.rpartition('지원사업')
+    return bool(grant and _GRANT_SERVICE.search(work) and not _GRANT_CALL.search(work))
+
+
 def _is_program_contract(text):
     contract = _PROGRAM_CONTRACT.search(text)
-    if not contract or _IT_WORK.search(text) or _PROGRAM_NON_SERVICE.search(text):
+    if not contract:
+        contract = _EXTERNAL_PROGRAM_CONTRACT.search(text)
+        if not contract or not (_PROGRAM_ACTIVITY.search(text) or re.search(r'학교|청소년', text)):
+            return False
+    if _IT_WORK.search(text) or _PROGRAM_NON_SERVICE.search(text):
         return False
     # 발주 뒤의 수강신청 안내·소프트웨어는 기존대로 제외한다.
     suffix = text[contract.end():]
@@ -642,17 +657,28 @@ def _detect_business_type(title, rules=DEFAULT_RULES, agency=None, demand_agency
         return '기타', 0
     title = title_subject(title, agency, demand_agency)
     text = _COMPACT.sub('', title)
+    name = _classify_subject(title, text)
+    # ‘사업 위탁’, ‘제작지원사업’ 등 원문의 과업 단서는 보존한다.
+    # 신청으로 판정된 발주만 신청 규칙을 건너뛰고, 수행 유형이 확인될 때만 바꾼다.
+    if name == '지원사업 신청' and _is_grant_service(text):
+        service = _classify_subject(title, text, grant_service=True)
+        if service != '기타':
+            name = service
+    return name, _TYPE_POINTS.get(name, 0)
+
+
+def _classify_subject(title, text, *, grant_service=False):
     provider = _PROVIDER.search(text)
     if not provider:
         if classify_notice(title) == '채용' or _NON_TRAINING.search(text):
-            return '기타', 0
-        if ((_APPLICANT.search(text) or PROJECT_CALL.search(text))
+            return '기타'
+        if (not grant_service and (_APPLICANT.search(text) or PROJECT_CALL.search(text))
                 and not re.search(r'용역|입찰|모집대행|모집위탁|사업자선정', text)):
-            return '지원사업 신청', _TYPE_POINTS['지원사업 신청']
+            return '지원사업 신청'
     if _EXCHANGE_EVENT.search(text):
-        return '행사운영', _TYPE_POINTS['행사운영']
+        return '행사운영'
     if _SECURITY_OPERATIONS.search(text):
-        return '사업운영', _TYPE_POINTS['사업운영']
+        return '사업운영'
     # ‘전문교육 (… 과정) 사업’의 과정명은 교육 주제다. 괄호 밖의 실제 과업은 그대로 검사한다.
     if course := _COURSE_PROJECT.search(title):
         title = title[:course.start()] + '전문교육'
@@ -660,7 +686,7 @@ def _detect_business_type(title, rules=DEFAULT_RULES, agency=None, demand_agency
     name = '기타'
     infrastructure = _INFRASTRUCTURE_WORK.search(text)
     for category, _, patterns in _BUSINESS_TYPE_CATEGORIES:
-        if category == '교육운영' and infrastructure:
+        if (category == '교육운영' and infrastructure) or (category == '지원사업 신청' and grant_service):
             continue
         if any(p in title for p in patterns):
             name = category
@@ -668,7 +694,7 @@ def _detect_business_type(title, rules=DEFAULT_RULES, agency=None, demand_agency
     physical = _PHYSICAL.search(text)
     if name == '기타':
         for category, patterns in _COMPACT_TYPES:
-            if category == '교육운영' and infrastructure:
+            if (category == '교육운영' and infrastructure) or (category == '지원사업 신청' and grant_service):
                 continue
             if (not physical or category == '유지관리') and any(p in text for p in patterns):
                 name = category
@@ -682,7 +708,7 @@ def _detect_business_type(title, rules=DEFAULT_RULES, agency=None, demand_agency
             name = '콘텐츠개발'
         # 농어촌 개발의 역량강화는 사업 수행이다. ‘거점’과 ‘역량강화’ 보완보다 먼저 본다.
         elif education and not physical and not infrastructure and _is_rural_capacity_work(text):
-            return '사업운영', _TYPE_POINTS['사업운영']
+            return '사업운영'
     if name in ('기타', '사업운영'):
         if _ENTRUST.search(text) and _FACILITY.search(text):
             name = '시설운영'
@@ -701,7 +727,7 @@ def _detect_business_type(title, rules=DEFAULT_RULES, agency=None, demand_agency
             name = '사업운영'
     if provider and not infrastructure and name in ('기타', '지원사업 신청'):
         name = '사업운영'
-    return name, _TYPE_POINTS.get(name, 0)
+    return name
 
 
 def business_type(tender, rules=DEFAULT_RULES):
