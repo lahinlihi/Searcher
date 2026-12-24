@@ -8,6 +8,13 @@ import json
 bp = Blueprint('filters', __name__)
 
 
+def _valid_type_filter(data):
+    from routes.tenders import BUSINESS_TYPES
+    types = data.get('business_types', [])
+    return (isinstance(types, list) and all(t in BUSINESS_TYPES for t in types)
+            and isinstance(data.get('include_goods', False), bool))
+
+
 @bp.route('/api/filters', methods=['GET', 'POST'])
 @login_required
 def api_filters():
@@ -20,6 +27,8 @@ def api_filters():
         try:
             data = request.json
 
+            if not _valid_type_filter(data):
+                return jsonify(error='사업 유형과 물품·공사 포함 여부를 확인하세요.'), 400
             # 기본 필터로 설정하는 경우, 해당 사용자의 다른 필터 기본값 해제
             if data.get('is_default'):
                 Filter.query.filter_by(user_id=g.user.id).update({'is_default': False})
@@ -32,6 +41,8 @@ def api_filters():
                 exclude_keywords=json.dumps(data.get('exclude_keywords', [])),
                 regions=json.dumps(data.get('regions', [])),
                 categories=json.dumps(data.get('categories', [])),
+                business_types=json.dumps(data.get('business_types', [])),
+                include_goods=data.get('include_goods', False),
                 min_price=data.get('min_price'),
                 max_price=data.get('max_price'),
                 days_before_deadline=data.get('days_before_deadline'),
@@ -63,6 +74,13 @@ def api_filter_detail(filter_id):
     if request.method == 'PUT':
         try:
             data = request.json
+
+            if not _valid_type_filter(data):
+                return jsonify(error='사업 유형과 물품·공사 포함 여부를 확인하세요.'), 400
+            if 'business_types' in data:
+                filter_obj.business_types = json.dumps(data['business_types'])
+            if 'include_goods' in data:
+                filter_obj.include_goods = data['include_goods']
 
             # 기본 필터로 설정하는 경우, 본인의 다른 필터만 기본값 해제
             # (user_id 조건이 없으면 모든 사용자의 기본 필터가 풀린다)

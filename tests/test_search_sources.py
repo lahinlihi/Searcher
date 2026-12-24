@@ -100,7 +100,8 @@ def test_existing_cross_posts_show_second_source(search,make_tender):
     make_tender(source_site='알리오 공공기관 입찰공고',deadline_date=at,agency='가공사',
                 title='안전 점검',url='https://www.alio.go.kr/occasional/bidDtl.do?seq=573')
     make_tender(deadline_date=at,agency='가공사',title='안전 점검',url='https://www.g2b.go.kr/')
-    item, = search()
+    assert search() == []  # 안전 점검은 기본 검색에서 제외한다.
+    item, = search(include_goods=1)
     assert len(item['other_sources'])==1
     assert item['source_site']!=item['other_sources'][0]['source_site']
 

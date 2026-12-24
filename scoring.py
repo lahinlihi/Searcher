@@ -1,4 +1,6 @@
 from database import UserPreference
+from goods_rules import DEFAULT_RULES, title_subject
+from notice_kinds import classify_notice
 from datetime import datetime, timedelta
 from functools import lru_cache
 import json
@@ -126,7 +128,7 @@ _BUSINESS_TYPE_CATEGORIES = [
         '연수 기관 선정', '교육운영 위탁',
         # 평생학습·러닝 그라운드·학습공간 운영
         '평생학습 운영', '평생학습운영', '평생교육 운영', '평생교육운영',
-        '평생학습', '평생교육원',
+        '평생학습',
         '러닝 그라운드', '러닝그라운드', '학습 공간 운영', '학습공간 운영',
         '학습센터 운영', '학습지원 운영',
         # 인력양성·인재육성 (기타채널: 과기정통부·NIA·정보통신산업진흥원 등)
@@ -153,9 +155,6 @@ _BUSINESS_TYPE_CATEGORIES = [
         '시설물 관리', '시설물관리',
         '센터 위탁', '시설 위탁', '공간 위탁',
         '센터 수탁', '시설 수탁', '센터 위탁운영',
-        '운영 위탁', '위탁 운영',
-        # 지원사업 위탁 운영 (교육/행사 아닌 일반 사업 운영)
-        '사업 위탁', '프로그램 위탁',
     ]),
     ('콘텐츠개발', 35, [
         # 콘텐츠/교재/커리큘럼 개발·제작 (콘텐츠/컨텐츠 두 표기 모두 지원)
@@ -241,6 +240,7 @@ _BUSINESS_TYPE_CATEGORIES = [
         '운영지원기관', '운영 지원 기관',
         # 사업지원단·추진단 운영
         '사업지원단', '추진단 운영', '사업 추진단',
+        '운영 위탁', '위탁 운영', '사업 위탁', '프로그램 위탁',
     ]),
     ('지원사업 신청', 5, [
         # 교육생·수강생 모집 (우리가 수혜 대상인 경우)
@@ -529,19 +529,96 @@ def _keyword_match_weight(keyword, title):
     return 0.5  # 복합어 중간 (예: 취업지원센터 → 지원)
 
 
-@lru_cache(maxsize=16_384)
-def _detect_business_type(title):
-    """복합 패턴 기반 사업 유형 감지 → (유형명, 원점수) 반환"""
-    for type_name, score, patterns in _BUSINESS_TYPE_CATEGORIES:
-        for pattern in patterns:
-            if pattern in title:
-                return type_name, score
-    # 기존 유형이 모두 빗나간 제목만 교육운영으로 보완한다 (제품 계약서 21절).
-    if ('직무교육기관 운영' in title or '교육과정 위탁운영' in title
-            or ('교육훈련' in title and '위탁운영' in title)):
-        return next((name, score) for name, score, _ in _BUSINESS_TYPE_CATEGORIES if name == '교육운영')
-    return '기타', 0
+_TYPE_POINTS = {name: score for name, score, _ in _BUSINESS_TYPE_CATEGORIES}
+_COMPACT = re.compile(r'[\s·ㆍ,()\[\]「」『』<>/~\-]+')
+_COMPACT_TYPES = tuple((name, tuple(dict.fromkeys(_COMPACT.sub('', p) for p in patterns)))
+                       for name, _, patterns in _BUSINESS_TYPE_CATEGORIES)
+_FACILITY = re.compile(
+    r'센터|시설|공간|거점|회관|도서관|체육관|수영장|복지관|어린이집|주차장|청사|박물관|미술관|'
+    r'휴양림|캠핑장|기숙사|식당|매점|카페|쉼터|놀이터|공원|수련관|경기장|문화관|전시관|야영장|휴게소')
+_ENTRUST = re.compile(r'운영위탁|위탁운영|사업위탁|프로그램위탁|민간위탁|수탁(?:자|기관|단체|법인)(?:모집|선정|공모)')
+_EDUCATION = re.compile(
+    r'교육(?!전산망|정책|행정|청|지원청|부|원|대학교|시설|환경|정보|감|재정|통계|과정평가원|용품|장비|문화회관|'
+    r'관|센터|지원센터|신문|플랫폼)|'
+    r'연수(?!구|원|행정|휴양시설)|훈련|아카데미|강좌|강의|캠프|워크숍|워크샵|역량강화|역량개발|리더십|(?<!다)양성|'
+    r'(?<!제조)(?<!처리)과정(?!평가원)')
+# 시스템명·약어가 중간에 들어가도 구축·유지 과업은 ‘평생학습’, ‘인재양성’보다 우선한다.
+_INFRASTRUCTURE_WORK = re.compile(
+    r'(?:시스템|플랫폼|포털|홈페이지|전산장비).{0,16}(?:구축|유지보수|유지관리|고도화)|시설유지(?:보수|관리)')
+# 통신·장비가 교육 주제인 명시적 ‘실습교육 위탁’ 등은 보존하고 보완 판정만 제한한다.
+_TRAINING_IT = re.compile(r'전산망|통신|회선|통화|소프트웨어|전산사무기기|정보화전략계획|플랫폼.{0,16}운영')
+_CONTENT_WORK = re.compile(
+    r'(?:콘텐츠|컨텐츠|교재|영상(?:기록)?|이러닝(?:과정)?|커리큘럼|강의보조자료|전자저작물)'
+    r'(?:기획(?:및)?)?(?:개발|제작)|'
+    r'(?<!제조)(?<!처리)과정개발(?!지원사업)')
+_EVALUATION = re.compile(r'(?:평가용역|(?:성과분석|실태조사)(?:용역)?)(?:긴급|입찰|재?공고)*$')
+_DELIVERY = re.compile(r'운영|위탁|용역|대행|수행')
+_PHYSICAL = re.compile(
+    r'청소(?!년)|폐기물|시설관리|시설물|감리|실시설계|설계용역|공사|구매|구입|납품|임차|임대|렌탈|'
+    r'(?<!메타)버스|차량|급식|식재료|세탁|보험|방역|소독|통학|통근|인쇄|관제|유지보수|유지관리|'
+    r'수학여행|교육여행|위탁여행|수련활동|체험학습|졸업앨범|교복|기자재|물품|장비|설치|정비|점검|측량|조경|숙박|'
+    r'항공권|운송|운반|배송|수질검사|관로|전지훈련|동계훈련|하계훈련|소방훈련|제조과정|처리과정|'
+    r'시스템(?:위탁|운영|고도화|구축)|플랫폼(?:구축|고도화)|(?:소식지|뉴스)제작|홈페이지|보안관제|서버|네트워크|라이선스|'
+    r'지장물|현지조사|정밀조사|지반조사|안전진단|검진|경비용역|건설사업관리|관급자재')
+_EVENT = re.compile(
+    r'(?:축제|행사|박람회|페스티벌|기념식|시상식|포럼|세미나|컨퍼런스|콘서트|경진대회|한마당|'
+    r'발표회|설명회|토론회|심포지엄).{0,14}(?:용역|대행|운영|개최|기획)')
+_RESEARCH = re.compile(
+    r'연구(?:(?:용역|과제|사업)?(?:입찰|공고|$))|(?:계획|전략|방안|로드맵|비전|모델)수립(?:용역|입찰|공고|$)|'
+    r'설문조사|만족도조사|실태(?:조사|분석)|타당성(?:검토|조사|분석|평가|용역)|성과(?:분석|평가)|학술용역')
+_OPERATIONS = re.compile(r'운영용역|운영대행|사무국운영|전문기관운영')
 
+
+@lru_cache(maxsize=16_384)
+def _detect_business_type(title, rules=DEFAULT_RULES, agency=None, demand_agency=None):
+    """기관명을 뺀 제목에 회사 규칙을 먼저 적용한다. 키워드 점수용 정제와 분리한다."""
+    if not title or rules.reason(title, agency, demand_agency):
+        return '기타', 0
+    title = title_subject(title, agency, demand_agency)
+    text = _COMPACT.sub('', title)
+    name = '기타'
+    infrastructure = _INFRASTRUCTURE_WORK.search(text)
+    for category, _, patterns in _BUSINESS_TYPE_CATEGORIES:
+        if category == '교육운영' and infrastructure:
+            continue
+        if any(p in title for p in patterns):
+            name = category
+            break
+    physical = _PHYSICAL.search(text)
+    if name == '기타':
+        for category, patterns in _COMPACT_TYPES:
+            if category == '교육운영' and infrastructure:
+                continue
+            if (not physical or category == '유지관리') and any(p in text for p in patterns):
+                name = category
+                break
+    # ‘인재양성’, ‘교육 사업’ 등 사전 일치보다 실제 납품물과 평가 과업을 우선한다.
+    education = name == '교육운영' or _EDUCATION.search(text)
+    if name in ('교육운영', '사업운영', '기타'):
+        if education and _EVALUATION.search(text):
+            name = '연구용역'
+        elif _CONTENT_WORK.search(text) and classify_notice(title) != '결과':
+            name = '콘텐츠개발'
+    if name in ('기타', '사업운영'):
+        if _ENTRUST.search(text) and _FACILITY.search(text):
+            name = '시설운영'
+        elif (education and not physical and not infrastructure and not _TRAINING_IT.search(text)
+              and _DELIVERY.search(text)):
+            name = '교육운영'
+        elif not physical and _EVENT.search(text):
+            name = '행사운영'
+        elif name == '기타' and _RESEARCH.search(text) and (not physical or text.endswith('연구')):
+            name = '연구용역'
+        elif name == '기타' and not physical and (_ENTRUST.search(text) or _OPERATIONS.search(text)):
+            name = '사업운영'
+    return name, _TYPE_POINTS.get(name, 0)
+
+
+def business_type(tender, rules=DEFAULT_RULES):
+    """검색, 점수, 내보내기, 입찰동향에서 공통 사용한다."""
+    if not tender.title or getattr(tender, 'status', None) == '결과공고' or is_excluded(tender):
+        return '기타', 0
+    return _detect_business_type(tender.title, rules, tender.agency, getattr(tender, 'demand_agency', None))
 
 
 def is_excluded(tender):
@@ -579,7 +656,7 @@ def explain_keywords(tender, include_keywords, core_keywords=None):
 
 
 def _score_and_type(tender, include_keywords, type_weights=None, agency_weights=None, core_keywords=None,
-                    embed_sim=None, *, matches=None):
+                    embed_sim=None, *, matches=None, rules=DEFAULT_RULES):
     """
     적합도 점수(소수점 1자리, 최대 100.0점) + 사업 유형 계산
 
@@ -636,7 +713,7 @@ def _score_and_type(tender, include_keywords, type_weights=None, agency_weights=
         keyword_score = round(keyword_score * 0.6 + embed_kw * 0.4, 1)
 
     # ── 사업 유형 점수 ───────────────────────────────────────────────────
-    type_name, raw_type_score = _detect_business_type(cleaned)
+    type_name, raw_type_score = business_type(tender, rules)
     if type_name == '기타':
         type_score = 0.0
     else:

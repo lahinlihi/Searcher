@@ -1,12 +1,95 @@
 from flask import Blueprint, request, jsonify, g, current_app
 from access import company_users
 from database import db, UserPreference, UserPreferenceHistory
-from decorators import legacy_staff_required, login_required, admin_required, site_write_required
+from decorators import legacy_staff_required, login_required, admin_required, moderator_required, site_write_required
 from settings_manager import settings_manager
 from email_notifier import email_notifier, EmailNotifier
 import json
 
 bp = Blueprint('settings_bp', __name__)
+
+
+def _goods_change(rules):
+    from goods_rules import DEFAULT_RULES, compact, rules_for_words
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise ValueError('변경할 목록을 확인하세요.')
+    action = data.get('action')
+    key = data.get('list')
+    if action == 'reset':
+        if key is None:
+            return DEFAULT_RULES
+        if key not in ('words', 'exceptions'):
+            raise ValueError('목록을 확인하세요.')
+        return rules_for_words(**{**rules.as_dict(), key: DEFAULT_RULES.as_dict()[key]})
+    word = data.get('word')
+    if (key not in ('words', 'exceptions') or action not in ('add', 'remove')
+            or not isinstance(word, str) or not 1 <= len(word.strip()) <= 60):
+        raise ValueError('목록과 낱말(1~60자)을 확인하세요.')
+    word = ' '.join(word.split())
+    values = list(rules.as_dict()[key])
+    existing = next((v for v in values if compact(v) == compact(word)), None)
+    if action == 'add':
+        if existing:
+            raise ValueError('이미 등록된 낱말입니다.')
+        # 지웠던 기본어를 다시 추가할 때도 같은 문맥 규칙을 복원한다.
+        word = next((v for v in DEFAULT_RULES.as_dict()[key] if compact(v) == compact(word)), word)
+        values.append(word)
+    elif existing:
+        values.remove(existing)
+    else:
+        raise ValueError('이미 지운 낱말입니다.')
+    return rules_for_words(**{**rules.as_dict(), key: tuple(values)})
+
+
+@bp.get('/api/settings/goods')
+@moderator_required
+def goods_settings():
+    from goods_rules import load_rules
+    return jsonify(load_rules(g.user.id).as_dict())
+
+
+@bp.post('/api/settings/goods/preview')
+@moderator_required
+def preview_goods():
+    from datetime import datetime, timedelta
+    from goods_rules import load_rules, population_sql
+    current = load_rules(g.user.id)
+    try:
+        changed = _goods_change(current)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    now = datetime.now()
+    rows = db.session.connection().exec_driver_sql(population_sql(), (str(now), str(now - timedelta(days=30))))
+    hidden = restored = 0
+    examples = []
+    for _, title, agency, demand, _ in rows:
+        before = bool(current.reason(title, agency, demand))
+        after = bool(changed.reason(title, agency, demand))
+        if before != after:
+            hidden += int(after)
+            restored += int(before)
+            if len(examples) < 10:
+                examples.append(title)
+    return jsonify(count=hidden + restored, hidden=hidden, restored=restored, examples=examples)
+
+
+@bp.post('/api/settings/goods')
+@moderator_required
+def save_goods():
+    from access import sharing_scope, can_write, resolve_scope
+    from database import GoodsRuleSetting
+    from goods_rules import load_rules, rule_delta, scope_key
+    scope = sharing_scope(g.user.id)
+    if not scope.legacy and not can_write(resolve_scope(g.user)):
+        return jsonify(error='이 회사의 설정을 변경할 수 없습니다.'), 403
+    try:
+        changed = _goods_change(load_rules(g.user.id))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    db.session.merge(GoodsRuleSetting(scope_key=scope_key(scope), delta=rule_delta(changed)))
+    db.session.commit()
+    return jsonify(load_rules(g.user.id).as_dict())
 
 
 @bp.route('/api/supported-crawlers', methods=['GET'])

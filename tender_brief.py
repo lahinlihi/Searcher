@@ -22,6 +22,7 @@
 import argparse
 import json
 import sqlite3
+from goods_rules import DEFAULT_RULES, load_rules
 import os
 import sys
 import time
@@ -248,12 +249,14 @@ def candidates(conn, preset, days=3, limit=1500):
     status·announced_date 는 구분 판정과 점수 계산에 쓴다.
     """
     where, params = _where(preset, days)
+    rules = load_rules(conn=conn, newsletter=True)
+    conn.create_function('brief_goods', 3, rules.reason, deterministic=True)
     return conn.execute(
         f"""SELECT id, title, agency, demand_agency, source_site, status,
                    estimated_price, announced_date, deadline_date, url,
                    created_at
             FROM tenders
-            WHERE {where} AND is_duplicate = 0
+            WHERE {where} AND is_duplicate = 0 AND brief_goods(title, agency, demand_agency) IS NULL
             ORDER BY id DESC
             LIMIT ?""", params + [limit]).fetchall()
 
@@ -318,14 +321,15 @@ def score_rows(rows, cfg, use_embedding=True):
     import scoring
     objs = [_Row(r) for r in rows]
     kws = cfg['include_keywords']
-    if not kws or not objs:
-        return {}
+    rules = cfg.get('goods_rules', DEFAULT_RULES)
+    if not kws:
+        return {o.id: (0.0, scoring.business_type(o, rules)[0]) for o in objs}
 
     tmax = relevance.type_max(cfg['type_weights'])
     out = {}
     for o in objs:
         _, type_name, kw, ty, _ = scoring._score_and_type(
-            o, kws, cfg['type_weights'], None, cfg['core_keywords'])
+            o, kws, cfg['type_weights'], None, cfg['core_keywords'], rules=rules)
         if type_name == '결과공고' or (kw == 0 and ty == 0):
             out[o.id] = (0.0, type_name)
             continue
@@ -499,6 +503,7 @@ def preview(conn, preset=None, days=3, classify_missing=False, api_key=None, ful
             cls_map[c['tender_id']] = (c['class'], c['hr_related'])
 
     cfg = scoring_config(conn, preset)
+    cfg['goods_rules'] = load_rules(conn=conn, newsletter=True)
     scores = score_rows(rows, cfg, preset.get('use_embedding', True))
 
     wanted = set(preset.get('classes') or [])
@@ -697,15 +702,19 @@ def build_section_cached(conn, force=False):
     conn.executescript(SNAPSHOT_SCHEMA)
     now = datetime.now(KST)
     today = now.strftime('%Y-%m-%d')
+    # 설정 변경 직전 시작한 예약 작업이 뒤늦게 기록해도 이전 판정은 다시 쓰지 않는다.
+    rules = load_rules(conn=conn, newsletter=True)
+    rule_key = [list(rules.words), list(rules.exceptions)]
     if not force:
         row = conn.execute(
             'SELECT payload, created_at FROM brief_snapshots WHERE snap_date=?',
             (today,)).fetchone()
         if row and row[1][:19].replace('T', ' ') >= _last_crawl_done(conn):
             d = json.loads(row[0])
-            d['computed_at'] = row[1]
-            d['cached'] = True
-            return d
+            if d.pop('_goods_rules', None) == rule_key:
+                d['computed_at'] = row[1]
+                d['cached'] = True
+                return d
 
     tb = build_section(conn)
     created = now.isoformat(timespec='seconds')
@@ -718,7 +727,7 @@ def build_section_cached(conn, force=False):
            VALUES (?,?,?)
            ON CONFLICT(snap_date) DO UPDATE SET
              payload=excluded.payload, created_at=excluded.created_at""",
-        (today, json.dumps(tb, ensure_ascii=False, default=str), created))
+        (today, json.dumps(dict(tb, _goods_rules=rule_key), ensure_ascii=False, default=str), created))
     conn.execute('DELETE FROM brief_snapshots WHERE snap_date < ?', (today,))
     conn.commit()
     return out

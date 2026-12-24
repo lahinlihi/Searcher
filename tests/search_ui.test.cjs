@@ -28,7 +28,8 @@ async function openSearch(search = '') {
     async function fetch(url) {
         if (url === '/api/bookmarks/ids') return {json:async () => []};
         requests.push(new URL(url, 'http://test').searchParams);
-        return {json:async () => ({pages:1, total:0, tenders:[], business_type_counts:counts})};
+        return {json:async () => ({pages:1, total:0, tenders:[], business_type_counts:counts,
+            hidden_goods:requests.at(-1).get('include_goods') === '1' ? 0 : 12})};
     }
     const button = html.match(/onclick="([^"]+)"[^>]*>1억 이상<\/button>/);
     const api = new Function('document', 'window', 'fetch', 'event', source +
@@ -140,4 +141,20 @@ test('기존 포함 항목 여러 개를 다시 열면 모두 포함으로 표�
     await open(3);
     assert.equal(fields['modal-include-keywords'].value, 'AI 교육 + 운영');
     assert.equal(fields['modal-exclude-keywords'].value, '채용, 모집');
+});
+
+test('물품·공사 숨김 수와 보기, 주소 복원, 내보내기, 초기화가 같은 조건을 쓴다', async () => {
+    const ui = await openSearch('?page=2');
+    assert.equal(ui.elements['include-goods'].checked, false);
+    assert.equal(ui.elements['hidden-goods'].textContent, '물품·공사 12건 숨김 · 보기');
+    await ui.elements['hidden-goods'].click[0]();
+    assert.equal(ui.last().get('include_goods'), '1');
+    assert.equal(ui.last().get('page'), '1');
+    assert.equal(ui.elements['hidden-goods'].hidden, true);
+    const back = await openSearch(ui.location.search);
+    assert.equal(back.elements['include-goods'].checked, true);
+    back.exportExcel();
+    assert.match(back.location.href, /include_goods=1/);
+    back.resetFilters();
+    assert.equal(back.elements['include-goods'].checked, false);
 });

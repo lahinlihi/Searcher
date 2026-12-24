@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}물품·공사 설정 - HIGH-SEARCH{% endblock %}
+{% block content %}
+<section class="max-w-5xl mx-auto space-y-4">
+    <div>
+        <h1 class="text-xl font-bold text-gray-900">물품·공사 설정</h1>
+        <p class="mt-2 text-sm text-gray-600">
+            {% if sharing.legacy %}모든 회원{% else %}우리 회사 회원{% endif %}의 추천과 기본 검색에 함께 적용됩니다.
+            검색에서 ‘물품·공사 포함’을 켜면 숨긴 공고도 볼 수 있습니다. 개인 제외 키워드는 그대로 유지됩니다.
+        </p>
+    </div>
+    <p id="goods-status" role="status" class="text-sm text-blue-800">목록을 불러오는 중입니다.</p>
+    {% for key, title, hint, example in [
+        ('words', '제외 낱말', '기본 낱말은 공사명이나 계약 표현을 함께 봅니다. 직접 추가한 낱말은 기관명을 뺀 제목에 들어 있으면 숨깁니다.', '예시  승강기 점검'),
+        ('exceptions', '예외 낱말', '제목에 예외 낱말이 하나라도 있으면 제외 낱말과 겹쳐도 숨기지 않습니다.', '예시  직무연수')] %}
+    <section class="card" data-goods-list="{{ key }}" aria-labelledby="heading-{{ key }}">
+        <div class="card-body space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="card-title" id="heading-{{ key }}">{{ title }} <span data-size class="text-blue-700"></span></h2>
+                <button type="button" data-reset class="text-sm text-gray-600 underline">기본값 복원</button>
+            </div>
+            <p class="text-sm text-gray-600">{{ hint }} 낱말을 선택하면 삭제할 때 달라지는 공고를 확인할 수 있습니다.</p>
+            <div data-words class="flex flex-wrap gap-2"></div>
+            <form class="flex items-center gap-2">
+                <label for="add-{{ key }}" class="sr-only">{{ title }} 추가</label>
+                <input class="form-input min-w-0 flex-1" id="add-{{ key }}" placeholder="{{ example }}"
+                       autocomplete="off" maxlength="60" disabled>
+                <button type="submit" class="btn-primary shrink-0" disabled>추가 저장</button>
+            </form>
+            <div data-preview hidden class="bg-gray-50 rounded-lg p-4 text-sm">
+                <strong data-result aria-live="polite"></strong>
+                <p class="text-xs text-gray-500 mt-1">마감 전 또는 최근 30일 게시분 중 중복 표시를 제외한 공고 기준입니다. 최대 10건을 보여드립니다.</p>
+                <ol data-examples class="divide-y mt-2"></ol>
+                <div class="flex gap-2 mt-3">
+                    <button type="button" data-save class="btn-primary" hidden>저장</button>
+                    <button type="button" data-cancel class="btn-secondary">취소</button>
+                </div>
+            </div>
+        </div>
+    </section>
+    {% endfor %}
+</section>
+{% endblock %}
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/goods_settings.js') }}"></script>
+{% endblock %}

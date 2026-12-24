@@ -95,21 +95,23 @@ def api_cleanup_data():
 
 
 def _export_rows():
-    from routes.tenders import BUSINESS_TYPES, _apply_business_types, _apply_search_fields, _csv_arg
+    from goods_rules import load_rules
+    from routes.tenders import _apply_business_types, _apply_search_fields, _search_type_options
 
     kind = request.args.get('notice_kind', '')
     if kind and kind not in NOTICE_KINDS:
         raise ValueError('공고 유형을 확인하세요.')
-    selected = set(_csv_arg('business_types'))
-    if selected.difference(BUSINESS_TYPES):
-        raise ValueError('사업 유형을 확인하세요.')
+    selected, include_goods = _search_type_options()
     query = _export_kind_filter(_apply_search_fields(Tender.query), kind)
     rows = query.order_by(
         db.case((Tender.status == '사전규격', 1), else_=2),
         Tender.deadline_date.asc()
     ).all()
+    rules = load_rules(g.user.id)
     if selected:
-        rows, _ = _apply_business_types(rows, selected)
+        rows, _, _ = _apply_business_types(rows, selected, rules=rules, include_goods=include_goods)
+    elif not include_goods:
+        rows = [t for t in rows if not rules.match(t)]
     return [t.to_dict() for t in rows]
 
 

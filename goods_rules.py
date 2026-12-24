@@ -1,0 +1,183 @@
+"""회사별 물품·공사 제외 규칙. 제목 원문과 키워드 점수용 문자열은 변경하지 않는다."""
+from functools import lru_cache
+import json
+import re
+
+
+DEFAULT_WORDS = tuple(
+    '구매 구입 납품 제조 공사 감리 청소 폐기물 임차 렌탈 급식 버스 경비 방역 수질검사 보험 관급자재 '
+    '세탁 소독 운반 수거 시설관리 측량 지장물 배송 안전점검 안전진단 제설 예초 미화 건설사업관리 '
+    '건강검진 슬러지 분뇨 운송 준설'.split())
+DEFAULT_EXCEPTIONS = ('교육', '컨설팅', '연구')
+_NON_CONTRACT = re.compile(
+    r'기간제근로자|채용(?:공고|시험|서류|최종)|합격자|지원사업가입희망자|(?:평가|심사)위원.{0,14}(?:모집|공모)')
+_IT_AUDIT = re.compile(r'(?:정보화|시스템|소프트웨어|홈페이지|전산망|플랫폼).{0,30}감리')
+_AGENCY_PART = re.compile(r'[\s()（）\[\]【】]+')
+# 조달청 대리 발주 등에서 제목에만 남은 기관. '신축공사' 같은 공종은 지우지 않는다.
+_ORGANIZATION = re.compile(
+    r'(?:한국[가-힣]{0,15}|[가-힣]{1,8}(?:도시|교통|관광|개발|시설관리|항만)|[○〇O]{2,})공사'
+    r'|[가-힣]*(?:교육학술정보원|교육지원청|교육청|교육대학교|교육연수원|교육진흥원|교육개발원|'
+    r'교육부|교육원|연수원|연구원|연구소|연수구|보험공단|시설관리공단)(?![가-힣])'
+)
+# 일반적인 계약 끝맺음 외에는 각 낱말이 가리키는 작업 표현만 허용한다.
+_END = r'$|[^\w가-힣]|용역|입찰|전자입찰|공고|재공고|견적|수의계약|수의견적|연간단가계약|단가계약|계약|업체선정|사업자선정|및|위탁용역'
+_FOLLOW = {
+    '구매': '설치|제작|조건부입찰|단가|건$',
+    '구입': '설치|단가|건$',
+    '납품': '설치|단가',
+    '제조': '구매|납품|설치',
+    '공사': '실시설계|감리|폐기물|재해예방|안전점검|건설사업관리|기술지도|시공|설계용역|건설재해예방|기본및실시설계|원가물량산정',
+    '감리': '자모집|자지정|원배치|업자선정|업무|대행',
+    '청소': '서비스|관리|대행|위탁|업체|작업|인력|도급|경비|소독|미화|외부용역',
+    '폐기물': '처리|수집|운반|위탁|재활용|소각|매립|수거|중간처리|최종처리|민간위탁|민간처리',
+    '임차': '료단가|운행|사용|설치|운영|관리용역',
+    '렌탈': '세척서비스',
+    '급식': '위탁|일부위탁|공급|납품|운반|업체|운영|조리|제공|단가|구매|소위탁운영|부분위탁',
+    '버스': '임차|운행|운송|위탁|운영|대절|대여|차량|임대',
+    '경비': '위탁|시스템|서비스|인력|청소|관리|업체|도급|대행|운영용역|보안용역|경호용역|원용역',
+    '방역': '소독|서비스|대행|작업|위탁|관리용역',
+    '수질검사': '위탁|대행',
+    '보험': '가입|사선정|계약|료입찰|용역|입찰|운영용역',
+    '관급자재': '구매|제조|구입|납품|설치|제작',
+    '세탁': '물위탁|물처리|물세탁|물용역|위탁|서비스|물전량|물연간위탁|물관리위탁|처리업체|업무대행',
+    '소독': '방역|대행|위탁|작업|시설운영|긴급용역',
+    '운반': '처리|대행|위탁|민간대행|톤당단가|사업용역',
+    '수거': '운반|처리|대행|위탁',
+    '시설관리': '위탁|도급|대행|서비스|운영용역',
+    '측량': '조사|설계',
+    '지장물': '기본조사|조사용역|철거|이설|측량|등기본조사',
+    '배송': '위탁|대행|서비스|사업용역|을위한택배',
+    '안전점검': '수행기관|대행|위탁|관리대행|기술용역',
+    '안전진단': '기술용역|대행|건설엔지니어링',
+    '제설': '작업|장비|대행',
+    '미화': '관리|위탁|청소|경비|원용역',
+    '건설사업관리': '업무|기술인|건설엔지니어링|엔지니어링',
+    '건강검진': '위탁|기관선정',
+    '슬러지': '처리|운반|위탁|수집|재활용|대행처리|이송처리|민간위탁',
+    '분뇨': '처리|운반|위탁|수집|협잡물위탁|폐수처리',
+    '운송': '위탁|대행|서비스|계약|업무위탁',
+    '준설': '작업|공사|토운반|토처리|토위탁처리',
+}
+
+
+@lru_cache(maxsize=65_536)
+def title_subject(title, agency=None, demand_agency=None):
+    """발주·수요기관을 제거한다. 기관명밖에 없으면 빈 문자열을 유지한다."""
+    text = title or ''
+    for name in (agency, demand_agency):
+        if name:
+            text = text.replace(name, ' ')
+            for part in _AGENCY_PART.split(name):
+                if len(part) > 1:
+                    text = text.replace(part, ' ')
+    return _ORGANIZATION.sub(' ', text).strip()
+
+
+def compact(word):
+    return ''.join(word.split()).casefold()
+
+
+def _pattern(word):
+    literal = re.escape(compact(word))
+    if word not in DEFAULT_WORDS:
+        return literal
+    prefix = {'버스': '(?<!메타)', '경비': '(?<!여행)(?<!소요)'}.get(word, '')
+    suffix = _FOLLOW.get(word)
+    return prefix + literal + '(?=' + _END + ('|' + suffix if suffix else '') + ')'
+
+
+class RemovalRules:
+    """변경할 수 없는 낱말 묶음마다 한 번 컴파일한다. 캐시 키에 규칙 인스턴스가 들어간다."""
+
+    def __init__(self, words, exceptions):
+        self.words = words
+        self.exceptions = exceptions
+        self._exceptions = tuple(map(compact, exceptions))
+        # 기본어보다 긴 사용자 낱말도 그대로 처리한다. 사용자 입력은 정규식이 아니다.
+        patterns = sorted(words, key=len, reverse=True)
+        self._pattern = re.compile('|'.join(_pattern(w) for w in patterns)) if words else None
+        self._names = {compact(w): w for w in words}
+        # 전체 보관 건수를 셀 때 후보가 아닌 제목까지 기관명 정제·캐시에 넣지 않는다.
+        self._trigger = re.compile('|'.join(r'\s*'.join(map(re.escape, w)) for w in self._names),
+                                   re.IGNORECASE) if words else None
+
+    def reason(self, title, agency=None, demand_agency=None):
+        if not title or not self._trigger or not self._trigger.search(title):
+            return None
+        return self._candidate_reason(title, agency, demand_agency)
+
+    @lru_cache(maxsize=65_536)
+    def _candidate_reason(self, title, agency, demand_agency):
+        text = compact(title_subject(title, agency, demand_agency))
+        match = self._pattern.search(text)
+        if match and not any(word in text for word in self._exceptions):
+            word = self._names[match[0]]
+            if (word in DEFAULT_WORDS and _NON_CONTRACT.search(text)
+                    or word == '감리' and _IT_AUDIT.search(text)):
+                return next((w for w in self.words if w not in DEFAULT_WORDS and compact(w) in text), None)
+            return word
+        return None
+
+    def match(self, tender):
+        return self.reason(tender.title, getattr(tender, 'agency', None), getattr(tender, 'demand_agency', None))
+
+    def as_dict(self):
+        return {'words': self.words, 'exceptions': self.exceptions}
+
+
+@lru_cache(maxsize=64)
+def rules_for_words(words, exceptions):
+    return RemovalRules(words, exceptions)
+
+
+DEFAULT_RULES = rules_for_words(DEFAULT_WORDS, DEFAULT_EXCEPTIONS)
+
+
+def population_sql():
+    """분석 사본과 동일하게 중복 표시를 제외한 마감 전 또는 최근 30일 게시분."""
+    return """SELECT id, title, agency, demand_agency, status FROM tenders
+              WHERE (is_duplicate IS NULL OR is_duplicate=0)
+              AND (deadline_date >= ? OR announced_date >= ?) ORDER BY id"""
+
+
+def scope_key(scope):
+    if scope.legacy:
+        return 'legacy'
+    if scope.company_id is None:
+        return f'user:{scope.user_id}'
+    return f'company:{scope.company_id}'
+
+
+def rule_delta(rules):
+    delta = {}
+    for key, values in rules.as_dict().items():
+        defaults = DEFAULT_RULES.as_dict()[key]
+        delta[key] = {'add': [v for v in values if v not in defaults],
+                      'remove': [v for v in defaults if v not in values]}
+    return json.dumps(delta, ensure_ascii=False)
+
+
+def _effective(defaults, changes):
+    words = [w for w in defaults if w not in changes.get('remove', ())]
+    return tuple(dict.fromkeys(words + changes.get('add', [])))
+
+
+def load_rules(user_id=None, *, conn=None, newsletter=False):
+    """요청 또는 예약 작업을 시작할 때 한 번 읽는다. 이전 DB 사본은 기본값으로 분석 가능하다."""
+    if conn is None:
+        from database import db
+        conn = db.session.connection().connection.driver_connection
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='goods_rules'").fetchone():
+        return DEFAULT_RULES
+    from access import sharing_scope
+    scope = sharing_scope(user_id, conn=conn)
+    # 편집실은 최초 회사 소유다. 회원 1의 현재 소속을 발송 범위로 쓰지 않는다.
+    key = (f'company:{scope.first_company_id}' if newsletter and not scope.legacy else scope_key(scope))
+    row = conn.execute('SELECT delta FROM goods_rules WHERE scope_key=?', (key,)).fetchone()
+    if not row and not scope.legacy and (newsletter or scope.legacy_owner):
+        row = conn.execute("SELECT delta FROM goods_rules WHERE scope_key='legacy'").fetchone()
+    if not row:
+        return DEFAULT_RULES
+    delta = json.loads(row[0])
+    return rules_for_words(_effective(DEFAULT_WORDS, delta['words']),
+                           _effective(DEFAULT_EXCEPTIONS, delta['exceptions']))

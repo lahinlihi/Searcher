@@ -8,6 +8,13 @@
 
 <div id="search-page-root" class="space-y-4 sm:space-y-6">
 
+    {% if preset %}
+    <p id="saved-preset" data-id="{{ preset.id }}" data-goods="{{ 1 if preset.include_goods else 0 }}"
+       data-types="{{ preset.business_types | join(',') }}" class="text-sm">
+        저장 필터 <strong>{{ preset.name }}</strong> 적용 중
+        <a class="ml-2 text-blue-700 underline" href="/search">해제</a>
+    </p>
+    {% endif %}
     <!-- 검색 조건 (데스크톱: 카드 / 모바일: 드로어) -->
     <div id="filter-card" class="card">
         <!-- 모바일 드로어 헤더 -->
@@ -82,6 +89,10 @@
                         <input type="checkbox" id="include-expired"
                                class="w-4 h-4 rounded border-gray-300 text-red-500 accent-red-500 cursor-pointer">
                         <span>마감일이 지난 공고 표시</span>
+                    </label>
+                    <label class="flex items-center gap-2 cursor-pointer text-sm text-gray-700">
+                        <input type="checkbox" id="include-goods" class="w-4 h-4 accent-blue-600">
+                        물품·공사 포함
                     </label>
                 </div>
                 <p class="text-xs text-gray-500" id="notice-kind-help">제목과 공고 상태를 바탕으로 유형을 추정합니다. ‘결과’를 고르면 마감된 공고와 마감일 없는 발표도 표시합니다.</p>
@@ -223,6 +234,7 @@
                     Excel 다운로드
                 </button>
             </div>
+            <button type="button" id="hidden-goods" hidden class="mt-1 text-sm text-blue-700 underline"></button>
             <p id="keyword-info" class="text-xs text-gray-500 mt-1"></p>
         </div>
 
@@ -297,7 +309,7 @@
 
 {% block extra_js %}
 <script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
-<script src="{{ url_for('static', filename='js/search.js', v='20261223-persona-r1') }}"></script>
+<script src="{{ url_for('static', filename='js/search.js', v='20261224-goods') }}"></script>
 <script>
 // 상세 검색 옵션 토글 (PC 전용)
 let _advancedOpen = false;

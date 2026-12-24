@@ -148,6 +148,8 @@ class Scorer:
 
     def __init__(self, user_id, vec_conn=None):
         import scoring
+        from goods_rules import load_rules
+        self.rules = load_rules(user_id)
         self.user_id = user_id
         prefs = scoring.load_user_prefs(user_id)
         self.keywords = prefs['interest_keywords']
@@ -244,7 +246,7 @@ class Scorer:
         for t in tenders:
             matches = [] if explain else None
             _, type_name, kw_raw, type_score, _ = scoring._score_and_type(
-                t, self.keywords, self.type_weights, None, self.core_keywords, matches=matches)
+                t, self.keywords, self.type_weights, None, self.core_keywords, matches=matches, rules=self.rules)
             mark = agency_mark(t.agency, getattr(t, 'demand_agency', None), self.marks)
             case100, near = cases.get(t.id, (None, None))
             w = None

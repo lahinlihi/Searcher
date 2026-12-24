@@ -210,6 +210,14 @@ class Tender(db.Model):
             'matched_keywords': matched_keywords}
 
 
+class GoodsRuleSetting(db.Model):
+    """회사 또는 이관 전 공용 목록의 기본값 대비 변경분."""
+    __tablename__ = 'goods_rules'
+
+    scope_key = db.Column(db.String(64), primary_key=True)
+    delta = db.Column(db.Text, nullable=False)
+
+
 class Filter(db.Model):
     """필터 프리셋 테이블"""
     __tablename__ = 'filters'
@@ -227,6 +235,8 @@ class Filter(db.Model):
     exclude_keywords = db.Column(db.Text)  # JSON array
     regions = db.Column(db.Text)  # JSON array
     categories = db.Column(db.Text)  # JSON array
+    business_types = db.Column(db.Text)  # JSON array
+    include_goods = db.Column(db.Boolean, default=False)
 
     min_price = db.Column(db.BigInteger)
     max_price = db.Column(db.BigInteger)
@@ -251,6 +261,8 @@ class Filter(db.Model):
                 self.regions) if self.regions else [],
             'categories': json.loads(
                     self.categories) if self.categories else [],
+            'business_types': json.loads(self.business_types or '[]'),
+            'include_goods': bool(self.include_goods),
             'min_price': self.min_price,
             'max_price': self.max_price,
             'days_before_deadline': self.days_before_deadline,
@@ -774,6 +786,8 @@ def init_db(app):
         migrations = [
             ('ALTER TABLE bookmarks ADD COLUMN label TEXT',                         '[DB] bookmarks.label 추가'),
             ('ALTER TABLE bookmarks ADD COLUMN user_id INTEGER',                    '[DB] bookmarks.user_id 추가'),
+            ('ALTER TABLE filters ADD COLUMN business_types TEXT', '[DB] filters.business_types 추가'),
+            ('ALTER TABLE filters ADD COLUMN include_goods BOOLEAN DEFAULT 0', '[DB] filters.include_goods 추가'),
             ('ALTER TABLE filters ADD COLUMN user_id INTEGER',                      '[DB] filters.user_id 추가'),
             ('ALTER TABLE user_preferences ADD COLUMN type_weights TEXT DEFAULT "{}"', '[DB] user_preferences.type_weights 추가'),
             ('ALTER TABLE tenders ADD COLUMN business_number TEXT',                 '[DB] tenders.business_number 추가'),

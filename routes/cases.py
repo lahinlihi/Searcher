@@ -120,7 +120,8 @@ def api_similar():
         dismissed = {d.tender_id for d in DismissedTender.query.filter_by(user_id=uid).all()}
         now = datetime.now()
         cands, section_of = [], {}
-        for name, rows in _dashboard_rows(now, prefs, similar=True).items():
+        from goods_rules import load_rules
+        for name, rows in _dashboard_rows(now, prefs, similar=True, rules=load_rules(uid)).items():
             for t in rows:
                 section_of[t.id] = name
                 cands.append(t)

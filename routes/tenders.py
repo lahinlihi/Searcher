@@ -1,10 +1,13 @@
+from collections import namedtuple
+
 from flask import Blueprint, request, jsonify, g, current_app
 from access import sharing_scope
 from database import db, User, Tender, CrawlLog, TenderMemo, DismissedTender, Filter, RecommendationOverride
 from recommendation_feedback import split_recommendations
 from decorators import legacy_staff_required, login_required, admin_required, trends_required
 from scoring import (load_user_prefs, load_interest_keywords, _BUSINESS_TYPE_CATEGORIES,
-                     _clean_title_for_scoring, _detect_business_type, is_excluded)
+                     business_type)
+from goods_rules import DEFAULT_RULES
 from relevance import Scorer
 from notice_kinds import NOTICE_KINDS, classify_notice, filter_by_kind
 from deduplication import current_notices, inactive_notices, unique_cross_posts, incubator_partners
@@ -282,7 +285,7 @@ def recommendation_rows(rows, skip_ids, aliases=None, *, now=None):
     return [t for t in display if t.id not in skipped]
 
 
-def _dashboard_rows(now, prefs, *, similar=False):
+def _dashboard_rows(now, prefs, *, similar=False, rules=DEFAULT_RULES):
     """서로 겹치지 않는 세 구역의 후보를 한 번에 읽고 원래 순서로 나눈다."""
     from sqlalchemy import case
 
@@ -299,7 +302,7 @@ def _dashboard_rows(now, prefs, *, similar=False):
     query = _apply_interest_filters(query, prefs, normalized=candidates.c.normalized, similar=similar)
     rows = {key: [] for key in sections}
     for tender, key in query.order_by(Tender.id):
-        if not tender.is_duplicate:
+        if not tender.is_duplicate and not rules.match(tender):
             rows[key].append(tender)
     return rows
 
@@ -315,26 +318,57 @@ def _without_result_notices(rows):
     return [t for t in rows if classify_notice(t.title, t.status) != '결과']
 
 
-def _dashboard_summary(now):
-    """신규는 어제와 오늘 게시된 상세검색 결과다. 접수 상태와 개인 설정은 제한하지 않는다."""
-    today = now.date()
-    new_query = _apply_date_range(_search_base(), Tender.announced_date,
-                                  (today - timedelta(days=1)).isoformat(), today.isoformat())
-    new_rows = _without_result_notices(new_query)
-    new_count = len(unique_cross_posts(new_rows, incubators=incubator_partners(new_rows)))
-    not_private = ~Tender.bid_method.contains('수의계약')
+def _filter_closed_partners(rows, now):
+    """포털의 날짜만 남은 공고도 연결된 기관 원문의 실제 마감 시각을 따른다."""
+    partners = incubator_partners(rows)
+    if partners:
+        rows = [t for t in rows if t.id not in partners or partners[t.id].deadline_date >= now]
+    return rows, partners
+
+
+_SUMMARY_COLUMNS = (
+    Tender.id, Tender.title, Tender.agency, Tender.demand_agency, Tender.tender_number,
+    Tender.source_site, Tender.status, Tender.announced_date, Tender.deadline_date, Tender.url, Tender.extra_data,
+)
+
+
+class _SummaryRow(namedtuple('_SummaryRow', [column.key for column in _SUMMARY_COLUMNS])):
+    """집계에는 본문용 ORM 객체 없이 접수 종료·교차 게시 판정에 필요한 열만 읽는다."""
+    __slots__ = ()
+    application_status = Tender.application_status
+    application_closed = Tender.application_closed
+
+
+def _dashboard_summary(now, rules=DEFAULT_RULES):
+    """신규·전체는 연결된 검색 범위, 사전규격·마감임박은 기존 카드 조건으로 센다."""
+    start = datetime.combine(now.date() - timedelta(days=1), datetime.min.time())
+    end = now.replace(hour=23, minute=59, second=59, microsecond=0)
+    # ‘신규’에는 기한 미상·마감분도, ‘전체’에는 어제 이전 게시분도 들어간다.
+    new = Tender.announced_date.between(start, end)
+    query = _search_base().with_entities(*_SUMMARY_COLUMNS).filter(db.or_(new, Tender.deadline_date >= now))
+    rows = _without_result_notices(map(_SummaryRow._make, query))
+    new_rows = [t for t in rows if t.announced_date and start <= t.announced_date <= end]
+    new_count = sum(not rules.match(t) for t in unique_cross_posts(
+        new_rows, incubators=incubator_partners(new_rows)))
+    # /search?filter=all 은 개인 관심사와 무관한 마감 전 검색이다.
+    live = current_notices([t for t in rows if t.deadline_date and t.deadline_date >= now], now=now)
+    live, partners = _filter_closed_partners(live, now)
+    total = sum(not rules.match(t) for t in unique_cross_posts(live, incubators=partners))
+
+    conn = db.session.connection().connection.driver_connection
+    conn.create_function('goods_reason', 3, rules.reason, deterministic=True)
+    eligible = sql_func.goods_reason(Tender.title, Tender.agency, Tender.demand_agency).is_(None)
+    soon = db.and_(Tender.deadline_date <= now + timedelta(days=3), ~Tender.bid_method.contains('수의계약'))
     row = db.session.query(
-        sql_func.count().filter(Tender.status == '사전규격', Tender.deadline_date >= now).label('pre_announcement'),
-        sql_func.count().filter(Tender.deadline_date.between(now, now + timedelta(days=3)),
-                                not_private).label('deadline_soon'),
-        sql_func.count().label('total'),
-    ).select_from(Tender).one()
-    return dict(row._mapping, new_today=new_count)
+        sql_func.count().filter(Tender.status == '사전규격').label('pre_announcement'),
+        sql_func.count().filter(soon).label('deadline_soon'),
+    ).filter(Tender.deadline_date >= now, db.or_(Tender.status == '사전규격', soon), eligible).one()
+    return dict(row._mapping, new_today=new_count, total=total)
 
 
-def dashboard_candidates(now, prefs, skip_ids):
+def dashboard_candidates(now, prefs, skip_ids, *, rules=DEFAULT_RULES):
     """대시보드와 놓친 공고 진단에 같은 선별·묶음 규칙을 적용한다."""
-    filtered = _dashboard_rows(now, prefs)
+    filtered = _dashboard_rows(now, prefs, rules=rules)
     filtered['pre_tenders'] = [t for t in filtered['pre_tenders'] if t.id not in skip_ids]
     aliases = {}
     candidates = filtered['urgent_tenders'] + filtered['recent_tenders']
@@ -355,7 +389,7 @@ def api_dashboard():
         prefs = load_user_prefs(uid)
         include_keywords = prefs['interest_keywords']
         scorer = Scorer(uid)
-        summary = _dashboard_summary(now)
+        summary = _dashboard_summary(now, scorer.rules)
 
         # ── 목록 3개: 조건만 다르고, 관심 설정 필터와 정렬은 같다 ──────────────
         response_data = {'summary': summary}
@@ -364,7 +398,7 @@ def api_dashboard():
         if include_keywords:
             dismissed = {d.tender_id for d in DismissedTender.query.filter_by(user_id=uid).all()} if uid else set()
             handled = _handled(uid) if fresh_only else set()
-            filtered, _ = dashboard_candidates(now, prefs, dismissed | handled)
+            filtered, _ = dashboard_candidates(now, prefs, dismissed | handled, rules=scorer.rules)
         else:
             filtered = {name: [] for name in SECTION_NAMES}
         # 적합도(제품 계약서 3부): 구역을 합쳐 한 번에 점수를 낸다 — 좋은 사례 벡터를 한 번만 읽는다
@@ -424,11 +458,12 @@ def api_key_agencies():
             return jsonify({'agencies': [], 'items': []})
         skip = _handled(uid) | {d.tender_id for d in DismissedTender.query.filter_by(user_id=uid).all()}
         # 더 긴 이름으로 후순위에 둔 발주처면(예: '서울' 중점, '서울시교육청' 후순위) 중점 발주처가 아니다
+        scorer = Scorer(uid)
         rows = [t for t in _key_agency_candidates(keys, datetime.now())
-                if relevance.agency_mark(t.agency, t.demand_agency, marks) == relevance.MARK_KEY]
+                if not scorer.rules.match(t) and relevance.agency_mark(t.agency, t.demand_agency, marks) == relevance.MARK_KEY]
         rows, hidden = split_recommendations(uid, recommendation_rows(rows, skip, now=datetime.now()))
         prefs = load_user_prefs(uid)
-        scores = Scorer(uid).score(rows, explain=True)
+        scores = scorer.score(rows, explain=True)
         # rows 는 수집일이 새로운 순 — 안정 정렬이라 점수가 같으면 그 순서가 남는다
         ordered = sorted(rows, key=lambda t: -scores[t.id]['total'])
         items = []
@@ -586,14 +621,20 @@ def _apply_keywords(query, include, exclude):
     return query
 
 
-def _apply_preset(query, filter_id):
-    """저장된 필터(Filter)의 조건을 적용한다. 포함 키워드는 모두 포함(AND)."""
+def _search_preset():
+    filter_id = request.args.get('filter_id', type=int)
     if not filter_id:
-        return query
-    presets = Filter.query.filter_by(id=filter_id)
-    if not sharing_scope(g.user.id).legacy:
-        presets = presets.filter_by(user_id=g.user.id)
-    preset = presets.first()
+        return None
+    if 'search_preset' not in request.environ:
+        presets = Filter.query.filter_by(id=filter_id)
+        if not sharing_scope(g.user.id).legacy:
+            presets = presets.filter_by(user_id=g.user.id)
+        request.environ['search_preset'] = presets.first()
+    return request.environ['search_preset']
+
+
+def _apply_preset(query, preset):
+    """저장된 필터의 조건을 적용한다. 포함 키워드는 모두 포함(AND)."""
     if not preset:
         return query
     query = _apply_keywords(query, json.loads(preset.include_keywords or '[]'),
@@ -611,7 +652,7 @@ def _apply_preset(query, filter_id):
 def _apply_search_fields(query):
     """목록과 내보내기의 검색어·금액 조건을 같은 방식으로 해석한다."""
     args = request.args
-    query = _apply_preset(query, args.get('filter_id', type=int))
+    query = _apply_preset(query, _search_preset())
     if args.get('use_interest') == '1':
         # 관심 설정의 복합어는 대시보드처럼 한 구절로 유지한다. 가격은 검색창 기준이다.
         prefs = dict(load_user_prefs(g.user.id), budget_range={})
@@ -630,29 +671,42 @@ def _apply_search_fields(query):
     return query
 
 
-def _search_business_type(tender):
-    """점수를 계산하지 않은 경우에도 같은 정제·제외 규칙과 캐시된 분류기를 쓴다."""
-    if not tender.title or tender.status == '결과공고' or is_excluded(tender):
-        return UNCLASSIFIED
-    name, _ = _detect_business_type(_clean_title_for_scoring(tender.title, tender.agency))
-    return UNCLASSIFIED if name == '기타' else name
+def _search_type_options():
+    preset = _search_preset()
+    selected = set(_csv_arg('business_types') if 'business_types' in request.args
+                   else json.loads(preset.business_types or '[]') if preset else ())
+    if selected.difference(BUSINESS_TYPES):
+        raise ValueError('사업 유형을 확인하세요.')
+    include = (request.args['include_goods'] == '1' if 'include_goods' in request.args
+               else bool(preset and preset.include_goods))
+    return selected, include
 
 
-def _apply_business_types(tenders, selected, scores=None):
-    # 대표 공고 전체를 유형별로 센 후 선택한 유형의 합집합만 남긴다. 쪽 이동은 그 다음이다.
+def _search_business_type(tender, rules=DEFAULT_RULES):
+    name, _ = business_type(tender, rules)
+    return name if name != '기타' else UNCLASSIFIED
+
+
+def _apply_business_types(tenders, selected, scores=None, *, rules=DEFAULT_RULES, include_goods=False):
+    """대표 공고를 먼저 센다. ‘보기’로 실제 늘어날 건수만 숨김 안내에 표시한다."""
     counts = dict.fromkeys(BUSINESS_TYPES, 0)
     filtered = []
+    hidden = 0
     for tender in tenders:
-        if scores is not None:
+        if not include_goods and rules.match(tender):
+            if not selected or UNCLASSIFIED in selected:
+                hidden += 1
+            continue
+        if scores is None:
+            name = _search_business_type(tender, rules)
+        else:
             name = scores[tender.id]['business_type']
             if name not in counts:
                 name = UNCLASSIFIED
-        else:
-            name = _search_business_type(tender)
         counts[name] += 1
         if not selected or name in selected:
             filtered.append(tender)
-    return filtered, counts
+    return filtered, counts, hidden
 
 
 def _apply_date_range(query, column, date_from, date_to):
@@ -720,9 +774,10 @@ def api_tenders():
         # 수의계약은 항상 제외한다. 결과만 선택하면 기한이 없는 과거 발표도 확인한다.
         query = _search_base(show_results)
 
-        business_types = set(_csv_arg('business_types'))
-        if business_types.difference(BUSINESS_TYPES):
-            return jsonify(error='사업 유형을 확인하세요.'), 400
+        try:
+            business_types, include_goods = _search_type_options()
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
         query = _apply_search_fields(query)
 
         # ── 날짜 ────────────────────────────────────────────────────────────
@@ -777,10 +832,10 @@ def api_tenders():
             # 상태 필터가 지정돼도 추가한 미확인 건은 취소·대체·접수종료를 제외한다.
             active = {t.id for t in current_notices([t for t in found if not t.deadline_date])}
             found = [t for t in found if t.deadline_date or t.id in active]
-        partners = incubator_partners(found)
-        if current_only and not unknown_only and partners:
-            # 포털이 날짜만 제공해도 기관의 실제 접수 종료 뒤에는 같은 글이 다시 나타나지 않는다.
-            found = [t for t in found if t.id not in partners or partners[t.id].deadline_date >= now]
+        if current_only and not unknown_only:
+            found, partners = _filter_closed_partners(found, now)
+        else:
+            partners = incubator_partners(found)
         scores = scorer.score(found)
         aliases = {}
         tenders = unique_cross_posts(scorer.sort(found, scores), aliases=aliases, incubators=partners)
@@ -788,8 +843,9 @@ def api_tenders():
             partners.update({aliases[t.id]: t for t in found if t.id in aliases})
 
         # Scorer는 관심 키워드가 없으면 유형 판정 전에 0점을 반환한다.
-        tenders, type_counts = _apply_business_types(
-            tenders, business_types, scores if interest_keywords else None)
+        tenders, type_counts, hidden_goods = _apply_business_types(
+            tenders, business_types, scores if interest_keywords else None,
+            rules=scorer.rules, include_goods=include_goods)
         total = len(tenders)
         page_items = tenders[(page - 1) * per_page:page * per_page]
         inactive = {} if only_active else inactive_notices(page_items)
@@ -806,7 +862,7 @@ def api_tenders():
         for t in page_items:
             d = _scored_dict(t, prefs, scores[t.id])     # 관심 키워드가 없으면 Scorer 가 0점을 낸다
             if not interest_keywords:
-                name = _search_business_type(t)
+                name = _search_business_type(t, scorer.rules)
                 d['business_type'] = '기타' if name == UNCLASSIFIED else name
             d['memo_count'] = memo_counts.get(t.id, 0)
             d['inactive_reason'] = inactive.get(t.tender_number)
@@ -827,6 +883,7 @@ def api_tenders():
             'pages': (total + per_page - 1) // per_page,
             'current_page': page,
             'business_type_counts': type_counts,
+            'hidden_goods': hidden_goods,
             'interest_keywords': interest_keywords
         })
     except Exception as e:

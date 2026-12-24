@@ -59,6 +59,8 @@ def _interest_reasons(tender, prefs):
 
 
 def diagnose(tender, user_id):
+    from goods_rules import load_rules
+    rules = load_rules(user_id)
     as_of = loaded_at(tender)
     result = {'verdict': None, 'reasons': [], 'section': None, 'as_of': as_of.isoformat(timespec='minutes'),
               'rank': None, 'pool': None, 'score': None, 'breakdown': None}
@@ -78,6 +80,8 @@ def diagnose(tender, user_id):
         reasons += [label for label, c, family in conds[section] if not family and not _passes(tender, c)]
 
     prefs = load_user_prefs(user_id)
+    if word := rules.match(tender):
+        reasons.append(f'물품·공사 제외 낱말 ({word})')
     reasons += _interest_reasons(tender, prefs)
     dismissed = {d.tender_id for d in DismissedTender.query.filter_by(user_id=user_id).all()}
     if tender.id in dismissed:
@@ -87,7 +91,7 @@ def diagnose(tender, user_id):
         result.update(verdict='걸러짐', reasons=reasons)
         return result
 
-    sections, aliases = dashboard_candidates(as_of, prefs, dismissed)
+    sections, aliases = dashboard_candidates(as_of, prefs, dismissed, rules=rules)
     representative = aliases.get(tender.id, tender.id)
     if any(aliases.get(tid, tid) == representative for tid in dismissed):
         result.update(verdict='걸러짐', reasons=['같은 공고의 다른 출처에서 직접 제외함'])

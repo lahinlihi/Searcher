@@ -177,7 +177,7 @@ def _room_tabs(html):
 
 
 NEWSLETTER = ['/newsletter/review', '/newsletter/brief', '/newsletter/settings', '/newsletter/send']
-OPS = ['/admin/users', '/settings', '/logs', '/quality', '/conflicts']
+OPS = ['/admin/users', '/settings/goods', '/settings', '/logs', '/quality', '/conflicts']
 
 
 def test_nav_has_one_entry_per_hub(full_app, client, login, make_user):
@@ -232,7 +232,7 @@ def test_ops_rooms_are_tabs_in_one_hub(full_app, client, login, make_user, path)
     name, tabs = _room_tabs(html)
     assert name == '운영'
     assert [(href, label) for href, label, _ in tabs] == [
-        ('/admin/users', '회원관리'), ('/settings', '설정'), ('/logs', '로그'),
+        ('/admin/users', '회원관리'), ('/settings/goods', '물품·공사설정'), ('/settings', '설정'), ('/logs', '로그'),
         ('/quality', '수집품질'), ('/conflicts', '공고정보충돌')]
     assert [href for href, _, on in tabs if on] == [path]
     head = html[html.index('class="hs-topbar'):html.index('</header>')]
@@ -280,7 +280,7 @@ def test_admin_reports_use_the_same_denial_on_page_and_api(full_app, client, log
 def test_ops_tabs_show_only_rooms_the_role_can_open(full_app, client, login, make_user):
     _, html = _get(client, login, make_user(role='moderator'), '/admin/users')
     name, tabs = _room_tabs(html)
-    assert name == '운영' and [href for href, _, _ in tabs] == ['/admin/users']      # 설정·로그는 Admin 만
+    assert name == '운영' and [href for href, _, _ in tabs] == ['/admin/users', '/settings/goods']
 
 
 def test_pages_outside_hubs_have_no_room_tabs(full_app, client, login, make_user):

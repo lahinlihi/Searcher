@@ -30,7 +30,7 @@
     {# 관리 메뉴의 묶음 두 개. 메뉴에는 묶음 이름만 두고, 그 안의 방은 화면 위 탭(hs-rooms)으로 오간다.
        편집실은 발송까지 가는 순서다: 편집실 → 입찰동향 조건 → 발송 설정 → 발송 #}
     {% set nl_rooms = [('/newsletter/review', '편집실'), ('/newsletter/brief', '입찰동향 조건'), ('/newsletter/settings', '발송 설정'), ('/newsletter/send', '발송')] %}
-    {% set ops_rooms = ([('/admin/users', '회원관리')] if is_mod else []) + ([('/settings', '설정'), ('/logs', '로그'), ('/quality', '수집 품질'), ('/conflicts', '공고 정보 충돌')] if is_admin and legacy_staff else []) %}
+    {% set ops_rooms = ([('/admin/users', '회원관리'), ('/settings/goods', '물품·공사 설정')] if is_mod else []) + ([('/settings', '설정'), ('/logs', '로그'), ('/quality', '수집 품질'), ('/conflicts', '공고 정보 충돌')] if is_admin and legacy_staff else []) %}
     {% set in_nl = legacy_staff and p in nl_rooms | map(attribute=0) | list %}
     {% set in_ops = p in ops_rooms | map(attribute=0) | list %}
     {% macro digest_links() %}

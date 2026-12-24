@@ -4,7 +4,8 @@ from routes import format_deadline
 from database import db, Tender, UserPreference, AgencyWeight, TenderView
 from decorators import legacy_staff_required, login_required, admin_required, moderator_required, trends_required
 from datetime import datetime
-from scoring import load_interest_keywords
+from scoring import business_type as classify_business, load_interest_keywords
+from goods_rules import load_rules
 from relevance import score_basis_description
 
 bp = Blueprint('pages', __name__)
@@ -59,7 +60,10 @@ def cases_page():
 @login_required
 def search_page():
     """검색 페이지"""
-    return render_template('search.html')
+    from database import Filter
+    filter_id = request.args.get('filter_id', type=int)
+    preset = Filter.query.filter_by(id=filter_id, user_id=g.user.id).first() if filter_id else None
+    return render_template('search.html', preset=preset.to_dict() if preset else None)
 
 
 @bp.route('/filters')
@@ -67,6 +71,12 @@ def search_page():
 def filters_page():
     """필터 관리 페이지"""
     return render_template('filters.html', score_basis=score_basis_description())
+
+
+@bp.route('/settings/goods')
+@moderator_required
+def goods_settings_page():
+    return render_template('goods_settings.html')
 
 
 @bp.route('/settings')
@@ -152,6 +162,7 @@ def tender_detail(tender_id):
     if interest_keywords:
         from relevance import Scorer
         _scorer = Scorer(uid)
+        rules = _scorer.rules
         _r = _scorer.score([tender], explain=True)[tender.id]
         relevance_score, business_type = _r['total'], _r['business_type']
         score_breakdown = Scorer.breakdown(_r)
@@ -160,7 +171,8 @@ def tender_detail(tender_id):
         fit_band_info = fit_band(relevance_score)
         matched_keywords = _r['score_matches']
     else:
-        relevance_score, business_type = None, '기타'
+        rules = load_rules(uid)
+        relevance_score, business_type = None, classify_business(tender, rules)[0]
         score_breakdown = None
 
     # 열람 기록 저장 (upsert)
@@ -183,6 +195,7 @@ def tender_detail(tender_id):
     from notice_audit import followup_notice
     followup = followup_notice(db.session.connection().connection.driver_connection, tender.id)
     return render_template('detail.html', tender=tender, days_left=days_left,
+                           goods_word=rules.match(tender),
                            partner=partner, deadline_record=deadline_record, followup=followup,
                            format_deadline=format_deadline,
                            inactive_reason=inactive_notices([tender]).get(tender.tender_number),

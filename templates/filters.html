@@ -207,6 +207,18 @@
             </div>
             <div class="form-group">
                 <label class="flex items-center gap-2">
+                    <input type="checkbox" id="modal-include-goods" class="form-checkbox">
+                    <span class="form-label mb-0">물품·공사 포함</span>
+                </label>
+                <fieldset class="mt-3 mb-3">
+                    <legend class="form-label">사업 유형</legend>
+                    <div class="grid grid-cols-2 gap-2 text-sm">
+                        {% for name in business_types %}
+                        <label><input type="checkbox" name="preset-type" value="{{ name }}"> {{ name }}</label>
+                        {% endfor %}
+                    </div>
+                </fieldset>
+                <label class="flex items-center gap-2">
                     <input type="checkbox" id="modal-is-default" class="form-checkbox">
                     <span class="form-label mb-0">기본 프리셋으로 설정</span>
                 </label>
@@ -576,6 +588,12 @@ function saveKeywordFilters(keywordsOnly = false) {
 
 // ── 필터 프리셋 관리 ───────────────────────────────────────────────────────────
 let editingFilterId = null;
+const presetTypes = () => [...(document.querySelectorAll?.('[name="preset-type"]') || [])];
+
+function showPresetTypes(preset = {}) {
+    document.getElementById('modal-include-goods').checked = Boolean(preset.include_goods);
+    for (const node of presetTypes()) node.checked = (preset.business_types || []).includes(node.value);
+}
 
 async function loadFilters() {
     try {
@@ -608,6 +626,7 @@ async function loadFilters() {
                         </div>
                     </div>
                     <div class="flex gap-2 shrink-0 ml-3">
+                        <a class="text-xs text-blue-700 hover:underline" href="/search?filter_id=${f.id}">검색</a>
                         <button onclick="editFilter(${f.id})" class="text-xs text-blue-600 hover:underline">수정</button>
                         <button onclick="deleteFilter(${f.id})" class="text-xs text-red-500 hover:underline">삭제</button>
                     </div>
@@ -619,6 +638,7 @@ async function loadFilters() {
 
 function showCreateFilterModal() {
     editingFilterId = null;
+    showPresetTypes();
     document.getElementById('modal-title').textContent = '새 프리셋 만들기';
     document.getElementById('modal-filter-name').value = '';
     document.getElementById('modal-include-keywords').value = '';
@@ -638,6 +658,7 @@ async function editFilter(filterId) {
         document.getElementById('modal-filter-name').value = f.name;
         document.getElementById('modal-include-keywords').value = f.include_keywords.join(' + ');
         document.getElementById('modal-exclude-keywords').value = f.exclude_keywords.join(', ');
+        showPresetTypes(f);
         document.getElementById('modal-is-default').checked = f.is_default;
         document.getElementById('filter-modal').classList.remove('hidden');
     } catch (e) { console.error(e); }
@@ -656,6 +677,8 @@ async function saveFilter() {
         name,
         include_keywords: presetKeywords('modal-include-keywords'),
         exclude_keywords: presetKeywords('modal-exclude-keywords'),
+        business_types: presetTypes().filter(node => node.checked).map(node => node.value),
+        include_goods: document.getElementById('modal-include-goods').checked,
         is_default: document.getElementById('modal-is-default').checked,
     };
     try {

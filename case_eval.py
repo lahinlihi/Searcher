@@ -34,6 +34,8 @@ def _rank(answer_score, cand_scores):
 
 
 def evaluate(user_id, vec_conn=None, encoder=None, save=True):
+    from goods_rules import load_rules
+    rules = load_rules(user_id)
     prefs = load_user_prefs(user_id)
     core = prefs.get('core_keywords', [])
     tmax = relevance.type_max(prefs['type_weights'])
@@ -47,7 +49,7 @@ def evaluate(user_id, vec_conn=None, encoder=None, save=True):
             return 0.0
         if t.id not in rule_cache:
             # "현재 방식" = 사례를 섞기 전의 적합도 (키워드·유형 점수). 사례 방식과 견주려는 것이라 섞지 않는다
-            _, _, kw, ty, _ = _score_and_type(t, prefs['interest_keywords'], prefs['type_weights'], None, core)
+            _, _, kw, ty, _ = _score_and_type(t, prefs['interest_keywords'], prefs['type_weights'], None, core, rules=rules)
             rule_cache[t.id] = relevance.combine(relevance.base_score(kw, ty, tmax), None) if (kw or ty) else 0.0
         return rule_cache[t.id]
 
