@@ -4,7 +4,7 @@ from routes import format_deadline
 from database import db, Tender, UserPreference, AgencyWeight, TenderView
 from decorators import legacy_staff_required, login_required, admin_required, moderator_required, trends_required
 from datetime import datetime
-from scoring import business_type as classify_business, load_interest_keywords
+from scoring import business_type as classify_business, load_interest_keywords, load_budget_range
 from goods_rules import load_rules
 from relevance import score_basis_description
 
@@ -40,7 +40,7 @@ def recommendations():
     if (request.path == '/' and g.user.can_view_trends
             and request.args.get('view') in ('overview', 'topics', 'interest')):
         return redirect('/trends?' + request.query_string.decode('latin-1'))
-    return render_template('dashboard.html')
+    return render_template('dashboard.html', saved_budget=load_budget_range(g.user.id))
 
 
 @bp.route('/trends')

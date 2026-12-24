@@ -164,6 +164,21 @@ def test_similar_section_only_keywordless(user, client, make_tender, make_prefs,
     assert body['items'][0]['case_score'] >= 50
 
 
+def test_similar_budget_bypass_does_not_change_preferences(user, client, make_tender, fake_model):
+    from database import UserPreference
+
+    pref = UserPreference.query.filter_by(user_id=user.id).one()
+    pref.interest_keywords = '["교육"]'
+    pref.budget_min = 100_000_000
+    db.session.commit()
+    _cases(user, make_tender)
+    small = _fresh(make_tender, '공공앱 유지관리 용역', extra_data='{"asignBdgtAmt":"33300000"}')
+    url = '/api/cases/similar'
+    assert client.get(url).json['items'] == []
+    assert [t['id'] for t in client.get(url + '?ignore_budget=1').json['items']] == [small.id]
+    assert client.get(url).json['items'] == []
+
+
 def test_similar_section_disabled_below_min(user, client, make_tender, fake_model):
     _cases(user, make_tender, n=4)
     body = client.get('/api/cases/similar').get_json()

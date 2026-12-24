@@ -54,22 +54,29 @@ def _page(query, *args):
         page = company_page = 1
         size = award_export.LIMIT
     options = dict(year=year, min_amount=int(minimum or 0))
+    title = request.args.get('title', '').strip() if query is queries.agency else ''
+    if query is queries.projects or title:
+        term = args[0] if query is queries.projects else title
+        if len(''.join(term.split())) < 2 or '\x00' in term:
+            return jsonify(error='사업명을 공백 제외 2글자 이상 입력하세요.'), 400
     if query is queries.agency:
         sort = request.args.get('sort', 'count')
         if sort not in ('count', 'amount'):
             return jsonify(error='업체 순위 정렬 기준을 확인하세요.'), 400
-        options.update(company_page=company_page, sort=sort)
+        options.update(company_page=company_page, sort=sort, title=title)
     with db.connect() as c:
         c.execute('BEGIN')
         result = query(c, *args, page, size, **options)
         if result is not None and not export:
             if not result['total']:
                 result['range'] = _range_text(_periods(queries.event_ranges(c)))
-                if query is not queries.company:
+                if query not in (queries.company, queries.projects) and not title:
                     kind = 'company' if query is queries.companies else 'agency'
                     result['suggestions'] = queries.suggestions(c, kind, args[-1])
             else:
                 result['coverage'] = queries.list_coverage(c)
+                if query is queries.company:
+                    result['event_ranges'] = queries.event_ranges(c)
     if result is None:
         return jsonify(error='해당 사업자번호의 수주 이력이 없습니다.'), 404
     if export:
@@ -80,7 +87,7 @@ def _page(query, *args):
         return Response(award_export.csv_bytes(kind, rows), content_type='text/csv; charset=utf-8',
                         headers={'Content-Disposition': f'attachment; filename="awards_{kind}.csv"',
                                  'Cache-Control': 'private, no-store'})
-    if query in (queries.company, queries.agency):
+    if query in (queries.company, queries.agency, queries.projects):
         items = result['items']
         _with_links(items + [row['award'] for row in items if 'award' in row])
     return jsonify(**result, page=page, per_page=size)
@@ -118,6 +125,12 @@ def awards():
 @login_required
 def companies():
     return _page(queries.companies, request.args.get('q', '').strip())
+
+
+@bp.get('/api/awards/projects')
+@login_required
+def projects():
+    return _page(queries.projects, request.args.get('q', '').strip())
 
 
 @bp.get('/api/awards/agencies')

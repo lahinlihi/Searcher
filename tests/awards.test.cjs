@@ -390,7 +390,8 @@ test('per-kind coverage, combined project prices and agency activity are visible
     assert.match(ui.html(), /업체 순위[\s\S]*계약 2026-06 이후 · 낙찰 2022-01 이후/);
     for (const url of ['?agency=서울','?bizno=1088197749']) {
         await ui.restore(url);
-        assert.match(ui.html(), /계약 2026-06 이후 · 낙찰 2022-01 이후/);
+        if (url.includes('agency')) assert.match(ui.html(), /계약 2026-06 이후 · 낙찰 2022-01 이후/);
+        else assert.match(ui.html(), /낙찰 1건 · 2022-01~[\s\S]*계약 1건 · 2026-06~/);
         for (const value of ['낙찰 → 계약','99,672,220원','99,672,228원']) assert.ok(ui.html().includes(value));
     }
 });
@@ -403,5 +404,139 @@ test('zero-result suggestions preserve search mode and escape unusual names', as
         assert.ok(ui.html().includes('&lt;광주&gt;&amp;산업'));
         assert.ok(!ui.html().includes('<광주>'));
         assert.ok(ui.html().includes('mode=' + mode));
+    }
+});
+
+test('title mode validates input and keeps event rows, links, coverage, filters and CSV through paging', async () => {
+    const urls = [];
+    const ui = setup(async url => {
+        const endpoint = new URL(url, 'https://local');
+        urls.push(endpoint);
+        const merged = {kind:'contract',name:'<교육>',agencies:['강남'],amount:1600,
+            award:{company_name:'회사1',bizno:'101',date:'2024-05-15',amount:1500},
+            parties:[{name:'회사2',bizno:'102',participation:'단독'}]};
+        return response({...page,page:Number(endpoint.searchParams.get('page')),total:3,
+            coverage:{award:'2022-02',contract:'2024-01'},items:[merged,{kind:'award',company_name:'회사3',bizno:'103'}]});
+    });
+    await ui.mode('title');
+    await ui.submit('  가  ');
+    assert.equal(urls.length, 0);
+    assert.match(ui.elements['award-status'].textContent, /2글자/);
+    await ui.restore('?mode=title&q=교육+%26+영어&year=2024&min_amount=5');
+    assert.equal(ui.elements['award-mode'].value, 'title');
+    assert.equal(ui.elements['award-query'].value, '교육 & 영어');
+    assert.equal(ui.elements['award-title-filter'].hidden, true);
+    assert.equal(urls.at(-1).pathname, '/api/awards/projects');
+    for (const text of ['낙찰 → 계약', '&lt;교육&gt;', '회사1', '회사2', '회사3', '2022-02', '2024-01', 'data-agency="강남"']) {
+        assert.ok(ui.html().includes(text), text);
+    }
+    await ui.click({page:'2'});
+    const link = ui.html().match(/href="([^"]*export=csv[^"]*)"/)[1].replaceAll('&amp;', '&');
+    const csv = new URL(link, 'https://local');
+    assert.equal(csv.pathname, '/api/awards/projects');
+    assert.equal(csv.searchParams.has('page'), false);
+    assert.equal(urls.at(-1).searchParams.get('page'), '2');
+    for (const params of [csv.searchParams,urls.at(-1).searchParams,new URLSearchParams(ui.pushed.at(-1))]) {
+        assert.deepEqual(['q','year','min_amount'].map(k => params.get(k)), ['교육 & 영어','2024','5']);
+    }
+});
+
+test('agency title filter scopes both lists, resets both pages, and stays editable even on zero', async () => {
+    const urls = [];
+    const ui = setup(async url => {
+        const params = new URL(url, 'https://local').searchParams;
+        urls.push(params);
+        return response({...page,total:params.get('title') === '없음' ? 0 : 8,summary:company,
+            companies:[company],company_total:6,company_page:Number(params.get('company_page'))});
+    });
+    await ui.restore('?mode=agency&q=서울&agency=서울시&year=2024&page=3&company_page=2&sort=amount');
+    const form = ui.elements['award-title-filter'], input = ui.elements['award-title'];
+    assert.equal(form.hidden, false);
+    const filter = value => { input.value = value; return form.submit({preventDefault() {}}); };
+    await filter(' 가 ');
+    assert.equal(urls.length, 1);
+    assert.equal(input.focused, true);
+    await filter(' 가 나 ');
+    const address = ui.pushed.at(-1);
+    for (const params of [urls.at(-1),new URLSearchParams(address)]) {
+        assert.deepEqual(['title','page','company_page','year','sort'].map(k => params.get(k)),['가 나','1','1','2024','amount']);
+    }
+    const csv = [...ui.html().matchAll(/href="([^"]*export=[^"]*)"/g)]
+        .map(m => new URL(m[1].replaceAll('&amp;', '&'), 'https://local').searchParams);
+    assert.deepEqual(csv.map(p => [p.get('export'),p.get('title')]), [['csv','가 나'],['ranking','가 나']]);
+    await ui.click({companyPage:'2'});
+    assert.equal(urls.at(-1).get('title'), '가 나');
+    await filter('없음');
+    assert.equal(form.hidden, false);
+    assert.match(ui.elements['award-status'].textContent, /사업명/);
+    await filter('');
+    assert.equal(urls.at(-1).has('title'), false);
+    await ui.restore(address);
+    assert.equal(input.value, '가 나');
+    await ui.mode('company');
+    assert.equal(form.hidden, true);
+    assert.equal(urls.at(-1).has('title'), false);
+});
+
+test('company headline separates whole award amounts from known shares and dates, even for a merged row', async () => {
+    const ui = setup(async url => response({...page,total:1,summary:{...company,award_amount:1750000000},
+        coverage:url.includes('999') ? null : {award:'2021-12',contract:'2026-06'},
+        event_ranges:{award:['2020-04-19','2026-02-03'],contract:['2023-05-02','2026-02-05']},
+        by_year:[],top_agencies:[],top_classifications:[],
+        items:[{kind:'contract',name:'교육',amount:1200,award:{amount:1750000000}}]}));
+    await ui.click({bizno:company.bizno});
+    const headline = () => ui.html().split('id="award-events"')[0].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
+    assert.match(headline(), /낙찰 금액 합계 .*1,750,000,000원.*낙찰 1건.*2021-12~/);
+    assert.match(headline(), /계약 중 확인된 업체 몫 720원.*2026-06~/);
+    assert.match(headline(), /과거 계약.*채우/);
+    assert.doesNotMatch(headline(), /1,750,000,720|2020-04|2023-05/);
+    await ui.click({bizno:'999'});
+    assert.match(headline(), /2020-04~.*2023-05~/);
+    assert.doesNotMatch(headline(), /과거 계약.*채우/);
+});
+
+test('a single agency search opens its own page without trapping back navigation', async () => {
+    const urls = [];
+    const ui = setup(async url => {
+        const endpoint = new URL(url, 'https://local');
+        urls.push(endpoint);
+        if (endpoint.pathname.endsWith('agencies')) {
+            return response({...page,total:1,items:[{name:'서울 & 교육청',contract_count:2}]});
+        }
+        return response({...page,summary:company,companies:[company],company_total:1,company_page:1});
+    });
+    await ui.restore('?mode=agency&q=서울&year=2024&min_amount=1');
+    assert.deepEqual(urls.map(x => x.pathname), ['/api/awards/agencies','/api/awards/agency']);
+    assert.deepEqual(['name','year','min_amount'].map(k => urls[1].searchParams.get(k)), ['서울 & 교육청','2024','1']);
+    assert.match(ui.html(), /서울 &amp; 교육청[\s\S]*업체 순위/);
+    assert.equal(ui.pushed.length, 0);
+    assert.equal(new URLSearchParams(ui.replaced[0]).get('agency'), '서울 & 교육청');
+    if (ui.html().includes('data-back=')) {
+        await ui.click({back:'1'});
+        assert.equal(urls.length, 3);
+        assert.match(ui.html(), /data-agency="서울 &amp; 교육청"/);
+    }
+});
+
+test('사업명 목록에서 상세를 열고 검색 결과로 돌아오면 원래 검색어와 쪽을 복원한다', async () => {
+    const urls = [];
+    const ui = setup(async url => {
+        const endpoint = new URL(url, 'https://local');
+        urls.push(endpoint);
+        if (endpoint.pathname.endsWith('projects')) {
+            return response({...page, page:2, items:[{kind:'award', name:'교육 운영', bizno:company.bizno}]});
+        }
+        return response({...page, summary:company, companies:[company], company_total:1, company_page:1,
+            by_year:[], top_agencies:[], top_classifications:[]});
+    });
+    for (const target of [{bizno:company.bizno}, {agency:'서울시'}]) {
+        await ui.restore('?mode=title&q=교육+운영&page=2&year=2026&min_amount=1');
+        await ui.click(target);
+        await ui.restore(ui.pushed.at(-1));
+        await ui.click({back:'1'});
+        const last = urls.at(-1);
+        assert.equal(last.pathname, '/api/awards/projects');
+        assert.deepEqual(['q','page','year','min_amount'].map(k => last.searchParams.get(k)),
+            ['교육 운영','2','2026','1']);
     }
 });

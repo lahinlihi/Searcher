@@ -117,6 +117,8 @@ def api_similar():
             return jsonify({'enabled': False, 'cases': len(good),
                             'min_cases': case_scoring.MIN_CASES, 'items': []})
         prefs = load_user_prefs(uid)
+        if request.args.get('ignore_budget') == '1':
+            prefs = dict(prefs, budget_range={})
         dismissed = {d.tender_id for d in DismissedTender.query.filter_by(user_id=uid).all()}
         now = datetime.now()
         cands, section_of = [], {}

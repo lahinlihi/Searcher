@@ -6,8 +6,9 @@
 <div style="display: flex; flex-direction: column; gap: 14px">
     <div>
         <h1 style="margin: 0; font-size: 24px; font-weight: 700">관심공고</h1>
-        <p style="margin: 4px 0 0; font-size: 14px; color: var(--hs-muted)">별표로 담은 공고는 비슷한 사업을 추천하는 데 쓰입니다.
-            <br>검토 표시를 고르면 이 목록에서만 적합도에 가산점이 붙습니다. 수행 가능 15점, 경험 있음 10점, 관심사 5점이며 합계는 최대 100점입니다.</p>
+        <p style="margin: 4px 0 0; font-size: 14px; color: var(--hs-muted)">별표로 담은 공고는 비슷한 사업을 추천하는 데 쓰입니다.</p>
+        <p id="bookmark-label-help" class="mt-1 text-sm text-gray-600">검토 표시로 담은 공고를 분류하세요. 이 표시는 나만 볼 수 있습니다. 이 목록에서만 적합도에 가산점이 붙습니다.
+            수행 가능 15점, 경험 있음 10점, 관심사 5점이며 합계는 최대 100점입니다.</p>
     </div>
 
     <div class="hs-tabs" role="tablist">
@@ -28,5 +29,5 @@
 
 {% block extra_js %}
 <script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
-<script src="{{ url_for('static', filename='js/bookmarks.js', v='20261215-1') }}"></script>
+<script src="{{ url_for('static', filename='js/bookmarks.js', v='20261224-r2') }}"></script>
 {% endblock %}

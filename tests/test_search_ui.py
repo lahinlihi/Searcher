@@ -207,3 +207,17 @@ def test_new_dashboard_preset_includes_only_yesterday_and_today_even_on_monday()
     assert.equal(page.last().get('announced_date_to'), '2026-12-21');
     assert.equal(page.fields['result-count'].textContent, '전체 0');
     """)
+
+
+def test_restored_amount_chip_and_removal_preserve_other_filters():
+    run_search("""
+    const page = await openSearch('?page=3&min_price=100000000&include_keywords=교육');
+    assert.match(page.chips(), />1억 이상</);
+    assert.doesNotMatch(page.chips(), /∞|10,000만원/);
+    page.removeFilter('amount');
+    await new Promise(setImmediate);
+    assert.equal(page.last().get('page'), '1');
+    assert.equal(page.last().get('include_keywords'), '교육');
+    assert.ok(!page.last().has('min_price'));
+    assert.doesNotMatch(page.chips(), /1억 이상/);
+    """)

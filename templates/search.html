@@ -144,12 +144,12 @@
                     <div class="form-group">
                         <label class="form-label">사업 금액 범위</label>
                         <div class="flex flex-wrap gap-1.5 mb-2" id="amount-presets">
-                            <button type="button" onclick="setAmountPreset(null, 9999)" class="amount-preset-btn">1억 미만</button>
-                            <button type="button" onclick="setAmountPreset(10000, null)" class="amount-preset-btn">1억 이상</button>
-                            <button type="button" onclick="setAmountPreset(10000, 49999)" class="amount-preset-btn">1~5억</button>
-                            <button type="button" onclick="setAmountPreset(50000, 99999)" class="amount-preset-btn">5~10억</button>
-                            <button type="button" onclick="setAmountPreset(100000, null)" class="amount-preset-btn">10억 이상</button>
-                            <button type="button" onclick="clearAmountPreset()" class="amount-preset-btn text-gray-400">전체</button>
+                            <button type="button" onclick="setAmountPreset(null, 9999, event.currentTarget)" class="amount-preset-btn">1억 미만</button>
+                            <button type="button" onclick="setAmountPreset(10000, null, event.currentTarget)" class="amount-preset-btn">1억 이상</button>
+                            <button type="button" onclick="setAmountPreset(10000, 49999, event.currentTarget)" class="amount-preset-btn">1~5억</button>
+                            <button type="button" onclick="setAmountPreset(50000, 99999, event.currentTarget)" class="amount-preset-btn">5~10억</button>
+                            <button type="button" onclick="setAmountPreset(100000, null, event.currentTarget)" class="amount-preset-btn">10억 이상</button>
+                            <button type="button" onclick="setAmountPreset(null, null, event.currentTarget)" class="amount-preset-btn text-gray-400">전체</button>
                         </div>
                         <div class="flex flex-col sm:flex-row gap-2 sm:items-center">
                             <input type="number" id="min-price" class="form-input" placeholder="최소 (만원)" min="0">
@@ -309,7 +309,7 @@
 
 {% block extra_js %}
 <script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
-<script src="{{ url_for('static', filename='js/search.js', v='20261224-goods') }}"></script>
+<script src="{{ url_for('static', filename='js/search.js', v='20261224-persona2') }}"></script>
 <script>
 // 상세 검색 옵션 토글 (PC 전용)
 let _advancedOpen = false;

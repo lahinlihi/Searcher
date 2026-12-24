@@ -78,6 +78,7 @@ test('순위 비교와 사례 추가의 요청은 그대로이고 결과와 이�
     assert.doesNotMatch(html, /정답|채점|표시 범위 안|걸러짐/);
     assert.match(ui.elements['eval-metrics'].innerHTML, /100등/);
     assert.doesNotMatch(ui.elements['eval-latest'].textContent, /100등/);
+    assert.match(ui.elements['eval-latest'].textContent, /자세히.*상위/);
     const button = {};
     await ui.addCase(7, button);
     assert.deepEqual(ui.requests[2], ['/api/cases', 'POST', {tender_id: 7, source: 'report'}]);

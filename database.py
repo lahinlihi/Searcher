@@ -118,19 +118,20 @@ class Tender(db.Model):
             return {'label': '개찰', 'date': self.opening_date.date() if self.opening_date_only else self.opening_date}
         return None
 
-    def display_facts(self, extra=None):
-        """상세·목록에서 함께 쓰는 대표 금액과 보조 일정. 수집값은 그대로 보존한다."""
-        if extra is None:
+    @staticmethod
+    def _notice_parts(extra):
+        if isinstance(extra, str):
             try:
-                extra = json.loads(self.extra_data) if self.extra_data else {}
-            except (ValueError, TypeError):
+                extra = json.loads(extra)
+            except ValueError:
                 extra = {}
         if not isinstance(extra, dict):
             extra = {}
         proof = extra.get('notice_verification')
-        if not isinstance(proof, dict):
-            proof = {}
+        return extra, proof if isinstance(proof, dict) else {}
 
+    @staticmethod
+    def _display_amounts(estimated_price, extra, proof):
         def won(value):
             try:
                 return int(str(value).strip().replace(',', ''))
@@ -144,7 +145,7 @@ class Tender(db.Model):
             if amount and amount > 0:
                 rows[label] = amount
         if not rows:
-            stored, budget = won(self.estimated_price), won(proof.get('budget'))
+            stored, budget = won(estimated_price), won(proof.get('budget'))
             if stored and stored > 0:
                 rows['금액'] = stored
             elif budget and budget > 0:
@@ -153,6 +154,18 @@ class Tender(db.Model):
         vat = won(extra.get('VAT'))
         if vat is not None and vat >= 0:
             rows['부가세'] = vat
+        return label, price, rows
+
+    @staticmethod
+    def within_budget(estimated_price, extra_data, minimum, maximum):
+        """추천 후보를 고를 때도 상세와 같은 금액을 본다. 금액 미정은 포함한다."""
+        _, price, _ = Tender._display_amounts(estimated_price, *Tender._notice_parts(extra_data))
+        return price is None or ((not minimum or price >= minimum) and (not maximum or price <= maximum))
+
+    def display_facts(self, extra=None):
+        """상세·목록에서 함께 쓰는 대표 금액과 보조 일정. 수집값은 그대로 보존한다."""
+        extra, proof = self._notice_parts(self.extra_data if extra is None else extra)
+        label, price, rows = self._display_amounts(self.estimated_price, extra, proof)
         proposal = self._proposal_date(proof)
         # 원문 검증은 비어 있던 deadline_date에도 같은 기한을 채울 수 있다.
         proposal_only = bool(proposal and proposal == self.deadline_date

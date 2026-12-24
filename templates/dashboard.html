@@ -43,9 +43,9 @@
         </div>
 
         <div>
-            <div class="hs-side-title">필터</div>
+            <div class="hs-side-title">이번 화면에서만 적용</div>
             <label class="hs-check"><input type="checkbox" id="f-week" onchange="resetPageAndRender()"> 7일 안에 마감</label>
-            <label class="hs-check"><input type="checkbox" id="f-big" onchange="resetPageAndRender()"> 1억 이상</label>
+            <label class="hs-check" id="quick-budget"><input type="checkbox" id="f-big" onchange="resetPageAndRender()"> 1억 이상</label>
             <label class="hs-check"><input type="checkbox" id="f-noprice" onchange="resetPageAndRender()"> 금액 미정 빼기</label>
         </div>
         </details>
@@ -62,6 +62,12 @@
             <button type="button" class="hs-tab" role="tab" aria-selected="false" data-tab="key" onclick="setTab('key')" title="중점으로 등록한 발주처의 공고 — 관심 키워드와 상관없이 모아 적합도 높은 순으로 보여 줍니다">중점 발주처<span id="cnt-key"></span></button>
             <button type="button" class="hs-tab" role="tab" aria-selected="false" data-tab="similar" onclick="setTab('similar')">비슷한 공고<span id="cnt-similar"></span></button>
             <button type="button" class="hs-tab hs-tab-aside" role="tab" aria-selected="false" data-tab="recent_viewed" onclick="setTab('recent_viewed')">읽은 공고<span id="cnt-recent_viewed"></span></button>
+        </div>
+
+        <div id="saved-budget" class="text-xs text-gray-600" hidden>
+            <button id="budget-chip" type="button" class="hs-btn" aria-controls="hs-list"
+                    onclick="toggleSavedBudget()"></button>
+            <span id="budget-hint"></span>
         </div>
 
         <div id="hs-read-shelf" class="hs-read-shelf" aria-label="읽은 공고" hidden></div>
@@ -114,8 +120,9 @@ function gotoSearch(filter) {
 </script>
 <script>
 const HS_USER_ID = {{ g.user.id }};
+window.HS_SAVED_BUDGET = {{ saved_budget | default({}) | tojson }};
 window.HS_PERSONAL_DASHBOARD = {{ 'false' if sharing and sharing.legacy_owner else 'true' }};
 </script>
 <script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
-<script src="{{ url_for('static', filename='js/dashboard.js', v='20261223-2') }}"></script>
+<script src="{{ url_for('static', filename='js/dashboard.js', v='20261224-r2') }}"></script>
 {% endblock %}

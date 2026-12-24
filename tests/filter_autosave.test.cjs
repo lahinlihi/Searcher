@@ -27,6 +27,7 @@ async function screen(options = {}) {
             return options.post ? options.post() : {ok: true};
         },
     });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/js/common.js'), 'utf8'), ctx);
     vm.runInContext(html.split('<script>')[1].split('</script>')[0], ctx);
     await ctx.loadInterestKeywords();
     async function tick() {

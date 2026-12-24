@@ -87,6 +87,20 @@ function toKoreanAmount(won) {
     return parts.length ? parts.join(' ') + '원' : '';
 }
 
+// 원 단위 검색 경계. 만원 아래 잔액이 있으면 반올림하지 않는다.
+function formatAmountRange(minWon, maxWon) {
+    const label = value => {
+        if (value == null || value === '') return '';
+        const won = Number(value);
+        if (!won || won % 10000) return won.toLocaleString('ko-KR') + '원';
+        return toKoreanAmount(won).replace(/억원$/, '억');
+    };
+    const min = label(minWon), max = label(maxWon);
+    if (min && max) return min + ' ~ ' + max;
+    if (min) return min + ' 이상';
+    return max ? max + ' 이하' : '';
+}
+
 // 공고 대표 금액은 tender-row.js의 hsPrice로 표시한다.
 function formatPrice(price) {
     if (price >= 100000000) {
@@ -104,7 +118,9 @@ function formatPrice(price) {
 // 알림을 닫은 여부와 관계없이 미열람 공고 수를 표시한다.
 function updateMemoBadge(count) {
     const label = count > 0 ? count.toLocaleString('ko-KR') : '';
-    for (const id of ['memo-badge', 'memo-badge-mobile']) {
+    const menu = document.getElementById('mobile-menu-btn');
+    if (menu) menu.setAttribute('aria-label', label ? '메뉴, 미열람 검토공고 ' + label + '건' : '메뉴');
+    for (const id of ['memo-badge', 'memo-badge-mobile', 'memo-badge-toggle']) {
         const badge = document.getElementById(id);
         if (!badge) continue;
         badge.textContent = label;

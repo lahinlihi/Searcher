@@ -5,7 +5,7 @@ import re
 import unicodedata
 
 from award_db import (AWARD_DATE, CONTRACT_AMOUNT, CONTRACT_WINDOWS, _ONE_PARTY, _SHARE,
-                      bizno, history_floor)
+                      bizno, history_floor, title_text)
 
 
 def _rows(c, sql, params):
@@ -165,14 +165,16 @@ _TOTALS = """
     sum(amount) FILTER (WHERE kind='contract' AND share IS NULL) unknown_amount,
     share_total(amount, share) FILTER (WHERE kind='contract')
 """
-_SUMMARY = f"""
-SELECT bizno, latest_name(company_name,date,kind,item_id) name,
+_SUMMARY_SQL = f"""
+SELECT {{extra}}bizno, latest_name(company_name,date,kind,item_id) name,
        sum(kind='contract') contract_count, sum(kind='award') award_count,
        {_TOTALS} total_amount,
        max(CASE WHEN kind='contract' THEN date END) last_contract_date,
        CASE WHEN bizno='' THEN kind || ':' || item_id ELSE bizno END identity
 FROM entries GROUP BY identity
 """
+_SUMMARY = _SUMMARY_SQL.format(extra='')
+_COMPANY_DETAIL = _SUMMARY_SQL.format(extra="sum(amount) FILTER (WHERE kind='award') award_amount, ")
 _SEARCH_ORDER = ' ORDER BY contract_count DESC, award_count DESC, total_amount DESC, identity'
 _RANK_AMOUNT = 'coalesce(total_amount,0)+coalesce(unknown_amount,0)'
 _AGENCY_ORDER = {
@@ -279,8 +281,11 @@ def _listing(c, sql, params, total, *, projects=False):
             SELECT ref,award_id FROM candidates WHERE contracts=1 AND awards=1
         )
     """
+    # 사업명은 별도 요약이 없다. 같은 후보를 다시 검색하지 않고 목록과 함께 건수를 센다.
+    count = '(SELECT count(*) FROM entries)' if total is None else ':entry_count'
+    params = dict(params, entry_count=total)
     items = _rows(c, linked + f"""
-        SELECT e.*, (SELECT count(*) FROM pairs) pair_count,
+        SELECT e.*, {count} - (SELECT count(*) FROM pairs) AS list_count,
                a.amount award_amount, {AWARD_DATE} award_date, a.winner_bizno, a.winner_name,
                a.notice_order award_order, a.agency_name award_agency, a.name award_name,
                CASE WHEN a.rowid IS NOT NULL THEN EXISTS (
@@ -302,13 +307,15 @@ def _listing(c, sql, params, total, *, projects=False):
             LEFT JOIN award_results a ON a.rowid=CASE WHEN e.kind='award' THEN e.item_id ELSE p.award_id END
         ORDER BY e.date DESC,e.kind DESC,e.ref DESC,e.item_id DESC""", params)
     if items:
-        total -= items[0]['pair_count']
-    elif total and params['offset']:
-        total -= c.execute(linked + 'SELECT count(*) FROM pairs', params).fetchone()[0]
+        total = items[0]['list_count']
+    elif params['offset'] and total != 0:
+        total = c.execute(linked + f'SELECT {count} - (SELECT count(*) FROM pairs)', params).fetchone()[0]
+    else:
+        total = 0
     contracts = {}
     for row in items:
         _mark_share(row)
-        del row['item_id'], row['pair_count']
+        del row['item_id'], row['list_count']
         winner_no = row.pop('winner_bizno')
         award = dict(kind='award', notice_no=row['notice_no'], notice_order=row.pop('award_order'),
                      bizno=winner_no, company_name=row.pop('winner_name'), amount=row.pop('award_amount'),
@@ -348,7 +355,7 @@ def _listing(c, sql, params, total, *, projects=False):
 def company(c, number, page, per_page, *, year=None, min_amount=0):
     params = _page(page, per_page, year, min_amount, bizno=number)
     sql = _events('p.bizno=:bizno', 'a.winner_bizno=:bizno')
-    summary = c.execute(sql + _SUMMARY, params).fetchone()
+    summary = c.execute(sql + _COMPANY_DETAIL, params).fetchone()
     if not summary:
         if (year or min_amount) and c.execute(sql + 'SELECT 1 FROM entries LIMIT 1',
                                               dict(params, year='', min_amount=0)).fetchone():
@@ -394,11 +401,36 @@ def agencies(c, q, page, per_page, *, year=None, min_amount=0):
     return dict(items=items, total=total)
 
 
-def agency(c, code, name, page, per_page, *, company_page=None, year=None, min_amount=0, sort='count'):
+def _title_match(title):
+    # 각 단어는 FTS 연산자가 아닌 문자 그대로의 구절이다. 공백으로 나눈 구절은 모두 일치해야 한다.
+    return ' AND '.join('"' + title_text(term).replace('"', '""') + '"'
+                        for term in dict.fromkeys(title.split()))
+
+
+_TITLE_CONTRACT = """c.contract_no IN (
+    SELECT contract_no FROM contracts WHERE rowid IN (
+        SELECT rowid FROM contract_titles WHERE contract_titles MATCH :title))"""
+_TITLE_AWARD = "a.rowid IN (SELECT rowid FROM award_titles WHERE award_titles MATCH :title)"
+
+
+def projects(c, q, page, per_page, *, year=None, min_amount=0):
+    if len(''.join(q.split())) < 2:
+        return dict(items=[], total=0)
+    params = _page(page, per_page, year, min_amount, title=_title_match(q))
+    sql = _events(_TITLE_CONTRACT, _TITLE_AWARD, projects=True)
+    return _listing(c, sql, params, None, projects=True)
+
+
+def agency(c, code, name, page, per_page, *, company_page=None, year=None, min_amount=0, sort='count',
+           title=''):
     key = 'code' if code else 'name'
     params = _page(page, per_page, year, min_amount, agency=code or name)
     demand = f'contract_no IN (SELECT contract_no FROM contract_demand_agencies WHERE {key}=:agency)'
     award = f'a.agency_{key}=:agency'
+    if title:
+        params['title'] = _title_match(title)
+        demand += ' AND ' + _TITLE_CONTRACT
+        award += ' AND ' + _TITLE_AWARD
     sql = _events('c.' + demand, award, projects=True)
     summary = dict(c.execute(sql + """
         SELECT count(*) FILTER (WHERE kind='contract') contract_count,
@@ -412,7 +444,7 @@ def agency(c, code, name, page, per_page, *, company_page=None, year=None, min_a
     result = _listing(c, sql, params, summary['contract_count'] + summary['award_count'], projects=True)
     result['summary'] = summary
     result['company_page'] = company_page or page
-    company_params = _page(result['company_page'], per_page, year, min_amount, agency=code or name)
+    company_params = dict(params, offset=(result['company_page'] - 1) * per_page)
     ranking = _events('p.' + demand, award) + _SUMMARY + _AGENCY_ORDER[sort]
     result['companies'], result['company_total'] = _groups(c, ranking, company_params)
     return result

@@ -81,3 +81,39 @@ def test_history_uses_displayed_agency_and_explains_lookup(tenders_app, login, c
     assert url.path == '/awards' and parse_qs(url.query) == {'mode': ['agency'], 'q': [name]}
     description = page.find(id=page.find(id='history-toggle-btn')['aria-describedby']).get_text()
     assert '나라장터' in description and '외부' in description and '비슷한' in description
+
+
+def test_recommendations_use_displayed_budget_before_paging_and_bypass_only_this_visit(
+        tenders_app, client, make_tender, make_prefs, make_user, login):
+    import json
+    import missed_diagnosis
+
+    user = make_user()
+    prefs = make_prefs(user, interest=['교육'], budget_min=100_000_000, budget_max=200_000_000)
+    login(user)
+
+    def add(title, price=None, **extra):
+        return make_tender(title=title + ' 교육 운영 용역', estimated_price=price,
+                           extra_data=json.dumps(extra))
+
+    small = add('소액', asignBdgtAmt='33,300,000')
+    other = add('검증', notice_verification={'budget': '30000000'})
+    too_big = add('초과', 150_000_000, presmptPrce='200000001')
+    lower = add('하한', 90_000_000, asignBdgtAmt='100000000')
+    upper = add('상한', 200_000_000)
+    unknown = add('미정', 0)
+    missing = add('미상')
+    route = '/api/dashboard?fresh=1&limit=2'
+    result = client.get(route).json
+    assert result['totals']['urgent_tenders'] == 4
+    assert result['budget_range'] == {'min': 100_000_000, 'max': 200_000_000}
+    rows = result['urgent_tenders'] + client.get(route + '&offset=2').json['urgent_tenders']
+    assert {t['id']: t['headline_price'] for t in rows} == {
+        lower.id: 100_000_000, upper.id: 200_000_000, unknown.id: None, missing.id: None}
+    relaxed = client.get(route + '&ignore_budget=1').json
+    assert relaxed['totals']['urgent_tenders'] == 7
+    assert client.get(route).json['totals']['urgent_tenders'] == 4
+    assert prefs.get_budget_range() == result['budget_range']
+    for tender in (small, other, too_big):
+        assert '금액 범위 밖' in missed_diagnosis._interest_reasons(tender, {
+            'interest_keywords': ['교육'], 'exclude_keywords': [], 'budget_range': result['budget_range']})

@@ -6,7 +6,7 @@
     <title>{% block title %}HIGH-SEARCH{% endblock %}</title>
 
     <!-- 출력 안전 함수(safeHtml 등) — 다른 모든 스크립트보다 먼저 -->
-    <script src="{{ url_for('static', filename='js/common.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/common.js', v='20261224-r2') }}"></script>
 
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -18,7 +18,7 @@
 
     <!-- Custom CSS — hs-theme.css 가 뒤에 와서 공통 클래스를 새 디자인으로 덮는다 -->
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='20261215-1') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/hs-theme.css', v='20261215-1') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/hs-theme.css', v='20261224-r2') }}">
 
     {% block extra_css %}{% endblock %}
 </head>
@@ -46,6 +46,22 @@
         {% if g.user %}<a id="{{ badge_id }}" href="/review-tenders?filter=unread" class="hidden hs-count" aria-label="미열람 검토공고"></a>{% endif %}
     </div>
     {% endmacro %}
+    {% macro main_links(badge_id) %}
+        {% set current = '/recommendations' if p == '/' else p %}
+        {% set menu = [('/recommendations', '추천공고'), ('/search', '상세검색'),
+                       ('/bookmarks', '관심공고'), ('/cases', '놓친 공고'), ('/review-tenders', '검토공고'),
+                       ('/awards', '수주 이력')] %}
+        {% if g.user and g.user.can_view_trends %}
+            {% set menu = menu + [('/trends', '사업동향')] %}
+        {% endif %}
+        {% for href, label in menu %}
+        {% if href == '/review-tenders' %}
+        {{ review_link(badge_id) }}
+        {% else %}
+        <a href="{{ href }}" class="hs-nav-link{% if current == href %} active{% endif %}"{% if current == href %} aria-current="page"{% endif %}>{{ label }}</a>
+        {% endif %}
+        {% endfor %}
+    {% endmacro %}
     <header class="hs-topbar">
         <div class="hs-topbar-inner">
             <a href="/" class="hs-logo"><img src="{{ url_for('static', filename='img/logo.jfif') }}" alt="HIGH-SEARCH 추천공고"></a>
@@ -59,20 +75,7 @@
             </form>
 
             <nav class="hs-nav" aria-label="주 메뉴">
-                {% set current = '/recommendations' if p == '/' else p %}
-                {% set menu = [('/recommendations', '추천공고'), ('/search', '상세검색'),
-                               ('/bookmarks', '관심공고'), ('/cases', '놓친 공고'), ('/review-tenders', '검토공고'),
-                               ('/awards', '수주 이력')] %}
-                {% if g.user and g.user.can_view_trends %}
-                    {% set menu = menu + [('/trends', '사업동향')] %}
-                {% endif %}
-                {% for href, label in menu %}
-                {% if href == '/review-tenders' %}
-                {{ review_link('memo-badge') }}
-                {% else %}
-                <a href="{{ href }}" class="hs-nav-link{% if current == href %} active{% endif %}"{% if current == href %} aria-current="page"{% endif %}>{{ label }}</a>
-                {% endif %}
-                {% endfor %}
+                {{ main_links('memo-badge') }}
                 {% if g.user %}
                 <details class="hs-nav-more">
                     <summary>관리
@@ -103,7 +106,8 @@
             </div>
             {% endif %}
 
-            <button id="mobile-menu-btn" type="button" class="hs-menu-btn" aria-label="메뉴 열기" aria-expanded="false" aria-controls="mobile-menu" onclick="toggleMobileMenu()">
+            <button id="mobile-menu-btn" type="button" class="hs-menu-btn" aria-label="메뉴" aria-expanded="false" aria-controls="mobile-menu" onclick="toggleMobileMenu()">
+                {% if g.user %}<span id="memo-badge-toggle" class="hs-count hidden" aria-hidden="true"></span>{% endif %}
                 <svg id="hamburger-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"></path></svg>
                 <svg id="close-icon" class="hidden" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 18L18 6M6 6l12 12"></path></svg>
             </button>
@@ -112,7 +116,7 @@
         <!-- 휴대폰·태블릿 메뉴 -->
         <div id="mobile-menu" class="hidden hs-mobile-menu">
             {% if g.user %}
-            {{ review_link('memo-badge-mobile') }}
+            {{ main_links('memo-badge-mobile') }}
             <div class="hs-menu-label">관리</div>
             {{ digest_links() }}
             <a href="/filters" class="{% if p == '/filters' %}active{% endif %}">필터관리</a>

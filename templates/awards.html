@@ -3,17 +3,19 @@
 {% block content %}
 <section class="max-w-5xl mx-auto" aria-labelledby="award-heading">
     <h1 id="award-heading" class="text-2xl font-bold">수주 이력</h1>
-    <p class="mt-2 text-gray-600">나라장터 용역 계약과 낙찰을 업체나 수요기관별로 확인하세요.</p>
+    <p class="mt-2 text-gray-600">업체명, 수요기관명 또는 사업명으로 나라장터 용역 계약과 낙찰을 찾아보세요.</p>
     <form id="award-search" role="search" class="mt-5 flex flex-wrap gap-2 max-w-2xl">
         <label for="award-mode" class="hs-sr">검색 대상</label>
         <select id="award-mode" class="hs-input w-full sm:w-auto">
             <option value="company">업체</option>
             <option value="agency">수요기관</option>
+            <option value="title">사업명</option>
         </select>
         <label for="award-query" class="hs-sr" id="award-label">업체명 또는 사업자등록번호</label>
         <input id="award-query" type="search" class="hs-input min-w-0 flex-1" placeholder="업체명 또는 사업자등록번호">
         <button class="hs-btn-primary shrink-0" type="submit">검색</button>
     </form>
+    <p id="award-title-help" class="mt-2 text-sm text-gray-600" hidden>사업명은 공백을 빼고 2글자 이상 입력하세요. 띄어 쓴 낱말이 모두 들어간 사업을 찾습니다.</p>
     <div class="mt-3 space-y-1 text-sm text-gray-600">
         {% for label, dates in periods.items() %}
         <p><strong class="mr-2">{{ label }}</strong>{{ dates }} 자료{% if filling %} · 계속 채우는 중{% endif %}</p>
@@ -38,9 +40,17 @@
                 </select>
             </label>
         </div>
+        <form id="award-title-filter" class="mt-3 max-w-xl" hidden>
+            <label for="award-title" class="block text-sm mb-1">이 기관의 사업명으로 걸러보기</label>
+            <div class="flex gap-2">
+                <input id="award-title" type="search" class="hs-input min-w-0 flex-1"
+                       placeholder="사업명" aria-describedby="award-title-help">
+                <button type="submit" class="hs-btn shrink-0">적용</button>
+            </div>
+        </form>
     </fieldset>
     <div class="mt-3 space-y-1 text-sm text-gray-600">
-        <p>업체 합계에는 확인된 몫만, 사업별 목록에는 전체 금액을 표시합니다.</p>
+        <p>계약의 업체 합계에는 확인된 몫만, 사업별 목록에는 전체 금액을 표시합니다. 낙찰 금액은 따로 합산합니다.</p>
         <details>
             <summary class="cursor-pointer hs-link font-semibold py-1">숫자 읽는 법</summary>
             <ul class="list-disc pl-5 space-y-1 leading-relaxed">
@@ -60,5 +70,5 @@
 </section>
 {% endblock %}
 {% block extra_js %}
-<script src="{{ url_for('static', filename='js/awards.js') }}"></script>
+<script src="{{ url_for('static', filename='js/awards.js', v='20261224-r2') }}"></script>
 {% endblock %}

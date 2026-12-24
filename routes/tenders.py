@@ -199,12 +199,11 @@ def _apply_interest_filters(query, prefs, *, normalized=None, similar=False):
         includes = db.or_(*(_title_contains(kw, normalized) for kw in prefs['interest_keywords']))
         query = query.filter(~includes if similar else includes)
     budget = prefs['budget_range']
-    if budget.get('min'):
-        query = query.filter(
-            db.or_(Tender.estimated_price == None, Tender.estimated_price >= budget['min']))
-    if budget.get('max'):
-        query = query.filter(
-            db.or_(Tender.estimated_price == None, Tender.estimated_price <= budget['max']))
+    if budget.get('min') or budget.get('max'):
+        conn = db.session.connection().connection.driver_connection
+        conn.create_function('within_budget', 4, Tender.within_budget, deterministic=True)
+        query = query.filter(sql_func.within_budget(
+            Tender.estimated_price, Tender.extra_data, budget.get('min'), budget.get('max')))
     return query
 
 
@@ -329,6 +328,7 @@ def _filter_closed_partners(rows, now):
 _SUMMARY_COLUMNS = (
     Tender.id, Tender.title, Tender.agency, Tender.demand_agency, Tender.tender_number,
     Tender.source_site, Tender.status, Tender.announced_date, Tender.deadline_date, Tender.url, Tender.extra_data,
+    Tender.estimated_price,
 )
 
 
@@ -387,12 +387,17 @@ def api_dashboard():
         uid = g.user.id if g.user else None
         fresh_only = request.args.get('fresh') == '1'
         prefs = load_user_prefs(uid)
+        saved_budget = prefs['budget_range']
+        if request.args.get('ignore_budget') == '1':
+            prefs = dict(prefs, budget_range={})
         include_keywords = prefs['interest_keywords']
         scorer = Scorer(uid)
         summary = _dashboard_summary(now, scorer.rules)
 
         # ── 목록 3개: 조건만 다르고, 관심 설정 필터와 정렬은 같다 ──────────────
         response_data = {'summary': summary}
+        if 'limit' in request.args or saved_budget:
+            response_data['budget_range'] = saved_budget
         matched = 0
         # fresh=1: 15칸을 '아직 처리 안 한 공고'로 채운다 — 열어 본 공고는 바로, 담은 공고는 다음 날 빠지고 다음 순위가 올라온다
         if include_keywords:
@@ -596,19 +601,33 @@ def _csv_arg(name):
     return [v.strip() for v in request.args.get(name, '').split(',') if v.strip()]
 
 
-def _keyword_expression(expr):
+def _keyword_groups(expr):
     """쉼표는 OR, 공백과 +는 AND. 큰따옴표 안은 구두점과 공백까지 그대로 찾는다."""
     groups = [[]]
     for token in re.findall(r'"[^"]*"|[^,\s+"]+|,', expr):
         if token == ',':
             groups.append([])
-        elif token.startswith('"'):
-            phrase = token[1:-1]
-            if phrase.strip():
-                groups[-1].append(Tender.title.contains(phrase, autoescape=True))
-        else:
-            groups[-1].append(_title_contains(token))
-    clauses = [db.and_(*terms) for terms in groups if terms]
+        elif not token.startswith('"') or token[1:-1].strip():
+            groups[-1].append(token)
+    return [group for group in groups if group]
+
+
+def _and_terms(expr):
+    groups = _keyword_groups(expr)
+    if len(groups) != 1:
+        return []
+    terms = list(dict.fromkeys(groups[0]))[:5]
+    return terms if len(terms) > 1 else []
+
+
+def _keyword_condition(token):
+    if token.startswith('"'):
+        return Tender.title.contains(token[1:-1], autoescape=True)
+    return _title_contains(token)
+
+
+def _keyword_expression(expr):
+    clauses = [db.and_(*map(_keyword_condition, terms)) for terms in _keyword_groups(expr)]
     return db.or_(*clauses) if clauses else None
 
 
@@ -649,7 +668,7 @@ def _apply_preset(query, preset):
     return query
 
 
-def _apply_search_fields(query):
+def _apply_search_fields(query, *, include_keywords=True):
     """목록과 내보내기의 검색어·금액 조건을 같은 방식으로 해석한다."""
     args = request.args
     query = _apply_preset(query, _search_preset())
@@ -658,8 +677,8 @@ def _apply_search_fields(query):
         prefs = dict(load_user_prefs(g.user.id), budget_range={})
         query = _apply_interest_filters(query, prefs)
     else:
-        query = _apply_keywords(query, [args.get('include_keywords', '')],
-                                [args.get('exclude_keywords', '')])
+        include = [args.get('include_keywords', '')] if include_keywords else []
+        query = _apply_keywords(query, include, [args.get('exclude_keywords', '')])
     if args.get('status'):
         query = query.filter_by(status=args['status'])
     min_price = args.get('min_price', type=int)
@@ -758,6 +777,42 @@ def _apply_agency_and_region(query, regions, agency_include, agency_exclude):
     return query
 
 
+def _search_term_counts(query, terms, visible_rows, business_types, scorer, include_goods):
+    """최대 다섯 조건을 한 번에 읽어 취소·대체 근거를 공유하고, 각 단어 안에서 교차 게시를 합친다."""
+    if not terms:
+        return []
+    checks = [_keyword_condition(term) for term in terms]
+    matches = {}
+    rows = []
+    width = len(_SUMMARY_COLUMNS)
+    for row in query.with_entities(*_SUMMARY_COLUMNS, *checks).filter(db.or_(*checks)):
+        tender = _SummaryRow._make(row[:width])
+        rows.append(tender)
+        matches[tender.id] = row[width:]
+
+    found, partners = visible_rows(rows)
+    if business_types:
+        filtered, _, _ = _apply_business_types(found, business_types, rules=scorer.rules,
+                                                include_goods=include_goods)
+        passing = {t.id for t in filtered}
+    else:
+        passing = {t.id for t in found if include_goods or not scorer.rules.match(t)}
+    counts = []
+    for index, term in enumerate(terms):
+        candidates = [t for t in found if matches[t.id][index]]
+        aliases = {}
+        representatives = unique_cross_posts(candidates, aliases=aliases, incubators=partners)
+        # 교차 게시 두 제목의 제외·유형 판정이 다르면 실제 목록과 같은 순서로 대표를 정한다.
+        # 해당 쌍만 채점하고 나머지는 중복 판정에 필요한 문맥으로 남긴다.
+        disputed = {tid for a, b in aliases.items() if (a in passing) != (b in passing) for tid in (a, b)}
+        if disputed:
+            ordered = scorer.sort(t for t in candidates if t.id in disputed)
+            ordered.extend(t for t in candidates if t.id not in disputed)
+            representatives = unique_cross_posts(ordered, incubators=partners)
+        counts.append({'term': term, 'count': sum(t.id in passing for t in representatives)})
+    return counts
+
+
 @bp.route('/api/tenders')
 @login_required
 def api_tenders():
@@ -778,7 +833,9 @@ def api_tenders():
             business_types, include_goods = _search_type_options()
         except ValueError as exc:
             return jsonify(error=str(exc)), 400
-        query = _apply_search_fields(query)
+        # 0건이면 포함 검색어만 바꿔 같은 조건에서 다시 셀 수 있도록 분리한다.
+        query = _apply_search_fields(query, include_keywords=False)
+        expression = '' if args.get('use_interest') == '1' else args.get('include_keywords', '')
 
         # ── 날짜 ────────────────────────────────────────────────────────────
         date_args = {k: args.get(k, '') for k in (
@@ -816,26 +873,31 @@ def api_tenders():
         prefs = load_user_prefs(uid)
         interest_keywords = prefs['interest_keywords']
         scorer = Scorer(uid)
-        # 마감일 색인 사용 여부로 동점 공고 순서가 바뀌지 않도록 기존 등록 순서를 맞춘다.
-        found = sorted(query, key=lambda tender: tender.id)
-        if not kind and not show_results:
-            # 예전 게시판은 발표도 일반으로 저장했으므로 DB를 덮어쓰지 않고 표시만 구분한다.
-            found = _without_result_notices(found)
-        if include_unknown:
-            from crawlers.notice_feed import notice_status
-            # 일부 게시판은 취소 표시가 제목에만 있다. 추가 노출하는 건에 기존 수집 기준을 적용한다.
-            found = [t for t in found if t.deadline_date or notice_status(t.title) != '취소공고']
         only_active = current_only and not args.get('status') and not unknown_only
-        if only_active:
-            found = current_notices(found, now=now)
-        elif include_unknown:
-            # 상태 필터가 지정돼도 추가한 미확인 건은 취소·대체·접수종료를 제외한다.
-            active = {t.id for t in current_notices([t for t in found if not t.deadline_date])}
-            found = [t for t in found if t.deadline_date or t.id in active]
-        if current_only and not unknown_only:
-            found, partners = _filter_closed_partners(found, now)
-        else:
-            partners = incubator_partners(found)
+
+        def visible_rows(rows):
+            # 마감일 색인 사용 여부로 동점 공고 순서가 바뀌지 않도록 기존 등록 순서를 맞춘다.
+            found = sorted(rows, key=lambda tender: tender.id)
+            if not kind and not show_results:
+                # 예전 게시판은 발표도 일반으로 저장했으므로 DB를 덮어쓰지 않고 표시만 구분한다.
+                found = _without_result_notices(found)
+            if include_unknown:
+                from crawlers.notice_feed import notice_status
+                # 일부 게시판은 취소 표시가 제목에만 있다. 추가 노출하는 건에 기존 수집 기준을 적용한다.
+                found = [t for t in found if t.deadline_date or notice_status(t.title) != '취소공고']
+            if only_active:
+                found = current_notices(found, now=now)
+            elif include_unknown:
+                # 상태 필터가 지정돼도 추가한 미확인 건은 취소·대체·접수종료를 제외한다.
+                active = {t.id for t in current_notices([t for t in found if not t.deadline_date])}
+                found = [t for t in found if t.deadline_date or t.id in active]
+            if current_only and not unknown_only:
+                found, partners = _filter_closed_partners(found, now)
+            else:
+                partners = incubator_partners(found)
+            return found, partners
+
+        found, partners = visible_rows(_apply_keywords(query, [expression], []))
         scores = scorer.score(found)
         aliases = {}
         tenders = unique_cross_posts(scorer.sort(found, scores), aliases=aliases, incubators=partners)
@@ -847,6 +909,8 @@ def api_tenders():
             tenders, business_types, scores if interest_keywords else None,
             rules=scorer.rules, include_goods=include_goods)
         total = len(tenders)
+        term_counts = [] if total else _search_term_counts(
+            query, _and_terms(expression), visible_rows, business_types, scorer, include_goods)
         page_items = tenders[(page - 1) * per_page:page * per_page]
         inactive = {} if only_active else inactive_notices(page_items)
 
@@ -883,6 +947,7 @@ def api_tenders():
             'pages': (total + per_page - 1) // per_page,
             'current_page': page,
             'business_type_counts': type_counts,
+            'term_counts': term_counts,
             'hidden_goods': hidden_goods,
             'interest_keywords': interest_keywords
         })

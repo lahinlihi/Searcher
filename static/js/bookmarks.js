@@ -58,7 +58,7 @@ function labelDropdown(bookmarkId, currentLabel) {
     ).join('');
     return `<label class="hs-sr" for="label-sel-${bookmarkId}">검토 표시</label>
             <select id="label-sel-${bookmarkId}" onchange="saveLabel(${bookmarkId}, this)" class="hs-input hs-label-select"
-                    title="관심공고 목록에서만 적용하는 가산점입니다">${options}</select>`;
+                    aria-describedby="bookmark-label-help" title="관심공고 목록에서만 적용하는 가산점입니다">${options}</select>`;
 }
 
 function renderBookmarkRow(t) {

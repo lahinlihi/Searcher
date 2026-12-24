@@ -249,7 +249,7 @@ class _Run:
 
 def _execute(windows, path=None):
     results = []
-    with run_lock(), db.connect(path) as c:
+    with run_lock(), db.connect(path, collector_locked=True) as c:
         with c:
             c.execute("""UPDATE award_fetch_windows SET status='partial', error='이전 실행 중단', finished_at=?
                          WHERE status='running'""", (_now(),))

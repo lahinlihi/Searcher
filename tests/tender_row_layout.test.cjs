@@ -128,4 +128,39 @@ test('관심공고 기준을 넘은 응답에서만 한 번 알리고 가산점 
     const menu = ctx.labelDropdown(3,'executable');
     assert.ok(menu.includes('수행 가능 (+15점)'));
     assert.match(menu,/관심공고 목록에서만/);
+    assert.match(menu,/aria-describedby="bookmark-label-help"/);
+});
+
+test('390px에서도 내 검토는 한 줄이고 긴 결과와 메뉴 숫자는 화면에 들어간다', async t => {
+    let chromium;
+    try { ({chromium} = require('playwright')); }
+    catch { return t.skip('Playwright 미설치'); }
+    const browser = await chromium.launch({executablePath: process.env.CHROME_PATH});
+    t.after(() => browser.close());
+    const page = await browser.newPage({offline:true, viewport:{width:390, height:720}});
+    const read = file => fs.readFileSync(path.join(__dirname, '..', 'templates', file), 'utf8');
+    const review = read('detail.html').match(/<div class="hs-review hs-dj-review">[^]*?<\/div>\s*<\/div>/)[0];
+    const menu = read('base.html').match(/<button id="mobile-menu-btn"[^]*?<\/button>/)[0].replace(/{%.*?%}/g, '');
+    await page.setContent('<style>*{box-sizing:border-box}.hidden{display:none}body{margin:0}</style>' +
+        '<div class="hs-topbar-inner"><div style="flex:1"></div>' + menu + '</div>' +
+        '<main class="hs-main"><aside class="hs-dhero-side"><div class="hs-panel">' + review + '</div></aside></main>');
+    await page.addStyleTag({path:path.join(__dirname,'../static/css/hs-theme.css')});
+    await page.addScriptTag({path:path.join(__dirname,'../static/js/common.js')});
+    await page.evaluate(() => {
+        document.getElementById('review-btn').textContent = '자격 불가 · 업종 제한, 규모 제한, 실적 제한, 직접생산확인증명서 필요 ▾';
+        updateMemoBadge(1204);
+    });
+    const lines = await page.locator('.hs-dj-l').evaluate(label => {
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        return range.getClientRects().length;
+    });
+    assert.equal(lines, 1);
+    const result = await page.locator('#review-btn').boundingBox();
+    assert.ok(result.x + result.width <= 390);
+    const badge = await page.locator('#mobile-menu-btn .hs-count').boundingBox();
+    assert.ok(badge && badge.y >= 0 && badge.x + badge.width <= 390);
+    assert.equal(await page.locator('#mobile-menu-btn').getAttribute('aria-label'), '메뉴, 미열람 검토공고 1,204건');
+    await page.evaluate(() => updateMemoBadge(0));
+    assert.equal(await page.locator('#mobile-menu-btn .hs-count').isVisible(), false);
 });

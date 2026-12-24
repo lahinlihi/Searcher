@@ -23,6 +23,7 @@ def test_filter_warning_tracks_only_unsaved_changes():
     let ok = true;
     global.fetch = async path => ({ok, json:async () => path.includes('agency-weights') ? [] :
         {keywords:['교육'], exclude_keywords:['채용'], type_weights:{교육운영:45}, budget_range:{min:10000}}});
+    require('vm').runInThisContext(fs.readFileSync('static/js/common.js', 'utf8'));
     require('vm').runInThisContext(html.split('<script>')[1].split('</script>')[0]);
     function check(dirty) {
         const event = new Event('beforeunload', {cancelable:true});

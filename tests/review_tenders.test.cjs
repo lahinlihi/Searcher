@@ -76,20 +76,20 @@ test('마감이 없는 공고도 원문에서 접수 종료가 확인되면 지�
     assert.match(ui.html(), /마감 지난 공고 1건/);
 });
 
-test('메뉴에서 미열람 탭으로 들어와도 일괄 읽음 처리하지 않고 양쪽 배지를 갱신한다', async () => {
+test('메뉴에서 미열람 탭으로 들어와도 일괄 읽음 처리하지 않고 메뉴와 열기 버튼의 배지를 갱신한다', async () => {
     const rows = [tender(1, 2), {...tender(2, 3), is_unread:false}];
     const ui = screen(rows, '?filter=unread');
     await ui.start();
     assert.deepEqual(ui.requests, ['/api/memos/tenders']);
     assert.deepEqual(order(ui.html()), [1]);
-    for (const id of ['memo-badge','memo-badge-mobile']) {
+    for (const id of ['memo-badge','memo-badge-mobile','memo-badge-toggle']) {
         assert.equal(ui.byId(id).textContent, '1');
         assert.equal(ui.byId(id).classList.contains('hidden'), false);
     }
     rows[0].is_unread = false;
     await ui.ctx.loadReviewTenders();
     assert.match(ui.html(), /미열람 공고가 없습니다/);
-    for (const id of ['memo-badge','memo-badge-mobile']) {
+    for (const id of ['memo-badge','memo-badge-mobile','memo-badge-toggle']) {
         assert.equal(ui.byId(id).classList.contains('hidden'), true);
     }
 });
@@ -145,7 +145,7 @@ test('기존 알림 응답은 닫은 팝업과 별개로 배지를 갱신하고 
     for (const expected of ['1,204', '']) {
         vm.runInContext('{'+source+'}', ui.ctx);
         await new Promise(setImmediate);
-        for (const id of ['memo-badge','memo-badge-mobile']) {
+        for (const id of ['memo-badge','memo-badge-mobile','memo-badge-toggle']) {
             assert.equal(ui.byId(id).textContent, expected);
             assert.equal(ui.byId(id).classList.contains('hidden'), !expected);
         }

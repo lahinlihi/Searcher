@@ -19,6 +19,8 @@ function isMobile() {
 }
 
 let currentPage = 1;
+let filterTimer;
+let searchSerial = 0;
 let currentFilters = {};
 let savedPresetId = null;
 let currentKeywords = []; // 현재 검색한 키워드들
@@ -242,6 +244,9 @@ document.addEventListener('DOMContentLoaded', function() {
         if (!urlParams.has('business_types')) urlParams.set('business_types', preset.types);
         if (!urlParams.has('include_unknown')) urlParams.set('include_unknown', '0');
     }
+    for (const input of document.querySelectorAll('[name="business_types"]')) {
+        input.addEventListener('change', scheduleFilterSearch);
+    }
     const goods = document.getElementById('include-goods');
     goods.addEventListener('change', () => searchTenders(1));
     document.getElementById('hidden-goods').addEventListener('click', () => {
@@ -335,6 +340,7 @@ function saveSearchUrl(params) {
         query.set('use_interest', '1');
     }
     try { window.history.replaceState(window.history.state, '', '?' + query); } catch (_) { /* 주소 변경이 제한돼도 검색은 계속한다. */ }
+    return query;
 }
 
 async function applyInterestAndSearch(page = 1, paging = false, options) {
@@ -395,20 +401,20 @@ function toggleRegion(region) {
     }
 }
 
-// 금액 프리셋 (min/max는 만원 단위)
-function setAmountPreset(min, max) {
-    document.getElementById('min-price').value = min !== null ? min : '';
-    document.getElementById('max-price').value = max !== null ? max : '';
-    // 활성 버튼 강조
-    document.querySelectorAll('.amount-preset-btn').forEach(b => b.classList.remove('active'));
-    event.currentTarget.classList.add('active');
+// 연달아 고르는 동안 드로어를 유지하고, 이전 조건의 응답이 새 결과를 덮지 않게 한다.
+function scheduleFilterSearch() {
+    ++searchSerial;
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(() => searchTenders(1, false, {automatic: true}), 300);
 }
 
-function clearAmountPreset() {
-    document.getElementById('min-price').value = '';
-    document.getElementById('max-price').value = '';
+// 금액 프리셋 (min/max는 만원 단위)
+function setAmountPreset(min, max, button) {
+    document.getElementById('min-price').value = min ?? '';
+    document.getElementById('max-price').value = max ?? '';
     document.querySelectorAll('.amount-preset-btn').forEach(b => b.classList.remove('active'));
-    event.currentTarget.classList.add('active');
+    button.classList.add('active');
+    scheduleFilterSearch();
 }
 
 async function loadBookmarkedIds() {
@@ -419,7 +425,9 @@ async function loadBookmarkedIds() {
 }
 
 // 검색 실행
-async function searchTenders(page = 1, paging = false, {fromUrl = false} = {}) {
+async function searchTenders(page = 1, paging = false, {fromUrl = false, automatic = false} = {}) {
+    clearTimeout(filterTimer);
+    const serial = ++searchSerial;
     _hideSearchHero();
 
     const includeKeywords = interestMode
@@ -483,7 +491,7 @@ async function searchTenders(page = 1, paging = false, {fromUrl = false} = {}) {
         if (demandAgencyInclude) params.append('demand_agency_include', demandAgencyInclude);
         if (demandAgencyExclude) params.append('demand_agency_exclude', demandAgencyExclude);
 
-        saveSearchUrl(params);
+        const appliedQuery = saveSearchUrl(params);
 
         // 검색 실행만 센다. 결과의 첫 쪽으로 돌아오는 것도 쪽 이동이다.
         const response = await fetch(`/api/tenders?${params}`, {
@@ -491,6 +499,7 @@ async function searchTenders(page = 1, paging = false, {fromUrl = false} = {}) {
         });
         const data = await response.json();
 
+        if (serial !== searchSerial) return;
         if (data.error) {
             console.error('Error:', data.error);
             return;
@@ -499,7 +508,7 @@ async function searchTenders(page = 1, paging = false, {fromUrl = false} = {}) {
         currentPage = page;
         // 결과 저장 후 정렬 적용하여 렌더링
         currentResults = data.tenders || [];
-        renderResults(sortItems(currentResults));
+        renderResults(sortItems(currentResults), data.total === 0 ? data.term_counts : null, appliedQuery);
         renderPagination(data.current_page, data.pages);
 
         // 결과 수 업데이트
@@ -535,15 +544,15 @@ async function searchTenders(page = 1, paging = false, {fromUrl = false} = {}) {
             unknownDeadline,
             includeUnknown,
             showResultNotices,
-            minPriceVal,
-            maxPriceVal,
+            minPrice,
+            maxPrice,
             regions: Array.from(selectedRegions),
             demandAgencyInclude,
             demandAgencyExclude
         });
 
         // 모바일 드로어 닫기
-        if (isMobile()) closeFilterDrawer();
+        if (!automatic && isMobile()) closeFilterDrawer();
 
         // 모바일 결과 도구 표시/숨김
         const mobileTools = document.getElementById('mobile-results-tools');
@@ -555,7 +564,7 @@ async function searchTenders(page = 1, paging = false, {fromUrl = false} = {}) {
             }
         }
         // 주소 복원은 브라우저의 위치를 유지하고, 직접 검색하거나 쪽을 옮기면 결과 제목을 보여 준다.
-        if (!fromUrl) document.getElementById('search-results').scrollIntoView({block: 'start'});
+        if (!fromUrl && !automatic) document.getElementById('search-results').scrollIntoView({block: 'start'});
 
         // 결과 내 검색 초기화
         withinResultsQuery = '';
@@ -607,12 +616,32 @@ function updateFilterCountBadge() {
     }
 }
 
+function searchAlternatives(counts, appliedQuery) {
+    if (!counts?.length) return '';
+    const query = new URLSearchParams(appliedQuery);
+    query.delete('page');
+    // 건수는 다섯 낱말까지 세지만 OR로 바꿀 때는 입력한 낱말을 모두 유지한다.
+    const terms = keywordGroups(query.get('include_keywords'))[0];
+    function link(expression, text) {
+        query.set('include_keywords', expression);
+        return `<a class="hs-link underline" href="/search?${safeHtml(query)}">${safeHtml(text)}</a>`;
+    }
+    const links = counts.map(({term, count}) =>
+        link(term, term.replace(/^"(.*)"$/s, '“$1”') + ' ' + count.toLocaleString('ko-KR') + '건'));
+    return `<div class="text-center text-sm leading-7">
+        <p>낱말별로 찾아보세요.</p>
+        <p>${links.join(' · ')}</p>
+        ${link(terms.join(', '), '하나라도 포함(OR)으로 보기')}
+    </div>`;
+}
+
 // 결과 렌더링 — 공고 한 줄(tender-row.js). 진행중 → 마감된 사전규격 → 마감된 일반공고 순으로 묶는다
-function renderResults(tenders) {
+function renderResults(tenders, termCounts, appliedQuery) {
     const container = document.getElementById('results-container');
     if (!tenders || tenders.length === 0) {
         container.className = 'p-4 sm:p-6';
-        container.innerHTML = '<p class="hs-empty">검색 결과가 없습니다.</p>';
+        container.innerHTML = '<p class="hs-empty">검색 결과가 없습니다.</p>'
+            + searchAlternatives(termCounts, appliedQuery);
         return;
     }
     container.className = 'px-4 sm:px-5';
@@ -861,12 +890,11 @@ function displayActiveFilters(filters) {
     }
 
     // 금액 범위
-    if (filters.minPriceVal !== '' || filters.maxPriceVal !== '') {
-        const minTxt = filters.minPriceVal !== '' ? `${Number(filters.minPriceVal).toLocaleString()}만원` : '0';
-        const maxTxt = filters.maxPriceVal !== '' ? `${Number(filters.maxPriceVal).toLocaleString()}만원` : '∞';
+    const amount = formatAmountRange(filters.minPrice, filters.maxPrice);
+    if (amount) {
         html += `
             <span class="inline-flex items-center gap-1 px-3 py-1 bg-indigo-100 text-indigo-800 text-sm rounded-full">
-                <span>금액: ${safeHtml(minTxt)} ~ ${safeHtml(maxTxt)}</span>
+                <span>${safeHtml(amount)}</span>
                 <button onclick="removeFilter('amount', '')" class="hover:bg-indigo-200 rounded-full p-0.5">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
@@ -992,6 +1020,8 @@ function resetInterestMode() {
 
 // 필터 초기화
 function resetFilters() {
+    clearTimeout(filterTimer);
+    ++searchSerial;
     if (savedPresetId) document.getElementById('saved-preset').hidden = true;
     savedPresetId = null;
     document.getElementById('include-goods').checked = false;

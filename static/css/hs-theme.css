@@ -91,13 +91,14 @@ button, input, select, textarea { font-family: inherit; }
 .hs-user a { color: var(--hs-ink); text-decoration: none; }
 .hs-role { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: var(--hs-r-s); background: var(--hs-brand-soft); color: var(--hs-brand-ink); }
 .hs-menu-btn {
-    display: none; margin-left: auto; width: 44px; height: 44px; border: 0; background: transparent;
+    position: relative; display: none; margin-left: auto; width: 44px; height: 44px; border: 0; background: transparent;
     align-items: center; justify-content: center; cursor: pointer; color: var(--hs-ink); border-radius: var(--hs-r-s);
 }
 .hs-count {
     font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 999px;
     background: var(--hs-bad); color: #FFFFFF; line-height: 1.5;
 }
+.hs-menu-btn .hs-count { position: absolute; top: -3px; right: -5px; }
 .hs-count.hs-count-warn { background: var(--hs-brand); }
 .hs-review-menu { display: inline-flex; align-items: center; flex-shrink: 0; }
 .hs-review-menu .hs-count {
@@ -108,7 +109,10 @@ button, input, select, textarea { font-family: inherit; }
 .hs-review-menu .hs-count.hidden { display: none; }
 
 /* 휴대폰 메뉴 */
-.hs-mobile-menu { border-top: 1px solid var(--hs-line); background: var(--hs-bg); padding: 8px 16px 14px; }
+.hs-mobile-menu {
+    border-top: 1px solid var(--hs-line); background: var(--hs-bg); padding: 8px 16px 14px;
+    max-height: calc(100dvh - 112px); overflow-y: auto;
+}
 .hs-mobile-menu a {
     display: flex; align-items: center; justify-content: space-between;
     min-height: 44px; padding: 0 8px; border-radius: var(--hs-r-s);
@@ -119,7 +123,7 @@ button, input, select, textarea { font-family: inherit; }
 .hs-mobile-search { padding: 10px 16px 0; }
 
 /* 좁은 화면: 첫 줄 = 로고 · 검색창 · 더보기 단추 / 둘째 줄 = 주 메뉴(항상 보인다, 넘치면 옆으로 민다).
-   관리·내 정보만 더보기 단추 안으로 들어간다. */
+   더보기 단추에서는 주 메뉴 전체와 관리·내 정보를 함께 볼 수 있다. */
 @media (max-width: 1199px) {
     #search-results, #memos { scroll-margin-top: 112px; }
     .hs-topbar-inner { height: auto; flex-wrap: wrap; padding: 8px 16px 0; gap: 0 10px; }
@@ -287,6 +291,7 @@ button, input, select, textarea { font-family: inherit; }
 .hs-side-title a { font-size: 13px; font-weight: 500; }
 .hs-kw { display: inline-flex; font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--hs-brand-soft); color: var(--hs-brand-ink); }
 .hs-check { display: flex; align-items: center; gap: 8px; font-size: 14px; min-height: 32px; cursor: pointer; }
+.hs-check[hidden] { display: none; }
 .hs-check input { width: 16px; height: 16px; accent-color: var(--hs-brand); }
 .hs-today { border: 1px dashed var(--hs-addon); background: #FBFAFF; border-radius: var(--hs-r-m); padding: 12px 16px; font-size: 14px; line-height: 1.65; }
 .hs-today b.hs-today-label { color: var(--hs-addon); }
@@ -366,9 +371,9 @@ button, input, select, textarea { font-family: inherit; }
 @media (max-width: 640px) { .hs-why-l { width: 84px; } .hs-why-note { margin-left: 0; } .hs-why-row b { width: 56px; } }
 /* 오른쪽 카드의 판단 요약 (적합도 한 줄 + 내 검토) */
 .hs-djudge { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--hs-line); border-bottom: 1px solid var(--hs-line); padding: 12px 0; }
-.hs-dj-l { color: var(--hs-muted); font-size: 13px; }
+.hs-dj-l { flex-shrink: 0; white-space: nowrap; color: var(--hs-muted); font-size: 13px; }
 .hs-dj-review { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.hs-dj-review .hs-btn { min-height: 34px; font-size: 13px; }
+.hs-dj-review .hs-btn { min-width: 0; min-height: 34px; font-size: 13px; white-space: normal; overflow-wrap: anywhere; }
 #fit-panel { scroll-margin-top: 84px; }
 .hs-dfit { display: flex; flex-direction: column; gap: 12px; }
 .hs-dfit-body { display: flex; flex-direction: column; gap: 12px; }

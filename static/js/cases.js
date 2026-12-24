@@ -208,7 +208,7 @@ async function loadEval() {
             const m = d.latest.metrics;
             latest.textContent = m.answers === 0 ? '제목을 비교할 수 있는 공고가 없었습니다.'
                 : m.answers === 1 ? '키워드와 사업 유형으로만 순위를 확인했습니다. 닮은 정도를 비교하려면 다른 공고의 제목도 필요합니다.'
-                : '두 기준으로 순위를 비교했습니다. ‘자세히’에서 각 기준에 따른 순위를 확인하세요.';
+                : '‘자세히’에서 내가 고른 공고가 어느 기준에서 더 자주 상위에 올랐는지 확인하세요.';
             metrics.innerHTML = `<p class="text-xs text-gray-500 mb-2">${safeHtml(d.latest.run_at.replace('T', ' '))} 비교 · 고른 공고 ${m.answers}건${m.missing_vectors ? ` · 제목을 비교할 수 없어 제외한 공고 ${m.missing_vectors}건` : ''}</p>
                 <div class="grid gap-4 md:grid-cols-2">
                     ${metricTable('관심 설정에 맞는 공고 중', m.filtered)}

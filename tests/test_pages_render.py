@@ -495,3 +495,108 @@ def test_review_badges_link_to_unread_and_keep_default_menu(full_app, client, lo
         assert badge and badge.name == 'a' and badge['href'] == '/review-tenders?filter=unread'
         assert 'hidden' in badge['class'] and '미열람' in badge['aria-label']
     assert len(doc.select('.sort-btn.hs-btn')) == 3
+
+
+@pytest.mark.parametrize('role', ['user', 'admin'])
+def test_mobile_menu_includes_all_permitted_links_and_unread_count(full_app, client, login, make_user, role):
+    from bs4 import BeautifulSoup
+    code, html = _get(client, login, make_user(role), '/bookmarks')
+    assert code == 200
+    page = BeautifulSoup(html, 'html.parser')
+    drawer = page.select_one('#mobile-menu')
+    links = [a['href'] for a in drawer.select('a')]
+    assert len(links) == len(set(links))
+    assert {a['href'] for a in page.select('.hs-nav a')} <= set(links)
+    assert '/awards' in links and ('/trends' in links) == (role == 'admin')
+    assert drawer.select_one('a[aria-current="page"]')['href'] == '/bookmarks'
+    assert page.select_one('#mobile-menu-btn #memo-badge-toggle.hidden')
+
+
+@pytest.mark.parametrize('site,method', [('중소벤처 24', '정보'), ('서울특별시', '공시공고'), ('강원도', '미확인')])
+def test_support_detail_uses_application_words_and_omits_empty_bid_tables(
+        full_app, client, login, make_user, make_tender, site, method):
+    from bs4 import BeautifulSoup
+    tender = make_tender(title='기업 성장 지원사업', source_site=site, bid_method=method,
+                         estimated_price=30000000, is_sme_only=(site == '중소벤처 24'),
+                         extra_data='{"notice_verification":{"eligibility":"관내 기업"}}')
+    code, html = _get(client, login, make_user(), f'/tender/{tender.id}')
+    assert code == 200
+    page = BeautifulSoup(html, 'html.parser')
+    assert '신청 마감' in page.select_one('.hs-dfacts').text
+    assert '신청 접수 마감' in page.select_one('.js-timeline').text
+    assert '관내 기업' in page.select_one('#notice-evidence').text
+    text = page.select_one('main').text
+    for placeholder in ('입찰 진행 중', '입찰서 제출', '입찰 조건', '입찰방식', '낙찰방법', '해당사항 없음', '투찰 비율 계산기'):
+        assert placeholder not in text
+    if site == '중소벤처 24':
+        assert '중소기업 전용' in text
+
+
+def test_support_detail_keeps_meaningful_application_fields(full_app, client, login, make_user, make_tender):
+    from bs4 import BeautifulSoup
+    tender = make_tender(title='기업 성장 지원사업', source_site='서울시', bid_method='사업공고',
+                         extra_data='{"bidMethdNm":"온라인 접수", "srvceDivNm":"창업 지원"}')
+    code, html = _get(client, login, make_user(), f'/tender/{tender.id}')
+    assert code == 200
+    text = BeautifulSoup(html, 'html.parser').select_one('main').text
+    assert '신청 조건' in text and '신청 방식' in text and '온라인 접수' in text
+    assert '입찰 조건' not in text and '입찰방식' not in text
+
+
+def test_detail_shows_only_sections_with_evidence(full_app, client, login, make_user, make_tender):
+    from bs4 import BeautifulSoup
+    user = make_user()
+
+    def detail(method, extra):
+        tender = make_tender(title='지역 문화 행사', source_site='경상북도', bid_method=method, extra_data=extra)
+        code, html = _get(client, login, user, f'/tender/{tender.id}')
+        assert code == 200
+        return BeautifulSoup(html, 'html.parser').select_one('main').text
+
+    empty = detail('공시공고', '{"bidMethdNm":" ", "sucsfbidMthdNm":"해당사항 없음"}')
+    assert '입찰방식' not in empty and '참가자격' not in empty
+    missing = detail(None, '{"sucsfbidMthdNm":null, "arsltCmptYn":null}')
+    assert '입찰 조건' not in missing and '참가자격' not in missing
+    regional = detail('미확인', '{"rgnLmtBidLocplcJdgmBssNm":"경북"}')
+    assert '지역제한' in regional and '경북' in regional and '입찰 조건' not in regional
+    direct = detail('수의계약', '{}')
+    assert '입찰방식' in direct and '수의계약' in direct and '참가자격' not in direct
+    award = detail(None, '{"sucsfbidMthdNm":"협상에 의한 계약","sucsfbidLwltRate":"85"}')
+    assert '낙찰방법' in award and '하한율 85%' in award and '참가자격' not in award
+    both = detail('수의계약', '{"arsltCmptYn":"N","indstrytyLmtYn":"Y","bidMethdNm":"전자입찰"}')
+    assert '입찰 조건 · 참가자격' in both and '전자입찰' in both
+    assert '실적제한 없음' in both and '투찰제한' in both
+
+
+def test_case_comparison_explains_use_and_keeps_window_in_details(full_app, client, login, make_user):
+    from bs4 import BeautifulSoup
+    _, html = _get(client, login, make_user(), '/cases')
+    page = BeautifulSoup(html, 'html.parser')
+    header = page.select_one('#eval-run').find_parent(class_='card-header').text
+    assert '관심공고' in header and '더 위' in header and '7일' not in header
+    assert '앞뒤 7일' in page.select_one('details#eval-details').text
+
+
+def test_review_helpers_describe_actual_visibility(full_app, client, login, make_user, make_tender):
+    from bs4 import BeautifulSoup
+    from database import Company, db
+    user = make_user()
+    login(user)
+
+    def main(path):
+        return BeautifulSoup(client.get(path).data, 'html.parser').select_one('main')
+
+    assert '모든 회원' in main('/review-tenders').text
+    company = Company(name='A', slug='a', plan_code='basic', seat_limit=5)
+    db.session.add(company)
+    db.session.commit()
+    assert '나만' in main('/review-tenders').text
+    user.company_id = company.id
+    db.session.commit()
+    review = main('/review-tenders')
+    assert '같은 회사' in review.text and '공유 메모' in review.text
+    bookmark = main('/bookmarks').select_one('#bookmark-label-help').text
+    assert '나만' in bookmark and '검토 표시' in bookmark and '이 목록에서만' in bookmark
+    detail = main(f'/tender/{make_tender().id}')
+    helper = detail.select_one('#' + detail.select_one('#review-btn')['aria-describedby']).text
+    assert '나만' in helper and '자격' in helper and '참여' in helper

@@ -128,3 +128,75 @@ def test_export_uses_search_words_phrases_amount_and_type(search, tenders_app, c
     assert '교육 운영 심화 AI' in text
     for other in ['교육 강좌 운영 AI', '교육 운영 AI 기초', '교육 운영 초급 AI', '교육 운영팀 AI']:
         assert other not in text
+
+
+def test_zero_and_alternatives_preserve_filters_and_visibility(search, make_tender):
+    from datetime import datetime, timedelta
+
+    get, _ = search
+    params = dict(min_price=100_000_000, exclude_keywords='해외', business_types='교육운영')
+    end = datetime.now() + timedelta(days=3)
+    for title, amount, site in [
+        ('리더십 직무교육기관 운영', 100_000_000, '나라장터 API (용역)'),
+        ('리더십 직무교육기관 운영', 100_000_000, '알리오 공공기관 입찰공고'),
+        ('리더십 해외 교육 운영', 100_000_000, '기관'),
+        ('리더십 교육 운영', 99_999_999, '기관'),
+        ('리더십 컨설팅', 200_000_000, '기관'),
+        ('역량 강화 교육 운영', 200_000_000, '기관'),
+        ('역량 심화 강화 교육 운영', 200_000_000, '기관'),
+    ]:
+        make_tender(title=title, estimated_price=amount, source_site=site, deadline_date=end)
+    make_tender(title='리더십 교육 운영', estimated_price=200_000_000, status='취소공고')
+
+    empty = get(include_keywords='리더십 + "역량 강화"', **params)
+    assert empty['total'] == 0
+    assert empty['term_counts'] == [{'term': '리더십', 'count': 1}, {'term': '"역량 강화"', 'count': 1}]
+    for item in empty['term_counts']:
+        assert get(include_keywords=item['term'], **params)['total'] == item['count']
+
+
+def test_zero_and_counts_capped_no_work_for_or_interest_or_nonempty(search, make_tender):
+    from sqlalchemy import event
+
+    get, _ = search
+    make_tender(title='리더십 아카데미')
+    make_tender(title='교육 운영')
+    statements = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        if 'replace(tenders.title' in statement.lower():
+            statements.append(statement)
+
+    event.listen(db.engine, 'before_cursor_execute', record)
+    try:
+        for expression, extra in [('없음', {}), ('없는, 검색어', {}), ('리더십 아카데미', {}),
+                                  ('리더십 교육', {'use_interest': 1})]:
+            statements.clear()
+            assert not get(include_keywords=expression, **extra).get('term_counts')
+            assert len(statements) == 1
+        statements.clear()
+        result = get(include_keywords='리더십 교육 리더십 연구 공감 관리 지원')
+        assert [v['term'] for v in result['term_counts']] == ['리더십', '교육', '연구', '공감', '관리']
+        assert [v['count'] for v in result['term_counts']] == [1, 1, 0, 0, 0]
+        assert 1 < len(statements) <= 6
+    finally:
+        event.remove(db.engine, 'before_cursor_execute', record)
+
+
+def test_zero_count_uses_same_cross_post_representative_as_link(search, make_tender, make_user, login, make_prefs):
+    from datetime import datetime, timedelta
+
+    get, _ = search
+    user = make_user()
+    make_prefs(user)
+    login(user)
+    today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    deadline = today + timedelta(days=3, hours=15)
+    for title, site, days_ago in [('한국교육원 청소 용역', '나라장터 API (용역)', 2),
+                                  ('한국교육원청소용역', '알리오 공공기관 입찰공고', 1)]:
+        make_tender(title=title, source_site=site, agency='서울시', demand_agency='서울시',
+                    announced_date=today - timedelta(days=days_ago), deadline_date=deadline)
+    single = get(include_keywords='청소')
+    assert single['total'] == 1
+    empty = get(include_keywords='청소 없는말')
+    assert empty['term_counts'][0] == {'term': '청소', 'count': single['total']}

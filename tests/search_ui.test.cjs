@@ -7,7 +7,7 @@ const read = name => fs.readFileSync(path.resolve(__dirname, '..', name), 'utf8'
 const html = read('templates/search.html');
 const source = ['common', 'tender-row', 'search'].map(name => read('static/js/' + name + '.js')).join('\n');
 
-async function openSearch(search = '') {
+async function openSearch(search = '', responseFor = () => ({})) {
     const elements = {}, ready = [], requests = [];
     const field = () => ({
         value:'', checked:false, textContent:'', classList:{add(){}, remove(){}},
@@ -29,7 +29,7 @@ async function openSearch(search = '') {
         if (url === '/api/bookmarks/ids') return {json:async () => []};
         requests.push(new URL(url, 'http://test').searchParams);
         return {json:async () => ({pages:1, total:0, tenders:[], business_type_counts:counts,
-            hidden_goods:requests.at(-1).get('include_goods') === '1' ? 0 : 12})};
+            hidden_goods:requests.at(-1).get('include_goods') === '1' ? 0 : 12, ...await responseFor(requests.at(-1))})};
     }
     const button = html.match(/onclick="([^"]+)"[^>]*>1억 이상<\/button>/);
     const api = new Function('document', 'window', 'fetch', 'event', source +
@@ -43,7 +43,7 @@ async function openSearch(search = '') {
         input.value = value;
         for (const listen of input.input || []) listen({target:input});
     }
-    return {...api, elements, types, counters, type, last:() => requests.at(-1), location:window.location};
+    return {...api, requests, elements, types, counters, type, last:() => requests.at(-1), location:window.location};
 }
 
 test('입력 중과 복원 후에 실제 AND·OR와 연속 구절을 보여준다', async () => {
@@ -157,4 +157,77 @@ test('물품·공사 숨김 수와 보기, 주소 복원, 내보내기, 초기�
     assert.match(back.location.href, /include_goods=1/);
     back.resetFilters();
     assert.equal(back.elements['include-goods'].checked, false);
+});
+
+test('0건일 때 단어와 OR 링크가 나머지 조건을 그대로 두고 첫 쪽으로 이동한다', async () => {
+    const ui = await openSearch('?page=2&include_keywords=리더십+"역량+강화"&min_price=100000000&business_types=교육운영',
+        () => ({term_counts:[{term:'리더십', count:5}, {term:'"역량 강화"', count:374}]}));
+    const html = ui.elements['results-container'].innerHTML;
+    const links = [...html.matchAll(/href="([^"]+)"[^>]*>([^<]+)<\/a>/g)];
+    assert.deepEqual(links.map(m => m[2]), ['리더십 5건', '“역량 강화” 374건', '하나라도 포함(OR)으로 보기']);
+    for (const [index, expr] of ['리더십','"역량 강화"','리더십, "역량 강화"'].entries()) {
+        const follow = await openSearch(new URL(links[index][1].replaceAll('&amp;', '&'), 'http://test').search);
+        assert.equal(follow.last().get('include_keywords'), expr);
+        assert.equal(follow.last().get('page'), '1');
+        assert.equal(follow.last().get('business_types'), '교육운영');
+        assert.equal(follow.last().get('min_price'), '100000000');
+        assert.doesNotMatch(follow.elements['results-container'].innerHTML, /하나라도 포함/);
+    }
+});
+
+test('사업 유형과 금액의 빠른 변경은 300ms 뒤 한 번만 적용하고 1억 이상 칩을 표시한다', async () => {
+    const ui = await openSearch('?page=3');
+    ui.types[0].checked = true;
+    for (const listener of ui.types[0].change || []) listener();
+    ui.useAmount();
+    assert.equal(ui.requests.length, 1);
+    await new Promise(resolve => setTimeout(resolve, 360));
+    assert.equal(ui.requests.length, 2);
+    assert.equal(ui.last().get('page'), '1');
+    assert.equal(ui.last().get('business_types'), '교육운영');
+    assert.equal(ui.last().get('min_price'), '100000000');
+    assert.match(ui.elements['active-filters'].innerHTML, />1억 이상</);
+    assert.doesNotMatch(ui.elements['active-filters'].innerHTML, /∞|10,000만원/);
+    ui.types[0].checked = false;
+    ui.types[0].change[0]();
+    await new Promise(resolve => setTimeout(resolve, 360));
+    assert.equal(ui.requests.length, 3);
+    assert.equal(ui.last().has('business_types'), false);
+});
+
+test('적용 금액은 하한·상한·양쪽 경계와 1만원 미만의 나머지까지 구분한다', () => {
+    const format = new Function(read('static/js/common.js') + ';return formatAmountRange;')();
+    assert.equal(format(100000000, null), '1억 이상');
+    assert.equal(format('', 30000000), '3,000만원 이하');
+    assert.equal(format(100000000, 150000000), '1억 ~ 1억 5,000만원');
+    assert.equal(format(1235000, ''), '1,235,000원 이상');
+});
+
+test('다섯 개까지만 세도 OR 전환은 여섯째 낱말을 보존하고 HTML 입력은 글자로 보인다', async () => {
+    const words = ['<img>', '교육', '컨설팅', '연구', '개발', '행사'];
+    const search = new URLSearchParams({include_keywords:words.join(' ')});
+    const ui = await openSearch('?' + search, () => ({
+        term_counts:words.slice(0, 5).map(term => ({term, count:1}))
+    }));
+    const html = ui.elements['results-container'].innerHTML;
+    assert.doesNotMatch(html, /<img>/);
+    assert.match(html, /&lt;img&gt; 1건/);
+    const lastLink = [...html.matchAll(/href="([^"]+)"/g)].at(-1)[1];
+    const query = new URL(lastLink.replaceAll('&amp;', '&'), 'http://test').searchParams;
+    assert.equal(query.get('include_keywords'), words.join(', '));
+});
+
+test('먼저 보낸 검색이 늦게 도착해도 새 조건의 결과와 칩을 유지한다', async () => {
+    let release;
+    const ui = await openSearch('', params => params.has('min_price')
+        ? {total:1, tenders:[{id:1, title:'새 결과', days_left:2}]}
+        : new Promise(resolve => { release = resolve; }));
+    const pending = ui.searchTenders();
+    await new Promise(setImmediate);
+    ui.useAmount();
+    await ui.searchTenders();
+    release({total:0, tenders:[]});
+    await pending;
+    assert.match(ui.elements['active-filters'].innerHTML, />1억 이상</);
+    assert.match(ui.elements['results-container'].innerHTML, /새 결과/);
 });

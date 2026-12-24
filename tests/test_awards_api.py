@@ -146,3 +146,36 @@ def test_zero_suggestions_for_search_and_direct_agency_and_period_hints(api, log
         data = api.get('/api/awards/' + path).json
         assert data['coverage'] == {'award': '2026-12'}
         assert 'suggestions' not in data
+
+
+def test_title_api_csv_agency_and_separate_company_totals(api, login, make_user, make_tender):
+    import csv
+    import io
+    base = '/api/awards/'
+    assert api.get(base + 'projects?q=교육').status_code == 401
+    login(make_user())
+    for bad in ['projects', 'projects?q=가', 'agency?name=서울시&title=가', 'projects?q=교육&export=ranking']:
+        assert api.get(base + bad).status_code == 400
+    tender = make_tender(tender_number='N1')
+    with db.connect() as c:
+        db.save(c, 'contract', contract(cntrctNm='교육 운영 리더십'))
+        db.save(c, 'award', award(bidNtceNm='리더십 교육'))
+        db.save(c, 'award', award('N2', bidNtceNm='리더십 특강', sucsfbidAmt='900'))
+        c.execute("""INSERT INTO award_fetch_windows(api,window_start,window_end,status,rows_saved)
+                     VALUES ('award','2026-12-09','2026-12-15','done',2)""")
+    page = api.get(base + 'projects?q=리더십+교육').json
+    assert page['coverage'] == {'award': '2026-12'} and page['total'] == 1
+    assert page['items'][0]['award']['tender_url'] == f'/tender/{tender.id}'
+    empty = api.get(base + 'projects?q=교육&year=2025').json
+    assert empty['total'] == 0 and '2026-12' in empty['range'] and not empty.get('suggestions')
+    agency = base + 'agency?code=1482034&title=교육'
+    assert api.get(agency).json['summary']['award_count'] == 1
+    for target in [base + 'projects?q=교육&page=4', agency]:
+        exported = api.get(target + '&export=csv')
+        rows = list(csv.reader(io.StringIO(exported.data.decode('utf-8-sig'))))
+        assert len(rows) == 2 and rows[1][:1] == ['낙찰 → 계약'] and rows[1][4:6] == ['1200', '1100']
+    ranked = api.get(agency + '&export=ranking')
+    assert list(csv.reader(io.StringIO(ranked.data.decode('utf-8-sig'))))[1][3] == '1'
+    company = api.get(base + 'company/' + BIZ).json
+    assert company['summary']['award_amount'] == 2000 and company['summary']['total_amount'] == 720
+    assert company['event_ranges']['contract'][0] == '2026-12-16'

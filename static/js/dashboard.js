@@ -87,6 +87,46 @@ async function loadDismissedIds() {
     try { dismissedIds = new Set(await (await fetch('/api/dismissed/ids')).json()); } catch (e) { /* 무시 */ }
 }
 
+// 개인 설정은 그대로 두고 이 화면의 추천·비슷한 공고 요청에만 전달한다.
+let ignoreBudget = false;
+
+function budgetQuery() {
+    return ignoreBudget ? '&ignore_budget=1' : '';
+}
+
+function renderBudget() {
+    const {min, max} = dashData.budget_range || {};
+    const range = formatAmountRange(min, max);
+    const show = !!range && currentTab !== 'key' && currentTab !== 'recent_viewed';
+    const chip = document.getElementById('budget-chip');
+    document.getElementById('saved-budget').hidden = chip.hidden = !show;
+    const redundant = show && !ignoreBudget && (min >= 1e8 || (max && max < 1e8));
+    document.getElementById('quick-budget').hidden = !!redundant;
+    if (redundant) document.getElementById('f-big').checked = false;
+    if (!show) return;
+    chip.textContent = ignoreBudget ? range + ' 다시 적용' : '저장한 금액 · ' + range + ' ×';
+    document.getElementById('budget-hint').textContent = ignoreBudget
+        ? '이번 방문에는 저장한 금액을 적용하지 않습니다.'
+        : '금액 미정 포함 · 누르면 이번 방문에만 해제됩니다.';
+}
+
+async function toggleSavedBudget() {
+    const chip = document.getElementById('budget-chip');
+    if (chip.disabled) return;
+    chip.disabled = true;
+    ignoreBudget = !ignoreBudget;
+    listLimit = MAX_ITEMS;
+    shownRecommendations = [];
+    const updated = await loadDashboardData();
+    if (updated === false) {
+        ignoreBudget = !ignoreBudget;
+        document.getElementById('feedback-status').textContent = '금액 조건을 바꾸지 못했습니다. 다시 시도해 주세요.';
+    } else {
+        await loadSimilar();
+    }
+    chip.disabled = false;
+}
+
 // 탭 전환 중에 제외·복원이 겹치면 마지막 조회만 화면에 반영한다.
 let dashboardRequest = 0;
 let similarRequest = 0;
@@ -98,18 +138,22 @@ async function loadDashboardData() {
     try {
         const cached = !dashData && localStorage.getItem(_RECOMMENDATION_CACHE_KEY);
         const data = cached && JSON.parse(cached);
-        if (data?.totals) applyDashboardData(data);  // 0점 공고가 포함된 이전 캐시는 건너뛴다.
+        const saved = window.HS_SAVED_BUDGET || {};
+        if (!ignoreBudget && data?.totals && data.budget_range &&
+            data.budget_range.min === saved.min && data.budget_range.max === saved.max) applyDashboardData(data);
     } catch (_) { /* 저장소를 못 쓰면 바로 새 응답 */ }
 
     try {
-        const res = await fetch(`/api/dashboard?fresh=1&limit=${listLimit}`, {cache: 'no-store'});
+        const res = await fetch(`/api/dashboard?fresh=1&limit=${listLimit}${budgetQuery()}`, {cache: 'no-store'});
         const data = await res.json();
         if (request !== dashboardRequest) return;
         if (!res.ok || data.error) throw new Error(data.error || res.status);
         _lastFetchTime = Date.now();
         // 개인별 제외 사유와 근거 사례는 브라우저에 저장하지 않는다.
         const {feedback_hidden, ...cacheable} = data;
-        try { localStorage.setItem(_RECOMMENDATION_CACHE_KEY, JSON.stringify(cacheable)); } catch (_) { /* 무시 */ }
+        if (!ignoreBudget) {
+            try { localStorage.setItem(_RECOMMENDATION_CACHE_KEY, JSON.stringify(cacheable)); } catch (_) { /* 무시 */ }
+        }
         applyDashboardData(data);
         return true;
     } catch (error) {
@@ -213,7 +257,7 @@ async function loadKeyAgencies() {
 async function loadSimilar() {
     const request = ++similarRequest;
     try {
-        const res = await fetch('/api/cases/similar', {cache: 'no-store'});
+        const res = await fetch(ignoreBudget ? '/api/cases/similar?ignore_budget=1' : '/api/cases/similar', {cache: 'no-store'});
         const data = await res.json();
         if (request !== similarRequest) return;
         if (!res.ok) throw new Error(data.error || res.status);
@@ -255,7 +299,7 @@ async function showMoreRecommendations() {
         // 전체 탭은 세 구역에서 각각 다음 순위까지 받아 기존 방식으로 합친다.
         if (hasMoreRecommendations(data) && (offset < listLimit + MAX_ITEMS || _tabItems(tab).length <= listLimit)) {
             const path = key ? '/api/dashboard/key-agencies?' : '/api/dashboard?fresh=1&';
-            const res = await fetch(`${path}offset=${offset}&limit=${MAX_ITEMS}`, {cache: 'no-store'});
+            const res = await fetch(`${path}offset=${offset}&limit=${MAX_ITEMS}${key ? '' : budgetQuery()}`, {cache: 'no-store'});
             const page = await res.json();
             if (tab !== currentTab || data !== (key ? keyData : dashData)) return;
             if (!res.ok || page.error) throw new Error(res.status);
@@ -373,8 +417,9 @@ function _visible(items) {
     return items.filter(t => {
         if (dismissedIds.has(t.id) || viewedIds.has(t.id)) return false;
         if (week && !(t.days_left !== null && t.days_left !== undefined && t.days_left <= 7)) return false;
-        if (big && !(t.estimated_price >= 1e8)) return false;
-        if (noPrice && !t.estimated_price) return false;
+        const price = hsHeadlinePrice(t);
+        if (big && !(price >= 1e8)) return false;
+        if (noPrice && !price) return false;
         return true;
     });
 }
@@ -405,7 +450,7 @@ function _sorted(items) {
     const withIdx = items.map((t, i) => [t, i]);
     const cmp = {
         days: (a, b) => (a.days_left ?? 99999) - (b.days_left ?? 99999),
-        price: (a, b) => (b.estimated_price ?? -1) - (a.estimated_price ?? -1),
+        price: (a, b) => (hsHeadlinePrice(b) ?? -1) - (hsHeadlinePrice(a) ?? -1),
         new: (a, b) => _dayOf(b) - _dayOf(a),
     }[by];
     if (!cmp) return items;                       // 추천순 = 받은 순서
@@ -466,6 +511,7 @@ function recommendationCount(items) {
 
 function renderList() {
     if (!dashData) return;
+    renderBudget();
     updateCounts();
     renderShelf();
     const list = document.getElementById('hs-list');

@@ -1,6 +1,6 @@
 """나라장터 용역 낙찰·계약 전용 저장소. Flask와 공고 DB에 의존하지 않는다."""
 import calendar
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
@@ -320,13 +320,63 @@ class _ShareTotal:
             return int((self.total / 100).to_integral_value(rounding=ROUND_HALF_UP))
 
 
+def title_text(name):
+    """한 글자 양옆에도 공백을 두어 두 글자 검색과 한 글자씩 띄어 쓴 AND도 trigram으로 찾는다."""
+    return ' ' + ' '.join(name or '') + ' '
+
+
+def _upgrade_titles(c, path, collector_locked):
+    def ready():
+        return c.execute("""SELECT count(*) FROM sqlite_master WHERE type='table'
+                            AND name IN ('contract_titles','award_titles')""").fetchone()[0] == 2
+
+    if ready():
+        return
+    # 최초 구축만 수집기의 실행 잠금과 직렬화한다. 수집기 자체는 첫 요청 전 이미 이 잠금을 잡았다.
+    guard = nullcontext() if collector_locked else closing(sqlite3.connect(str(path) + '.lock', timeout=0.25))
+    with guard as lock, c:
+        if lock is not None:
+            # 다른 수집기가 최초 구축 후에도 실행 잠금을 유지한다. 색인이 준비되면 바로 읽는다.
+            deadline = time.monotonic() + 120
+            while True:
+                try:
+                    lock.execute('BEGIN IMMEDIATE')
+                    break
+                except sqlite3.OperationalError as exc:
+                    if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                        raise
+                    if ready():
+                        return
+                    if time.monotonic() >= deadline:
+                        raise
+        c.execute('BEGIN IMMEDIATE')
+        if ready():
+            return
+        for table, index in [('contracts', 'contract_titles'), ('award_results', 'award_titles')]:
+            c.execute(f"""CREATE VIRTUAL TABLE {index} USING fts5(
+                          title, tokenize='trigram', content='')""")
+            c.execute(f"""INSERT INTO {index}(rowid,title)
+                          SELECT rowid,title_text(name) FROM {table}""")
+            add = f'INSERT INTO {index}(rowid,title) VALUES(new.rowid,title_text(new.name));'
+            remove = (f"INSERT INTO {index}({index},rowid,title) "
+                      f"VALUES('delete',old.rowid,title_text(old.name));")
+            for suffix, event, action in (
+                ('add', 'INSERT', add), ('remove', 'DELETE', remove),
+                ('edit', 'UPDATE OF name', remove + add),
+            ):
+                condition = 'WHEN old.name IS NOT new.name' if suffix == 'edit' else ''
+                c.execute(f"""CREATE TRIGGER {index}_{suffix} AFTER {event} ON {table}
+                              {condition} BEGIN {action} END""")
+
+
 @contextmanager
-def connect(path=None):
+def connect(path=None, *, collector_locked=False):
     path = Path(path or DB_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(path, timeout=10)
     try:
         c.row_factory = sqlite3.Row
+        c.create_function('title_text', 1, title_text, deterministic=True)
         c.create_aggregate('share_total', 2, _ShareTotal)
         c.create_aggregate('latest_name', 4, _LatestName)
         c.execute('PRAGMA foreign_keys=ON')
@@ -344,6 +394,7 @@ def connect(path=None):
         c.executescript(_CURRENT)
         _upgrade_activity(c)
         _upgrade_companies(c)
+        _upgrade_titles(c, path, collector_locked)
         with c:
             yield c
     finally:
