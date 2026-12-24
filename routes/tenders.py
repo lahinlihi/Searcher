@@ -398,7 +398,6 @@ def api_dashboard():
         response_data = {'summary': summary}
         if 'limit' in request.args or saved_budget:
             response_data['budget_range'] = saved_budget
-        matched = 0
         # fresh=1: 15칸을 '아직 처리 안 한 공고'로 채운다 — 열어 본 공고는 바로, 담은 공고는 다음 날 빠지고 다음 순위가 올라온다
         if include_keywords:
             dismissed = {d.tender_id for d in DismissedTender.query.filter_by(user_id=uid).all()} if uid else set()
@@ -415,13 +414,12 @@ def api_dashboard():
         visible = {t.id for t in shown}
         for name, tenders in filtered.items():
             tenders = [t for t in tenders if t.id in visible]
-            matched += len(tenders)
-            # 키워드 매칭 배지는 그대로 두고 추천 건수와 쪽 경계에서만 0점을 뺀다.
             ordered = scorer.sort([t for t in tenders if scores[t.id]['total'] > 0], scores)
             page = _recommendation_page(ordered, response_data, name)
             response_data[name] = [_scored_dict(t, prefs, scores[t.id]) for t in page]
 
-        summary['keyword_match'] = matched   # 관심 설정에 걸린 전체 건수 (배지용)
+        # 배지는 기존처럼 개인 피드백만 빼며, 직접 채용과 0점은 추천 건수·쪽에서만 뺀다.
+        summary['keyword_match'] = len(pool) - len(hidden)
         response_data['include_keywords'] = include_keywords
         response_data['exclude_keywords'] = prefs['exclude_keywords']
         import reasons          # 자격 확인 표시 (5부) — 순서와 점수가 정해진 뒤에 붙인다

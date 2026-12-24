@@ -7,6 +7,8 @@
 from datetime import datetime, timedelta
 
 from database import Tender, DismissedTender
+from notice_kinds import is_staff_hiring
+from recommendation_feedback import split_recommendations
 from relevance import Scorer
 from routes.tenders import (DASHBOARD_TOP_N, _apply_interest_filters, _title_contains,
                             dashboard_section_conditions, dashboard_candidates)
@@ -82,6 +84,8 @@ def diagnose(tender, user_id):
     prefs = load_user_prefs(user_id)
     if word := rules.match(tender):
         reasons.append(f'물품·공사 제외 낱말 ({word})')
+    if is_staff_hiring(tender.title, tender.status):
+        reasons.append('기관 직접 채용 또는 전형 결과')
     reasons += _interest_reasons(tender, prefs)
     dismissed = {d.tender_id for d in DismissedTender.query.filter_by(user_id=user_id).all()}
     if tender.id in dismissed:
@@ -103,12 +107,10 @@ def diagnose(tender, user_id):
     if tender.id not in {t.id for t in pool}:
         result.update(verdict='걸러짐', reasons=['취소 또는 후속 차수가 확인된 공고'])
         return result
-    from recommendation_feedback import feedback_matches
-    feedback = feedback_matches(user_id, pool)
-    if tender.id in feedback:
+    pool, hidden = split_recommendations(user_id, pool)
+    if any(row['id'] == tender.id for row in hidden):
         result.update(verdict='걸러짐', reasons=['사업영역이 다름으로 제외한 공고와 유사해 추천에서 숨김'])
         return result
-    pool = [t for t in pool if t.id not in feedback]
     scorer = Scorer(user_id)
     scores = scorer.score(pool)
     ranked = scorer.sort(pool, scores)

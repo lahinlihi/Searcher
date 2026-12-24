@@ -1,6 +1,6 @@
 from database import UserPreference
 from goods_rules import DEFAULT_RULES, title_subject
-from notice_kinds import classify_notice
+from notice_kinds import classify_notice, is_staff_hiring_service
 from datetime import datetime, timedelta
 from functools import lru_cache
 import json
@@ -94,8 +94,6 @@ def compute_embed_sims(tenders, kws, ck=None):
 _EXCLUDE_PATTERNS = [
     # 채용 공고 — 우리가 수행할 용역이 아닌 인력 채용 공고
     '채용 공고', '채용공고', '채용 모집', '채용안내',
-    # 입찰 사전심사 — 낙찰 후 자격 심사, 실제 용역 공고 아님
-    '입찰참가자격 사전심사',
     # ※ '참여기업 모집', '참여업소 모집' 등은 제거
     #    → 콘텐츠 제작·교육 지원사업 등 정당한 용역 공고도 포함되므로
     #      '지원사업 신청' 유형(5점)으로 분류하여 점수로 판단
@@ -668,11 +666,12 @@ def business_type(tender, rules=DEFAULT_RULES):
 
 
 def is_excluded(tender):
-    """채용·참여모집 등 제외 패턴이 제목에 있는가. 점수 계산 규칙(`_score_and_type`)과 같은 정리를 쓴다."""
+    """제목의 기존 0점 규칙. 채용 공고 게시를 맡기는 계약은 예외다."""
     if not getattr(tender, 'title', None):
         return False
     cleaned = _clean_title_for_scoring(tender.title, tender.agency)
-    return any(p in cleaned for p in _EXCLUDE_PATTERNS)
+    return ('입찰참가자격 사전심사' in cleaned or
+            (any(p in cleaned for p in _EXCLUDE_PATTERNS) and not is_staff_hiring_service(tender.title)))
 
 
 def _keyword_weights(cleaned, keywords, core_keywords):
@@ -694,9 +693,9 @@ def explain_keywords(tender, include_keywords, core_keywords=None):
         return []
     if _is_result_notice(tender.title, getattr(tender, 'status', None)):
         return []
-    cleaned = _clean_title_for_scoring(tender.title, tender.agency)
-    if any(p in cleaned for p in _EXCLUDE_PATTERNS):
+    if is_excluded(tender):
         return []
+    cleaned = _clean_title_for_scoring(tender.title, tender.agency)
     out = [dict(keyword=kw, core=core, weight=round(weight, 2))
            for kw, core, weight in _keyword_weights(cleaned, include_keywords, core_keywords)]
     out.sort(key=lambda m: -m['weight'])
@@ -729,12 +728,9 @@ def _score_and_type(tender, include_keywords, type_weights=None, agency_weights=
     if _is_result_notice(tender.title, getattr(tender, 'status', None)):
         return 0, '결과공고', 0.0, 0.0, 0.0
 
+    if is_excluded(tender):
+        return 0, '기타', 0.0, 0.0, 0.0
     cleaned = _clean_title_for_scoring(tender.title, tender.agency)
-
-    # 채용·참여모집 공고 제외
-    for pattern in _EXCLUDE_PATTERNS:
-        if pattern in cleaned:
-            return 0, '기타', 0.0, 0.0, 0.0
 
     # 가중치를 더하는 순서와 정밀도는 유지하고, 화면에 보낼 설명만 따로 반올림한다.
     matched = False

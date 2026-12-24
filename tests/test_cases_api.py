@@ -153,6 +153,8 @@ def test_similar_section_only_keywordless(user, client, make_tender, make_prefs,
     db.session.add(Bookmark(user_id=user.id, tender_id=bookmarked.id))
     db.session.commit()
     _fresh(make_tender, '공공앱 유지관리 용역')
+    _fresh(make_tender, '공공앱 담당 계약직 채용 재공고')
+    _fresh(make_tender, '공공앱 담당 직원 서류전형 합격자 및 면접 안내')
     _fresh(make_tender, '교육 공공앱 운영')        # 관심 키워드 있음 → 기존 구역에 있으니 제외
     _fresh(make_tender, '건설 감리')               # 사례와 다름 → 점수 낮아 제외
     body = client.get('/api/cases/similar').get_json()

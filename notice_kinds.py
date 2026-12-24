@@ -14,27 +14,57 @@ _RESULT = re.compile(
     r'합격자|당선작발표|당첨자발표|낙찰자결정|우선협상대상자(?:선정(?!을위)|발표|공고)|결과발표(?!회|대회)')
 _REOPEN = re.compile(r'추가모집|재모집|추가공모|재공모|추가채용')
 _RESULT_SERVICE = re.compile(r'합격자.{0,40}(?:임차|관리|제작|발송|배송|운영)용역')
+# 직종과 뽑는 절차가 함께 있어야 한다. '직원 교육 수강생 모집'은 해당하지 않는다.
+_STAFF_HIRING = re.compile(
+    r'(?:기간제(?:노동자)?|공무직|계약직|임기제(?:공무원)?|인턴|강사|근로자|직원)'
+    r'(?:\([^()]{1,24}\)|\[[^\]]{1,24}\]|공개|경쟁|추가|수시|상시|재|\d+차)*'
+    r'(?P<action>채용|모집|합격자|면접(?!관)|서류(?:전형|심사))')
 _RECRUIT = re.compile(
     r'채용|공개경쟁임용|임용시험|경력경쟁임용|기간제근로자|임기제공무원|공무직근로자|'
     r'(?:직원|강사|근로자|교사|교원|공무원|청년인턴|연구원|조사원|상담원|행정인턴|인력)'
     r'(?:공개|추가|수시|상시|재|\d+차|[()])*(?:모집|선발)')
 _CONTRACT = re.compile(
     r'입찰|용역|구매|물품납품|공사계약|견적서?제출|제안서(?:접수|제출)|사업수행능력평가서제출|'
-    r'제안요청|사전규격|사업자선정|운영대행')
+    r'제안요청|사전규격|사업자선정|운영대행|채용(?:솔루션|시스템|플랫폼)(?:제공|운영|구축)')
 _TRUST = re.compile(r'위탁|수탁(?:기관|자|단체|법인|업체|사업자)')
 _SUPPORT = re.compile(r'지원사업|지원금|보조금|바우처|융자지원|지원대상|지원계획|창업지원|사업화지원|장려금|참여기업모집|수혜기업모집')
 _GENERAL = re.compile(r'모집|공모|공모전|신청접수|참가신청|참여신청|대상자신청|기관선정|신청안내')
 _PANEL = re.compile(r'(?:평가|선정|심사|심의)위원.{0,12}(?:공모|모집|후보자등록)')
 _AGENCY = re.compile(
     r'채용(?:촉진|지원|연계).*?(?:수행기관|참여기업|기관)(?:공개)?모집|'
-    r'채용(?:대행|지원사업|장려금|박람회|시스템|플랫폼)|(?:채용|모집).{0,30}(?:대행|용역|입찰)')
+    r'채용(?:지원사업|지원금|장려금|박람회)|기업(?:및|과|&|·)근로자모집')
+_HIRING_SERVICE = re.compile(
+    r'(?:채용|모집|면접|서류전형|서류심사|합격자).{0,30}(?:대행|위탁|용역|입찰|솔루션|시스템|플랫폼|컨설팅)')
+
+
+def _compact(title):
+    return ''.join(unicodedata.normalize('NFKC', title or '').split())
+
+
+def _staff_subject(text):
+    # '채용시스템 담당 직원 채용'은 직접 채용이고 '직원 채용시스템 구축'은 발주다.
+    match = _STAFF_HIRING.search(text)
+    return text[match.start('action'):] if match else ''
+
+
+def is_staff_hiring(title, status=''):
+    """추천에서만 직접 채용과 그 전형 결과를 뺀다. 검색의 결과 분류는 유지한다."""
+    text = _compact(title)
+    subject = _staff_subject(text)
+    return bool(subject and not _HIRING_SERVICE.search(subject)
+                and classify_notice(text, status) in ('채용', '결과'))
+
+
+def is_staff_hiring_service(title):
+    """'직원 채용 공고 게시 대행'처럼 채용 공고 자체가 과업인 경우."""
+    return bool(_HIRING_SERVICE.search(_staff_subject(_compact(title))))
 
 
 def classify_notice(title, status=''):
     """변경·취소는 원래 목적을 유지한다. 결과 발표와 새 신청을 구분한다."""
     if status == '결과공고':
         return '결과'
-    text = ''.join(unicodedata.normalize('NFKC', title or '').split())
+    text = _compact(title)
     # 조달 등록·사전규격에는 합격자 관리 시스템이나 결과 발표회 운영 발주도 있다.
     if status in ('등록공고', '사전규격'):
         return '위탁' if _TRUST.search(text) else '입찰·용역'
@@ -44,7 +74,9 @@ def classify_notice(title, status=''):
         return '결과'
     if _PANEL.search(text):
         return '모집·공모'
-    if _RECRUIT.search(text) and not _AGENCY.search(text):
+    subject = _staff_subject(text)
+    if ((subject or _RECRUIT.search(text)) and not _AGENCY.search(text)
+            and not _HIRING_SERVICE.search(subject or text)):
         return '채용'
     if _TRUST.search(text):
         return '위탁'

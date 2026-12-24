@@ -1,4 +1,4 @@
-"""추천에만 적용하는 개인별 제외 피드백. 수집·검색이나 기존 적합도는 바꾸지 않는다."""
+"""추천에만 적용하는 공고 선별과 개인별 제외 피드백."""
 from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
@@ -9,6 +9,7 @@ import numpy as np
 import case_scoring
 from database import DismissedTender, RecommendationOverride, Tender, TenderReason, db
 from deduplication import normalize_agency, normalize_title
+from notice_kinds import is_staff_hiring
 import tender_vectors
 
 
@@ -104,6 +105,8 @@ def feedback_matches(uid, rows):
 
 
 def split_recommendations(uid, rows):
+    # 직접 채용은 개인 피드백으로 숨긴 공고가 아니므로 복원 목록에도 넣지 않는다.
+    rows = [t for t in rows if not is_staff_hiring(t.title, t.status)]
     matches = feedback_matches(uid, rows)
     shown, hidden = [], []
     for row in rows:
