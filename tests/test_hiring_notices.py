@@ -96,7 +96,6 @@ OPPORTUNITIES = [
     '신규직원 채용지원금 신청 공고',
     '직원 면접관 교육',
     '채용촉진 지원사업 사업수행기관 모집 공고',
-    '직원 역량강화 교육 수강생 모집 공고',
     '경북 기업 & 근로자 모집 공고',
     '청년 인턴십 참여기업 모집',
     '직원 채용 대행',
@@ -191,8 +190,6 @@ def test_recommendations_exclude_individual_applicants(title):
     ('지역공동체일자리 교육기관 모집', '기타'),
     ('대학생 일자리 입주기업 모집', '지원사업 신청'),
     ('외국인계절근로자 협력업체 모집', '기타'),
-    ('지원사업 참여자 모집', '지원사업 신청'),
-    ('교육 프로그램 참여자 모집', '지원사업 신청'),
     ('무료교육 참여자 및 참여기업 모집', '지원사업 신청'),
     ('노인일자리 사업 운영 위탁', '사업운영'),
     ('서포터즈 운영 용역', '사업운영'),
@@ -228,15 +225,122 @@ def test_application_and_delivery_types_unchanged(title, expected):
     '자원봉사자 모집 운영기관 공모',
     '기자단 모집 홍보 협력업체 모집',
     '명예 기자단 운영기관 공모',
-    '일자리센터 상담 프로그램 참여자 모집',
-    '대학생 지역기업탐방연계 일자리 참여자 모집',
-    '전문가풀 참여자 모집',
     '일자리위원회 공모사업 수행기관 모집',
     '봉사단 활동 사진 공모전',
     '서포터즈 공모전 운영',
 ])
 def test_recommendations_keep_organizers_and_other_applications(title):
     assert not is_staff_hiring(title)
+
+
+@pytest.mark.parametrize('title', [
+    '2027년 디딤돌일자리(홍천군립도서관 관리지원) 참여자 모집',
+    '디딤돌일자리(군립도서관 관리지원) 상반기 참여자 모집',
+    '2027년 행복일자리(실버복지센터 시설이용 보조) 참여자 모집공고',
+    '청년 일자리 (방학 중 도서관(야간) 지원) 참여자 선발',
+    '2027년 상반기 화천형 행복일자리(화천군 실버복지센터 시설이용 보조) 참여자 모집공고',
+    '화천형 행복일자리 참여자 모집 최종 합격자 공고', '디딤돌일자리 참여자 선발',
+    '홍익일자리 참여자 모집', '홍익일자리 참여자 합격자 공고',
+    '동행일자리 참여자 모집', '동행일자리 참여자 최종 합격자 발표',
+    '산림사업 참여자 모집', '기간제 근무 참여자 모집', '기간제 인력풀 모집',
+    '근무 희망 참가자 추가 모집', '주민자치 교육생(초급(주말)반) 모집',
+    '어르신 프로그램 참가자 선발', '노인 교육생 모집', '아동 캠프 참가자 모집',
+    '수강 신청 교육생 모집', '돌봄 프로그램 참여자 모집',
+    '기숙사 입사 대상 입주자 재선발', '스마트팜 인적자원 육성 교육생 모집',
+    '근로희망자 모집', '단시간근로자 인력풀 모집',
+    '외국인 근로희망자(결혼이민자) 모집', '농촌 근로 희망자（계절근로）추가 선발',
+    '주말 단시간근로자 인력풀 모집', '도서관 단시간 근로자 선발', '단시간근로자(야간) 모집',
+    '주민자치센터 수강생 모집', '주민자치프로그램 수강생 모집', '함께자람센터 이용아동 모집',
+    '직원 역량강화 교육 수강생 모집 공고', '온라인 강좌 수강생 선발', '게임인재원 신입생 모집',
+    '어린이집 원아 모집', '유치원 원아 선발 공고', '이용아동 모집', '센터 이용 아동 추가 선발',
+    '돌봄센터 이용자 모집', '복지관 이용자 공개 선발', '쉐어하우스 입주자 모집',
+    '요양원 입소자 모집', '생활관 입소자 선발', '일자리센터 상담 프로그램 참여자 모집',
+])
+def test_person_calls_are_excluded_from_recommendations(title):
+    assert is_staff_hiring(title)
+
+
+@pytest.mark.parametrize('title', [
+    '「2026 안동시 중소기업 기숙사 임차비 지원사업」 참여자 추가모집 선정공고',
+    '[강원] 삼척시 2027년 삼척형 청년 스타트업 창업 지원사업 참여자 추가 모집 공고',
+    '2026년 울산 남구 청년창업점포 지원사업 참여자 모집 공고',
+    '2026년 창업도시 조성 프로젝트 제조 스타트업-소공인 협업 프로젝트 참여자 모집 공고',
+    '[경북] 경주시 … 청년 新골든 창업특구 조성사업 6차년도 청년참여자(팀) 추가모집 공고',
+    '2026 예비창업패키지 INU 창업준비 아카데미(2기) 교육생 모집공고',
+    '2026년 충청남도 로컬 창업 특화 교육생 모집', '2026년 4차 창업역량 강화교육 참가자 모집',
+    '중곡4동 청년창업이룸터 2인실 신규 입주자 모집', "'27년 상반기 구미영스퀘어 공유오피스 입주자 모집 …",
+    '2026년 경남형 버팀이음 프로젝트 참여자 2차모집 공고',
+    '2027년 중소기업 계약학과 … 석사과정 신입생 모집 공고',
+    '2025년 과정평가형 국가기술자격 전문가 인력풀 모집 공고',
+    '[세종] 농특산물 직거래사업단 참여자 모집 공고',
+    '공공근로 도서관자료실관리지원사업 참여자 모집', '대학생 지역기업탐방연계 일자리 참여자 모집',
+    '전문가풀 참여자 모집', '지원사업 참여자 모집', '교육 프로그램 참여자 모집',
+    '역량강화 교육 참가자 선발', '캠프 참가자 2차 모집', '공모전 참가자(청년) 모집',
+    '교육생(초급(주말)반) 모집', '참가자 추가 모집', '참여자 공개 모집',
+    '겨울 교육생 모집', '전문교육 (군시설관리자 과정) 교육생 선발', '신입생 수시 선발',
+    '도우미 인력풀 선발', '지역인재 인력풀 상시 모집', '기숙사 입주자 재선발',
+])
+def test_generic_applicants_without_individual_context_or_in_support_programs_stay_visible(title):
+    assert not is_staff_hiring(title)
+
+
+@pytest.mark.parametrize('title', [
+    '기업 디딤돌일자리 참여자 모집', '창업 교육 수강생 모집', '스타트업 함께자람센터 이용아동 모집',
+    '소공인 돌봄센터 이용자 모집', '소상공인 근로희망자 모집', '중소 사업장 단시간근로자 모집',
+    '벤처 일자리 참여자 모집', '공공근로 참여자 모집 (지원 사업)', '돌봄 바우처 이용자 모집',
+    '어르신 프로젝트 참가자 모집', '산림사업단 참여자 모집', '기간제 전문가 인력풀 모집',
+    '쉐어하우스 공유오피스 입주자 모집', '입주기업 근로자 교육생 모집', '인재원 계약학과 신입생 모집',
+    '일자리 패키지 참여자 선발', '창업 스마트팜 인적자원 육성 교육생 모집',
+    '창업 일자리 참여자 합격자 발표', '행정인턴 참여자 공개 모집 (기업 연계)',
+])
+def test_business_context_overrides_personal_recruitment_signals(title):
+    assert not is_staff_hiring(title)
+
+
+@pytest.mark.parametrize('title', [
+    '참여기업 모집', '참가기업 모집', '입주기업 모집', '수행기관 모집', '운영기관 모집',
+    '협력기관 모집', '교육기관 모집', '수탁기관 모집', '창업팀 모집', '참가팀 모집',
+    '(예비)창업자 모집', '예비창업자 모집', '디딤돌일자리(창업팀) 모집',
+    '공공근로사업(참가팀) 모집', '희망일자리((예비)창업자) 모집', '수강생 교육기관 모집',
+    '입주자(기업, 예비창업자) 모집 공고', '참여자(참여기업) 선발', '참여자 및 참여기업 모집',
+    '체험 참여자(개인, 참가팀 등) 모집', '참여기업·참여자 모집', '참가기업/참가자 선발',
+    '교육생 모집 운영기관 모집', '참여기업 및 참여자 모집', '참가팀 및 참가자 선발',
+    '위탁 교육생 모집', '교육생 모집 위탁', '참가자 선발 운영 대행', '모집 대행 수강생 모집',
+    '입찰 공고 (돌봄센터 이용자 모집)', '입소자 모집 입찰', '교육생 모집 사업자 선정',
+    '사업자 선정 공고 (신입생 모집)', '용역 공공근로 참여자 모집', '인력풀 모집 및 운영 용역',
+    '디딤돌일자리 참여자 모집 사업자선정', '위탁 단시간 근로자 모집', '참여자 모집 시스템 구축',
+    '신입생 모집 플랫폼 구축', '이용자 만족도 조사', '입주자 대표회의 운영', '입주자격 안내',
+    '수강생 관리업체 모집', '교육 프로그램 참가자격 공고', '주말 단시간근로자 인력풀 등록',
+    '홍익일자리 참여자 합격자 통보 대행 용역', '주민자치 교육생 모집 운영기관 모집',
+])
+def test_person_words_do_not_hide_providers_teams_and_services(title):
+    assert not is_staff_hiring(title)
+
+
+@pytest.mark.parametrize('title,excluded', [
+    ('직원 역량강화 교육 수강생 모집 공고', True), ('교육 프로그램 참여자 모집', False),
+    ('지원사업 참여자 모집', False), ('역량강화 교육 참가자 선발', False), ('게임인재원 신입생 모집', True),
+])
+def test_recommendation_exclusion_keeps_beneficiary_labels(title, excluded):
+    import scoring
+
+    assert is_staff_hiring(title) is excluded
+    assert classify_notice(title) not in ('채용', '결과')
+    assert scoring._detect_business_type(title)[0] == '지원사업 신청'
+
+
+def test_founder_program_remains_in_both_recommendation_lists(
+        tenders_app, client, login, make_user, make_prefs, make_tender, add_mark):
+    user = make_user()
+    login(user)
+    make_prefs(user, interest=['참여자'])
+    add_mark(user, '테스트기관', 'key')
+    make_tender(title='동행일자리 참여자 모집', source_site='지자체')
+    program = make_tender(title='2026년 울산 남구 청년창업점포 지원사업 참여자 모집 공고', source_site='지자체')
+
+    for rows in (client.get('/api/dashboard').json['recent_tenders'],
+                 client.get('/api/dashboard/key-agencies').json['items']):
+        assert [(row['id'], row['business_type']) for row in rows] == [(program.id, '지원사업 신청')]
 
 
 def test_individual_call_is_still_searchable_under_its_original_kind(
@@ -249,7 +353,7 @@ def test_individual_call_is_still_searchable_under_its_original_kind(
     add_mark(user, '테스트기관', 'key')
     calls = [make_tender(title=title, source_site='지자체') for title in (
         '디딤돌일자리(센터 지원) 참여자 모집 공고', '일자리위원회 위원 모집',
-        '센터 운영 용역 제안서 평가위원 모집')]
+        '센터 운영 용역 제안서 평가위원 모집', '주민자치센터 수강생 모집')]
     provider = make_tender(title='노인일자리 사업 운영기관 공모', source_site='지자체')
     dashboard = client.get('/api/dashboard?limit=1').json
     assert dashboard['totals']['recent_tenders'] == 1
@@ -257,7 +361,8 @@ def test_individual_call_is_still_searchable_under_its_original_kind(
     assert [row['id'] for row in client.get('/api/dashboard/key-agencies').json['items']] == [provider.id]
     rows = client.get('/api/tenders', query_string={'notice_kind': '모집·공모'}).json['tenders']
     assert {row['id'] for row in rows} == {provider.id, *(call.id for call in calls)}
-    assert next(row for row in rows if row['id'] == calls[0].id)['business_type'] == '지원사업 신청'
+    for call in (calls[0], calls[-1]):
+        assert next(row for row in rows if row['id'] == call.id)['business_type'] == '지원사업 신청'
     diagnosis = missed_diagnosis.diagnose(calls[0], user.id)
     assert diagnosis['verdict'] == '걸러짐' and any('개인 모집' in s for s in diagnosis['reasons'])
 

@@ -6,7 +6,7 @@ from database import db, User, Tender, CrawlLog, TenderMemo, DismissedTender, Fi
 from recommendation_feedback import split_recommendations
 from decorators import legacy_staff_required, login_required, admin_required, trends_required
 from scoring import (load_user_prefs, load_interest_keywords, _BUSINESS_TYPE_CATEGORIES,
-                     business_type)
+                     business_type, keyword_matches, keyword_pattern)
 from goods_rules import DEFAULT_RULES
 from relevance import Scorer
 from notice_kinds import NOTICE_KINDS, classify_notice, filter_by_kind
@@ -195,8 +195,14 @@ def _apply_interest_filters(query, prefs, *, normalized=None, similar=False):
     """
     for keyword in prefs['exclude_keywords']:
         query = query.filter(~_title_contains(keyword, normalized))
-    if prefs['interest_keywords']:
-        includes = db.or_(*(_title_contains(kw, normalized) for kw in prefs['interest_keywords']))
+    keywords = prefs['interest_keywords']
+    if keywords:
+        # 구두점을 지운 문자열로는 AI·IT와 AIT 등을 구별할 수 없다.
+        if any(keyword_pattern(kw) for kw in keywords):
+            conn = db.session.connection().connection.driver_connection
+            conn.create_function('keyword_matches', 2, keyword_matches, deterministic=True)
+        includes = db.or_(*(db.and_(Tender.title.contains(kw), sql_func.keyword_matches(kw, Tender.title))
+                            if keyword_pattern(kw) else _title_contains(kw, normalized) for kw in keywords))
         query = query.filter(~includes if similar else includes)
     budget = prefs['budget_range']
     if budget.get('min') or budget.get('max'):

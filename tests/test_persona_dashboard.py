@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
 from bs4 import BeautifulSoup
 
 
@@ -48,7 +49,7 @@ def test_dashboard_uses_scored_matches_once(tenders_app, client, login, make_use
     assert calls == ['AI', '교육']
 
 
-def test_numeric_matches_do_not_become_display_keywords_or_change_scores(
+def test_numeric_keywords_score_only_as_separate_tokens_and_stay_hidden(
         tenders_app, client, login, make_user, make_prefs, make_tender):
     import scoring
 
@@ -60,12 +61,63 @@ def test_numeric_matches_do_not_become_display_keywords_or_change_scores(
     keywords = prefs.get_interest_keywords()
     assert keywords == ['60', '5G', '3D']
     rows = {row['id']: row for row in client.get('/api/dashboard').json['urgent_tenders']}
-    for item, raw_score, displayed in [(tender, 17.7, ['5G', '3D']), (only_number, 7.1, [])]:
+    for item, raw_score, displayed in [(tender, 14.1, ['5G', '3D']), (only_number, 7.1, [])]:
         row = rows[item.id]
         assert scoring._score_and_type(item, keywords)[2] == raw_score
         assert [m['keyword'] for m in row['score_matches']] == displayed
         assert row['score_matches'] == scoring.explain_keywords(item, keywords)
         assert row['matched_keywords'] == displayed
+
+
+@pytest.mark.parametrize('word,title,weight', [
+    ('AI', 'AI 기반', 2.0), ('AI', '생성형ai', 1.5), ('AI', 'AI·데이터', 2.0),
+    ('AI', '(AI)', 1.0), ('AI', '생성형AI기반', 1.0), ('AI', 'AI_SW', 1.5),
+    ('AI', 'Dubai AI', 2.0), ('IT', 'ITS / IT서비스', .75), ('MD', '기획mD', .75),
+    ('3D', '교육3D모형', .5), ('5G', '5g-산업', 1.0), ('R&D', 'XR&D센터', .5),
+    ('행사', '지역행사', .75), ('행사', '여행사 행사 운영', 1.0),
+    ('행사', '행사대행사 선정', .75), ('행사', '기념행사운영', .5),
+    ('대행사', '운영대행사 선정', .75), ('행사', '대 행사', 1.0),
+    ('행사', '국외영주권자등병사주거래여행사용역', 0),
+    ('행사', '소셜미디어 운영대행사 선정', 0), ('행사', '주관대행사 모집', 0),
+    ('행사', '시행사', 0), ('행사', '발행사', 0), ('행사', '통행사', 0), ('행사', '은행사', 0),
+    ('IT', '지능형교통체계(ITS)', 0), ('AI', 'WHX … Dubai 부스', 0), ('MD', 'SMDP', 0),
+    ('AI', 'MAIN', 0), ('AI', 'AI2', 0), ('AI', '3Ai', 0), ('5G', '15GHz', 0),
+    ('AI', 'AI2027년 사업', 0), ('AI', 'A2027년I 교육', 0),
+])
+def test_keyword_boundaries_match_score_explanation_and_title(word, title, weight):
+    import scoring
+    from database import Tender
+
+    tender = Tender(title=title, agency='조달청', created_at=datetime.now())
+    matches = []
+    raw = scoring._score_and_type(tender, [word], matches=matches)[2]
+    assert (raw > 0) == bool(weight)
+    assert matches == scoring.explain_keywords(tender, [word])
+    assert [(m['keyword'], m['weight']) for m in matches] == ([(word, weight)] if weight else [])
+    assert tender.to_dict([word])['matched_keywords'] == ([word] if weight else [])
+
+
+def test_recommendation_keyword_boundaries_precede_type_score_and_paging(
+        tenders_app, client, login, make_user, make_prefs, make_tender):
+    from routes.tenders import _dashboard_rows
+    import scoring
+
+    user = make_user()
+    make_prefs(user, interest=['IT', 'AI', '행사', '60', 'MD', '역량강화'])
+    login(user)
+    rejected = ['여행사 운영 용역', '소셜미디어 운영대행사 선정', 'ITS 구축', 'Dubai 부스',
+                'SMDP 운영 용역', '[G012606000] 사업 운영 용역', 'A-I 교육 운영']
+    kept = ['생성형AI 교육', '행사 운영대행사 선정', 'IT·MD 교육', '60', '역량 강화 교육 운영']
+    for title in rejected + kept:
+        make_tender(title=title)
+    dashboard = client.get('/api/dashboard').json
+    assert {r['title'] for r in dashboard['urgent_tenders']} == set(kept)
+    assert dashboard['summary']['keyword_match'] == len(kept)
+    similar = _dashboard_rows(datetime.now(), scoring.load_user_prefs(user.id), similar=True)
+    assert {t.title for t in similar['urgent_tenders']} == set(rejected)
+    assert {t['title'] for t in client.get('/api/tenders?use_interest=1').json['tenders']} == set(kept)
+    # 상세검색에서 사용자가 직접 입력한 문자열의 부분 검색은 유지한다.
+    assert client.get('/api/tenders?include_keywords=IT').json['total'] == 2
 
 
 def test_exclude_one_word_preserves_personal_preferences(app, client, login, make_user, make_prefs):

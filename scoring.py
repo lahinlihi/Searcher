@@ -506,6 +506,25 @@ def _clean_title_for_scoring(title, agency=None):
     return cleaned if cleaned else title
 
 
+# 여행사·대행사(주관대행사·운영대행사 포함)·시행사·발행사·통행사·은행사.
+_KEYWORD_EXCEPTIONS = {'행사': re.compile(r'(?<![여대시발통은])행사')}
+
+
+@lru_cache(maxsize=1024)
+def keyword_pattern(keyword):
+    """원제목의 경계가 필요한 관심어만 별도 판정한다. 한글·밑줄도 영숫자의 경계다."""
+    if keyword.isascii() and keyword.isalnum():
+        return re.compile(r'(?<![a-z0-9])' + keyword + r'(?![a-z0-9])', re.ASCII | re.I)
+    return _KEYWORD_EXCEPTIONS.get(keyword)
+
+
+def keyword_matches(keyword, title):
+    pattern = keyword_pattern(keyword)
+    if pattern:
+        return bool(pattern.search(title))
+    return keyword.lower() in title.lower()
+
+
 def _keyword_match_weight(keyword, title):
     """
     키워드가 제목 내 어느 위치에 등장하는지에 따른 경계 가중치
@@ -517,12 +536,13 @@ def _keyword_match_weight(keyword, title):
     → 복합어 내 포함된 키워드는 낮은 가중치로 오분류 방지
     """
     kw = keyword.lower()
+    pattern = keyword_pattern(keyword)
     for token in re.split(r'[\s/·\-]+', title.lower()):
         if token == kw:
             return 1.0
-        if token.startswith(kw):
+        if token.startswith(kw) and (not pattern or pattern.match(token)):
             return 0.75
-        if token.endswith(kw):
+        if token.endswith(kw) and (not pattern or pattern.match(token, len(token) - len(kw))):
             return 0.75
     return 0.5  # 복합어 중간 (예: 취업지원센터 → 지원)
 
@@ -675,13 +695,16 @@ def is_excluded(tender):
             (any(p in cleaned for p in _EXCLUDE_PATTERNS) and not is_staff_hiring_service(tender.title)))
 
 
-def _keyword_weights(cleaned, keywords, core_keywords):
-    low = cleaned.lower()
+def _keyword_weights(title, cleaned, keywords, core_keywords):
     core = set(core_keywords) if core_keywords else _CORE_KEYWORDS
     for kw in keywords:
-        if kw.lower() in low:
-            is_core = kw in core
-            yield kw, is_core, (2.0 if is_core else 1.0) * _keyword_match_weight(kw, cleaned)
+        if not keyword_matches(kw, cleaned):
+            continue
+        # 연도·차수 등을 지워서 새로 생긴 경계나 낱말은 일치로 세지 않는다.
+        if title != cleaned and keyword_pattern(kw) and not keyword_matches(kw, title):
+            continue
+        is_core = kw in core
+        yield kw, is_core, (2.0 if is_core else 1.0) * _keyword_match_weight(kw, cleaned)
 
 
 def explain_keywords(tender, include_keywords, core_keywords=None):
@@ -698,7 +721,7 @@ def explain_keywords(tender, include_keywords, core_keywords=None):
         return []
     cleaned = _clean_title_for_scoring(tender.title, tender.agency)
     out = [dict(keyword=kw, core=core, weight=round(weight, 2))
-           for kw, core, weight in _keyword_weights(cleaned, include_keywords, core_keywords)
+           for kw, core, weight in _keyword_weights(tender.title, cleaned, include_keywords, core_keywords)
            if not kw.isdigit()]
     out.sort(key=lambda m: -m['weight'])
     return out
@@ -737,10 +760,10 @@ def _score_and_type(tender, include_keywords, type_weights=None, agency_weights=
     # 가중치를 더하는 순서와 정밀도는 유지하고, 화면에 보낼 설명만 따로 반올림한다.
     matched = False
     weighted_sum = 0.0
-    for kw, is_core, weight in _keyword_weights(cleaned, include_keywords, core_keywords):
+    for kw, is_core, weight in _keyword_weights(tender.title, cleaned, include_keywords, core_keywords):
         matched = True
         weighted_sum += weight
-        # 공고번호 일부와 일치한 숫자도 기존 점수에는 반영하고, 화면용 목록에서만 뺀다.
+        # 독립된 숫자는 점수에 반영하되 화면용 목록에서만 뺀다.
         if matches is not None and not kw.isdigit():
             matches.append(dict(keyword=kw, core=is_core, weight=round(weight, 2)))
     if matches:

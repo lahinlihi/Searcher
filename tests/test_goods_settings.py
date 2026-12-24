@@ -227,6 +227,28 @@ def test_literal_added_word_is_reversible(web, client, make_tender):
     assert client.get('/api/tenders').json['total'] == 2
 
 
+def test_counted_kinds_and_assets_are_editable_default_reasons(web, client, make_tender):
+    examples = {'지역 전선 외 3종': '종', '지역 토지 매각': '매각', '지역 공유재산 대부 입찰': '대부',
+                '지역 매장 임대 입찰': '임대 입찰', '지역 임대사업자 모집': '임대사업자 모집',
+                '지역 매점 사용·수익허가': '사용수익허가', '지역 주차장 사용허가 입찰': '사용허가'}
+    for title in examples:
+        make_tender(title=title)
+    kept = make_tender(title='지역 임대주택 관리 용역')
+    assert [t['id'] for t in client.get('/api/dashboard').json['urgent_tenders']] == [kept.id]
+    found = client.get('/api/tenders?include_goods=1').json['tenders']
+    assert {t['title']: t['goods_word'] for t in found if t['id'] != kept.id} == examples
+    for title, word in examples.items():
+        assert change(client, word, 'remove', preview=True)['restored'] == 1
+        change(client, word, 'remove')
+        assert load_rules(web.id).reason(title) is None
+        if word == '종':
+            assert load_rules(web.id).reason(title + ' 구매') == '구매'
+        change(client, word)
+        assert load_rules(web.id).reason(title) == word
+    change(client, '지역', target='exceptions')
+    assert client.get('/api/tenders').json['hidden_goods'] == 0
+
+
 def test_counted_goods_use_company_defaults_and_overrides(web, client, make_tender, make_user, login):
     other = make_user('admin')
     for slug, user in [('a', web), ('b', other)]:

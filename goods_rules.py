@@ -8,7 +8,8 @@ DEFAULT_WORDS = tuple(
     '구매 구입 납품 제조 공사 감리 청소 폐기물 임차 렌탈 급식 버스 경비 방역 수질검사 보험 관급자재 '
     '세탁 소독 운반 수거 시설관리 측량 지장물 배송 안전점검 안전진단 제설 예초 미화 건설사업관리 '
     '건강검진 슬러지 분뇨 운송 준설 단가계약 기자재 물품 장비 부품 교구 교구재 품목'.split()) + (
-        '제작 및 설치', '서버 도입', '서버 구축')
+        '제작 및 설치', '서버 도입', '서버 구축', '종', '매각', '대부', '사용수익허가', '사용허가',
+        '임대 입찰', '임대사업자 모집')
 DEFAULT_EXCEPTIONS = ('교육', '컨설팅', '연구')
 _NON_CONTRACT = re.compile(
     r'기간제근로자|채용(?:공고|시험|서류|최종)|합격자|지원사업가입희망자|(?:평가|심사)위원.{0,14}(?:모집|공모)')
@@ -91,6 +92,14 @@ def compact(word):
 _GOODS_NOUN = {'기자재', '물품', '장비', '부품', '교구', '교구재'}
 # 공백을 없앤 뒤 숫자 바로 뒤의 '품목'만 매치해 회사 설정과 표시 사유에 같은 낱말을 쓴다.
 _COUNTED_ITEM = re.compile(r'(?<=\d)품목')
+# '3종 교육과정'과 달리 외·등을 붙여 발주 수량으로 끝내거나 구매 과업을 명시한 경우.
+_COUNTED_KIND = re.compile(
+    r'[외등]\d+종(?=$|[（(\[]재?공고[）)\]]$|(?:구매|납품|제조)(?=' + _END + r'|설치|구매|납품))')
+_ASSET_WORDS = {'매각', '대부', '사용수익허가', '사용허가', '임대 입찰', '임대사업자 모집'}
+_ASSET_BID = r'(?:일반경쟁|전자|공개)?입찰'
+_ASSET_END = rf'(?=(?:{_ASSET_BID}|재?공고|안내|\([^()]*\)|\[[^\]]*\])*$)'
+_ASSET_SERVICE = re.compile(r'용역|위탁|대행|컨설팅')
+_PARKING_FEE = re.compile(r'(?:주차장.*사용료|주차요금)징수')
 # 품목·과업 뒤의 규격과 계약 절차는 발주 대상이 아니다.
 _CONTRACT_END = (
     r'(?:[(（][^()（）]*[)）]|[\[\]()（）·.,-]|용역|수의계약|계약|안내|전자입찰|입찰|'
@@ -112,12 +121,29 @@ def _service_exception(text, match):
     return bool(_SERVICE.search(text))
 
 
+def _asset_notice(word, text, match):
+    if _ASSET_SERVICE.search(text):
+        return False
+    if word.startswith('임대'):
+        return '관리' not in text and '운영' not in text
+    if word == '사용허가':
+        return bool(re.match(_ASSET_BID, text[match.end():]) or _PARKING_FEE.search(text[:match.start()]))
+    return True
+
+
 def _pattern(word):
     literal = re.escape(compact(word))
     if word not in DEFAULT_WORDS:
         return literal
     if word == '품목':
         return _COUNTED_ITEM.pattern
+    # 가변 수량과 표기 변형은 그룹 이름으로 회사 설정의 기본어를 찾는다.
+    if word == '종':
+        return f'(?P<종>{_COUNTED_KIND.pattern})'
+    if word == '사용수익허가':
+        return r'(?P<사용수익허가>사용(?:[·ㆍ․]?수익|\(수익\))허가)' + _ASSET_END
+    if word in _ASSET_WORDS:
+        return literal + _ASSET_END
     if word in _GOODS_NOUN:
         return literal + '(?=' + _CONTRACT_END + ')'
     prefix = {'버스': '(?<!메타)', '경비': '(?<!여행)(?<!소요)'}.get(word, '')
@@ -137,7 +163,8 @@ class RemovalRules:
         self._pattern = re.compile('|'.join(_pattern(w) for w in patterns)) if words else None
         self._names = {compact(w): w for w in words}
         # 전체 보관 건수를 셀 때 후보가 아닌 제목까지 기관명 정제·캐시에 넣지 않는다.
-        self._trigger = re.compile('|'.join(r'\s*'.join(map(re.escape, w)) for w in self._names),
+        triggers = {'종': r'\d\s*종', '사용수익허가': r'허\s*가'}
+        self._trigger = re.compile('|'.join(triggers.get(w, r'\s*'.join(map(re.escape, w))) for w in self._names),
                                    re.IGNORECASE) if words else None
 
     def reason(self, title, agency=None, demand_agency=None):
@@ -150,11 +177,14 @@ class RemovalRules:
         text = compact(title_subject(title, agency, demand_agency))
         match = self._pattern.search(text)
         if match:
-            word = self._names[match[0]]
+            word = match.lastgroup or self._names[match[0]]
+            # 자산 기본어의 문맥이 맞지 않아도 회사에서 직접 추가한 제외어는 유효하다.
+            skip_asset = word in _ASSET_WORDS and not _asset_notice(word, text, match)
             # '구입 ... 3품목'처럼 다른 기본어가 먼저 나와도 과업 단서는 제목 전체에서 본다.
             counted_service = False
-            if ('품목' in text and '품목' in self._names and word in DEFAULT_WORDS
-                    and _COUNTED_ITEM.search(text)):
+            if word in DEFAULT_WORDS and (
+                    '품목' in text and '품목' in self._names and _COUNTED_ITEM.search(text)
+                    or '종' in text and '종' in self._names and _COUNTED_KIND.search(text)):
                 work = compact(title_subject(_EXCEPTION_FACILITY.sub(' ', title), agency, demand_agency))
                 # '교육용 모형'은 물품이다. 컨설팅·연구와 회사가 추가한 예외는 그대로 적용한다.
                 if any(('교육운영' if e == '교육' else e) in work for e in self._exceptions):
@@ -165,13 +195,13 @@ class RemovalRules:
                 work = _EXCEPTION_FACILITY.sub(' ', title)
                 work = compact(title_subject(work, agency, demand_agency))
                 if any(exception in work for exception in self._exceptions):
-                    if word not in DEFAULT_WORDS:
+                    if word not in DEFAULT_WORDS or word in _ASSET_WORDS:
                         return None
                     # '컨설팅지원센터'가 수행 단서로 되살아나지 않도록 같은 과업에서 판정한다.
                     work_match = match if work == text else self._pattern.search(work)
                     if _service_exception(work, work_match):
                         return None
-            if (counted_service
+            if (counted_service or skip_asset
                     or word in DEFAULT_WORDS and _NON_CONTRACT.search(text)
                     or word == '감리' and _IT_AUDIT.search(text)):
                 return next((w for w in self.words if w not in DEFAULT_WORDS and compact(w) in text), None)

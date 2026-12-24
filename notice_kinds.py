@@ -22,7 +22,7 @@ _STAFF_HIRING = re.compile(
 # 직종 어미는 채용 절차가 명시된 경우에만 쓴다. '전문위원 모집' 등은 남긴다.
 _ROLE_HIRING = re.compile(
     r'(?:공무직노동자|청원경찰|[가-힣][직원사장])(?P<action>채용)(?=계획|시험|재?공고)')
-# 검색 유형과 사업 유형은 그대로 둔다. 사업명과 참여자 사이에는 세부 일자리명만 허용한다.
+# 사업명과 세부 일자리명만으로도 직접 모집임을 알 수 있는 경우.
 _INDIVIDUAL_CALL = re.compile(
     r'(?:공공근로|디딤돌일자리|노인일자리|지역공동체일자리|희망일자리|대학생.{0,6}일자리|'
     r'행정인턴|아르바이트|계절근로자)(?:사업)?[」』]?(?:\((?:[^()]|\([^()]*\))*\)[」』]?)?'
@@ -51,7 +51,22 @@ _HIRING_SERVICE = re.compile(
     r'채용.{0,30}(?:박람회|지원사업|장려금)|'
     rf'(?:채용|모집|면접|서류전형|서류심사|합격자).{{0,30}}(?:{_DELIVERY})')
 _CALL_DELIVERY = re.compile(rf'{_DELIVERY}|및운영')
-_ORGANIZATION_CALL = re.compile(r'(?:기업|기관|업체|법인|단체)\)?(?:공개|추가|재)?(?:모집|공모|선정)')
+# 참여자 등은 기업도 신청할 수 있다. 개인을 가리키는 대상명과 문맥이 필요한 대상명을 구분한다.
+_DIRECT_PERSON = r'수강생|원아|이용아동|이용자|입소자|근로희망자|단시간근로자'
+_GENERIC_PERSON = r'참여자|참가자|교육생|입주자|신입생|인력풀'
+_PERSON_CALL = re.compile(
+    rf'(?:(?P<direct>{_DIRECT_PERSON})|{_GENERIC_PERSON})(?:\((?:[^()]|\([^()]*\))*\))?'
+    r'(?:공개|추가|수시|상시|재|\d+차)*(?:모집|선발)|참여자(?:최종)?합격자')
+_PERSON_CONTEXT = re.compile(
+    r'일자리|근로|근무|기간제|산림사업|주민자치|수강|돌봄|아동|어르신|노인|쉐어하우스|기숙사입사|인재원|'
+    r'스마트팜인적자원육성교육생')
+_BUSINESS_CONTEXT = re.compile(
+    r'기업|창업|스타트업|소공인|소상공인|중소|벤처|지원사업|바우처|프로젝트|사업단|전문가|오피스|계약학과|패키지')
+_PERSON_CONTRACT = re.compile(r'용역|위탁|대행|입찰|사업자선정')
+_ORGANIZATION_CALL = re.compile(
+    r'(?:기업|기관|업체|법인|단체|창업팀|참가팀|창업자)(?:등)?\)?'
+    rf'(?:(?:및|[·,/과와])(?:{_DIRECT_PERSON}|{_GENERIC_PERSON}))?'
+    r'(?:공개|추가|재)?(?:모집|공모|선정|선발)')
 # '제안서 평가위원 모집 공고(… 용역)'의 괄호 안은 평가 대상이다. 게시·접수 대행은 남긴다.
 _PANEL_PROJECT = re.compile(r'재?공고(?!.(?:게시|접수|대행))(?:\([^()]+\)|\[[^\]]+\]|[_:-].+)')
 
@@ -69,6 +84,13 @@ def _staff_subject(text):
 def is_staff_hiring(title, status=''):
     """추천에서만 직접 채용·전형 결과와 개인 모집을 뺀다."""
     text = _compact(title)
+    for person in _PERSON_CALL.finditer(text):
+        if (_BUSINESS_CONTEXT.search(text) or _PERSON_CONTRACT.search(text)
+                or _ORGANIZATION_CALL.search(text) or _CALL_DELIVERY.search(text, person.end())):
+            return False
+        if person['direct'] or _PERSON_CONTEXT.search(text):
+            return True
+    # 일반 대상명만으로는 제외하지 않는다. 행정인턴 등 직접 모집은 기존 규칙으로 확인한다.
     # '용역 제안서 평가위원 모집'은 개인 모집, '평가위원 모집 대행 용역'은 발주다.
     call = _INDIVIDUAL_CALL.search(text)
     if call:

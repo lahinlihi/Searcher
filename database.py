@@ -191,9 +191,9 @@ class Tender(db.Model):
         # 매칭된 키워드 찾기
         matched_keywords = []
         if interest_keywords and self.title:
-            title_lower = self.title.lower()
+            from scoring import keyword_matches
             for keyword in interest_keywords:
-                if not keyword.isdigit() and keyword.lower() in title_lower:
+                if not keyword.isdigit() and keyword_matches(keyword, self.title):
                     matched_keywords.append(keyword)
 
         return {

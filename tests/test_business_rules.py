@@ -383,8 +383,11 @@ def test_training_and_service_pair(word):
 
 def test_default_words_are_not_substrings_of_agencies_or_non_contract_terms():
     from goods_rules import DEFAULT_RULES
+    subjects = {'품목': '1품목', '종': '필터 외 3종', '매각': '불용품 매각', '대부': '토지 대부 입찰',
+                '사용수익허가': '매점 사용수익허가', '사용허가': '시설 사용허가 입찰',
+                '임대 입찰': '점포 임대 입찰', '임대사업자 모집': '상가 임대사업자 모집'}
     for word in DEFAULT_RULES.words:
-        contract = '1품목' if word == '품목' else word + ' 용역'
+        contract = subjects.get(word, word + ' 용역')
         assert DEFAULT_RULES.reason(contract) == word
         assert not DEFAULT_RULES.reason(contract, '조달청', word)
         assert not DEFAULT_RULES.reason(word + '혁신 아카데미 운영')
@@ -453,6 +456,56 @@ def test_non_goods_and_counted_service_contracts_remain(title):
     from goods_rules import DEFAULT_RULES
 
     assert DEFAULT_RULES.reason(title) is None
+
+
+@pytest.mark.parametrize('title,word', [
+    ('[G012606000] 발전소 밸브 외 3종', '종'), ('센서 등 5종', '종'), ('필터외12종', '종'),
+    ('필터 등  32 종', '종'), ('케이블 외 ３종', '종'), ('교육용 모형 등 5종', '종'),
+    ('한전 변압기 외 3종 구매', '종'), ('부속 등 5종 납품', '종'), ('배관 외2종 제조', '종'),
+    ('밸브 외 3종 구매 입찰공고', '종'), ('케이블 등 5종(재공고)', '종'),
+    ('불용품 매각', '매각'), ('2027년 불용물품 매각', '매각'), ('공유재산 매각 입찰 공고', '매각'),
+    ('폐차 매각 전자입찰 재공고', '매각'), ('토지 매각(3차)', '매각'), ('토지 대부', '대부'),
+    ('공유재산 대부 입찰', '대부'), ('시유지 대부 전자입찰 공고', '대부'),
+    ('구내매점 사용수익허가', '사용수익허가'), ('체육관 사용·수익 허가 입찰', '사용수익허가'),
+    ('국유재산 사용(수익)허가 입찰공고', '사용수익허가'), ('매점 사용 허가 입찰', '사용허가'),
+    ('공유재산 사용허가 전자입찰 공고', '사용허가'),
+    ('공영주차장 사용료 징수 사용허가', '사용허가'),
+    ('주차요금 징수에 따른 사용허가', '사용허가'),
+    ('부설주차장 주차요금 징수에 따른 공유재산 사용허가 공고', '사용허가'),
+    ('점포 임대 입찰', '임대 입찰'), ('상가 임대입찰 재공고', '임대 입찰'),
+    ('휴게소 임대사업자 모집', '임대사업자 모집'), ('매장 임대 사업자 모집 공고', '임대사업자 모집'),
+])
+def test_counted_kinds_and_asset_disposals(title, word):
+    from goods_rules import DEFAULT_RULES
+
+    assert DEFAULT_RULES.reason(title) == word
+
+
+@pytest.mark.parametrize('title', [
+    '3종 교육과정 개발 용역', '교재 외 3종 교육과정 개발 용역', '교육과정 등 5종 개발',
+    '인쇄물 3종', '외 종', '등 2종목', '기타 3종', '사업 외 3종류', '도서 등 5종 선정',
+    '분석 용역 대상 외 3종', '위탁 대상 등 5종', '교재 외 3종 구매 용역', '교육운영 자료 등 2종',
+    '컨설팅 자료 등 3종', '실태 연구 대상 외 3종', '토지 매각 대행 용역', '불용품 매각 위탁',
+    '매각 입찰 컨설팅', '매각가 산정', '매각 관련 감정평가', '자산 매각 입찰 대행', '대부업 등록',
+    '대부도 축제 운영', '대부금 관리', '토지 대부 업무 위탁', '공유재산 사용수익허가 관리 용역',
+    '공유재산 사용허가', '사용허가 신청 안내', '사용허가 입찰 대행 용역', '주차요금 징수 위탁',
+    '주차장 사용료 징수 시스템 구축', '임대', '임대주택 관리 용역', '장비 임대 용역',
+    '장비 임대', '매장 임대 공고', '임대사업자 선정', '용역 임대 입찰', '위탁 임대 입찰',
+    '관리 임대사업자 모집', '운영 임대 입찰', '임대 입찰 관리', '임대사업자 모집 운영',
+])
+def test_counted_kinds_and_asset_terms_keep_services_and_other_subjects(title):
+    from goods_rules import DEFAULT_RULES
+
+    assert DEFAULT_RULES.reason(title) is None
+
+
+@pytest.mark.parametrize('title,custom', [
+    ('시설 사용허가 안내', '허가'), ('점포 임대 입찰(운영)', '운영'),
+])
+def test_unmatched_asset_context_preserves_custom_removal(title, custom):
+    from goods_rules import DEFAULT_EXCEPTIONS, DEFAULT_WORDS, rules_for_words
+
+    assert rules_for_words(DEFAULT_WORDS + (custom,), DEFAULT_EXCEPTIONS).reason(title) == custom
 
 
 def test_agency_and_physical_work_are_not_training():
