@@ -2,7 +2,7 @@ from flask import Blueprint, render_template, g, redirect, request
 from access import sharing_scope
 from routes import format_deadline
 from database import db, Tender, UserPreference, AgencyWeight, TenderView
-from decorators import legacy_staff_required, login_required, admin_required, moderator_required, trends_required
+from decorators import legacy_staff_required, login_required, admin_required, trends_required
 from datetime import datetime
 from scoring import business_type as classify_business, load_interest_keywords, load_budget_range
 from goods_rules import load_rules
@@ -74,9 +74,11 @@ def filters_page():
 
 
 @bp.route('/settings/goods')
-@moderator_required
+@login_required
 def goods_settings_page():
-    return render_template('goods_settings.html')
+    editable = g.user.role in ('admin', 'moderator')
+    return render_template('goods_settings.html', editable=editable,
+                           lists=None if editable else load_rules(g.user.id).as_dict())
 
 
 @bp.route('/settings')

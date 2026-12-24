@@ -117,3 +117,18 @@ def test_recommendations_use_displayed_budget_before_paging_and_bypass_only_this
     for tender in (small, other, too_big):
         assert '금액 범위 밖' in missed_diagnosis._interest_reasons(tender, {
             'interest_keywords': ['교육'], 'exclude_keywords': [], 'budget_range': result['budget_range']})
+
+
+def test_non_procurement_detail_has_no_history(tenders_app, login, client, make_tender, make_user, make_prefs):
+    from routes.pages import bp
+    tenders_app.register_blueprint(bp)
+    tenders_app.jinja_env.globals.update(now=datetime.now, parse_g2b_dt=lambda s: None)
+    tenders_app.jinja_env.filters.update(safe_url=lambda u: u or '#', format_price=str)
+    user = make_user()
+    make_prefs(user)
+    login(user)
+    for title in ['컨설팅 지원사업', '문화예술강사 모집', '프로그램 참가팀 모집', '체납처분 공고']:
+        row = make_tender(title=title, source_site='기타 채널')
+        html = client.get(f'/tender/{row.id}').get_data(as_text=True)
+        assert '수행이력 조회' not in html and '개찰·낙찰' not in html and 'history-toggle-btn' not in html
+        assert 'bookmark-btn' in html

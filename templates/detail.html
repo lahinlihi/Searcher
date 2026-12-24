@@ -38,6 +38,7 @@
 {% set _budget = _evidence.get('budget') | int %}
 
 {% set _facts = tender.display_facts(extra) %}
+{% set _show_history = not _application and (_purpose in ('입찰·용역', '위탁') or (_is_g2b and _purpose in ('', '기타', '결과'))) %}
 {% set _amt = _facts.headline_price %}
 {% set _alt = _facts.alternate_date %}
 {% set now_dt = now() %}
@@ -106,10 +107,8 @@
             <h1 class="detail-title hs-dtitle" id="detail-title-text">{{ _clean_title }}</h1>
             {% if goods_word %}
             <p class="mt-2 text-sm text-gray-600">
-                물품·공사로 분류되어 추천에서 빠진 공고입니다 (걸린 낱말: {{ goods_word }})
-                {% if g.user.role in ('moderator', 'admin') %}
-                <a class="ml-1 text-blue-700 underline" href="/settings/goods">제외 설정</a>
-                {% endif %}
+                추천과 검색에서 숨긴 공고입니다 · 검색의 '물품·공사 포함'을 켜면 보입니다 (걸린 낱말: {{ goods_word }})
+                <a class="ml-1 text-blue-700 underline" href="/settings/goods">제외·예외 낱말 보기</a>
             </p>
             {% endif %}
             {% if followup %}
@@ -245,9 +244,9 @@
                     <button type="button" id="bookmark-btn" onclick="toggleBookmark()" class="hs-btn" style="flex: 1">
                         <span class="bm-icon" aria-hidden="true">☆</span><span class="bm-label">관심공고 담기</span>
                     </button>
-                    <button type="button" onclick="toggleHistory()" id="history-toggle-btn" aria-describedby="history-help" class="hs-btn" style="flex: 1; font-weight: 500">수행이력 조회</button>
+                    {% if _show_history %}<button type="button" onclick="toggleHistory()" id="history-toggle-btn" aria-describedby="history-help" class="hs-btn" style="flex: 1; font-weight: 500">수행이력 조회</button>{% endif %}
                 </div>
-                <p id="history-help" class="text-xs text-gray-600">같은 기관의 비슷한 사업을 찾아 최근 2년간의 개찰·낙찰 결과를 보여 드립니다. 저장된 결과가 없으면 외부 나라장터에 조회합니다.</p>
+                {% if _show_history %}<p id="history-help" class="text-xs text-gray-600">같은 기관의 비슷한 사업을 찾아 최근 2년간의 개찰·낙찰 결과를 보여 드립니다. 저장된 결과가 없으면 외부 나라장터에 조회합니다.</p>{% endif %}
             </div>
 
         </aside>
@@ -400,6 +399,7 @@
         </div>
     </section>
 
+    {% if _show_history %}
     <!-- 수행이력 조회 결과 -->
     <div class="card hidden" id="history-card">
         <div class="card-header">
@@ -415,6 +415,7 @@
             <p class="text-gray-400 text-sm text-center py-6">버튼을 눌러 이력을 조회하세요.</p>
         </div>
     </div>
+    {% endif %}
 
     <div class="card overflow-hidden">
         <div class="card-body">
@@ -776,6 +777,8 @@
                 </button>
             </div>
         </div>
+        <p id="analysis-notice" class="px-4 py-2 text-sm text-amber-900 bg-amber-50"
+           {% if not saved or not saved.analysis_notice %}hidden{% endif %}>{{ saved.analysis_notice if saved else '' }}</p>
         <div class="card-body" id="analysis-body" style="padding:0">
             <!-- 로딩 -->
             <div id="analysis-loading" class="hidden text-center py-12">
@@ -832,8 +835,8 @@
                         <div class="ai-key-card-value" id="key-contract-val"></div>
                     </div>
                     <div id="key-budget" class="hidden ai-key-card ai-key-budget">
-                        <div class="ai-key-card-label">💰 예산 규모</div>
-                        <div class="ai-key-card-value" id="key-budget-val"></div>
+                        <div class="ai-key-card-label">금액과 출처</div>
+                        <div class="ai-key-card-value whitespace-pre-line break-words" id="key-budget-val"></div>
                     </div>
                 </div>
 
@@ -1255,6 +1258,8 @@ const DETAIL = {
     roleNames: {{ roles|tojson }},
     isPreSpecExpired: {{ 'true' if (tender.status == '사전규격' and is_expired) else 'false' }},
     headline_price: {{ _amt | tojson }},
+    headline_label: {{ _facts.headline_label | tojson }},
+    price_rows: {{ _facts.price_rows | tojson }},
     // 투찰 비율 계산기만 기존 추정가격 × 1.1 가정을 적용한다.
     basePrice: {% if _facts.headline_label == '추정가격' %}Math.round({{ _amt }} * 1.1){% else %}{{ _amt or 0 }}{% endif %},
     minBidRate: {{ (extra.get('sucsfbidLwltRate', '') or '88')|tojson }},
@@ -1262,7 +1267,7 @@ const DETAIL = {
 };
 </script>
 <script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
-<script src="{{ url_for('static', filename='js/detail.js', v='20261223-persona-r1') }}"></script>
+<script src="{{ url_for('static', filename='js/detail.js', v='20261224-r3') }}"></script>
 <script>
 (() => {
     const ref = /^#digest=([A-Za-z0-9_-]{20,100})$/.exec(location.hash);

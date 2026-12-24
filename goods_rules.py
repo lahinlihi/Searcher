@@ -7,7 +7,7 @@ import re
 DEFAULT_WORDS = tuple(
     '구매 구입 납품 제조 공사 감리 청소 폐기물 임차 렌탈 급식 버스 경비 방역 수질검사 보험 관급자재 '
     '세탁 소독 운반 수거 시설관리 측량 지장물 배송 안전점검 안전진단 제설 예초 미화 건설사업관리 '
-    '건강검진 슬러지 분뇨 운송 준설'.split())
+    '건강검진 슬러지 분뇨 운송 준설 단가계약 기자재 물품 장비 부품 교구 교구재'.split()) + ('제작 및 설치',)
 DEFAULT_EXCEPTIONS = ('교육', '컨설팅', '연구')
 _NON_CONTRACT = re.compile(
     r'기간제근로자|채용(?:공고|시험|서류|최종)|합격자|지원사업가입희망자|(?:평가|심사)위원.{0,14}(?:모집|공모)')
@@ -26,11 +26,11 @@ _FOLLOW = {
     '구입': '설치|단가|건$',
     '납품': '설치|단가',
     '제조': '구매|납품|설치',
-    '공사': '실시설계|감리|폐기물|재해예방|안전점검|건설사업관리|기술지도|시공|설계용역|건설재해예방|기본및실시설계|원가물량산정',
+    '공사': '발주|실시설계|감리|폐기물|재해예방|안전점검|건설사업관리|기술지도|시공|설계용역|건설재해예방|기본및실시설계|원가물량산정',
     '감리': '자모집|자지정|원배치|업자선정|업무|대행',
     '청소': '서비스|관리|대행|위탁|업체|작업|인력|도급|경비|소독|미화|외부용역',
     '폐기물': '처리|수집|운반|위탁|재활용|소각|매립|수거|중간처리|최종처리|민간위탁|민간처리',
-    '임차': '료단가|운행|사용|설치|운영|관리용역',
+    '임차': '인선정|료단가|운행|사용|설치|운영|관리용역',
     '렌탈': '세척서비스',
     '급식': '위탁|일부위탁|공급|납품|운반|업체|운영|조리|제공|단가|구매|소위탁운영|부분위탁',
     '버스': '임차|운행|운송|위탁|운영|대절|대여|차량|임대',
@@ -77,10 +77,35 @@ def compact(word):
     return ''.join(word.split()).casefold()
 
 
+# 품목명은 납품 대상일 때만 잡는다. '장비 실습교육', '장비 유지관리'는 품목 조달이 아니다.
+_GOODS_NOUN = {'기자재', '물품', '장비', '부품', '교구', '교구재'}
+# 품목·과업 뒤의 규격과 계약 절차는 발주 대상이 아니다.
+_CONTRACT_END = (
+    r'(?:[(（][^()（）]*[)）]|[\[\]()（）·.,-]|용역|수의계약|계약|안내|전자입찰|입찰|'
+    r'재?공고|수의견적|견적서?|제출|긴급|업체선정)*$')
+_PHYSICAL_END = re.compile(
+    r'(?:구매|구입|납품|단가계약|제작및설치|공사|청소|임차|임차인선정|기자재|물품|장비|부품|교구재?)'
+    + _CONTRACT_END)
+_SERVICE = re.compile(r'운영|위탁|과정|프로그램|용역|연수|대행|컨설팅|연구$|교육$')
+
+
+def _service_exception(text, match):
+    # 두 과업을 함께 발주한 경우와 기관·용도를 수식하는 '교육'을 구별한다.
+    if re.search(r'(?:교육기획|컨설팅)및.+용역$', text):
+        return True
+    if _PHYSICAL_END.search(text):
+        return False
+    if match[0] == '공사' and text[match.end():].startswith('발주'):
+        return bool(_SERVICE.search(text[match.end():]))
+    return bool(_SERVICE.search(text))
+
+
 def _pattern(word):
     literal = re.escape(compact(word))
     if word not in DEFAULT_WORDS:
         return literal
+    if word in _GOODS_NOUN:
+        return literal + '(?=' + _CONTRACT_END + ')'
     prefix = {'버스': '(?<!메타)', '경비': '(?<!여행)(?<!소요)'}.get(word, '')
     suffix = _FOLLOW.get(word)
     return prefix + literal + '(?=' + _END + ('|' + suffix if suffix else '') + ')'
@@ -110,8 +135,12 @@ class RemovalRules:
     def _candidate_reason(self, title, agency, demand_agency):
         text = compact(title_subject(title, agency, demand_agency))
         match = self._pattern.search(text)
-        if match and not any(word in text for word in self._exceptions):
+        if match:
             word = self._names[match[0]]
+            if any(exception in text for exception in self._exceptions):
+                # 직접 지정한 제외 낱말의 예외는 기존처럼 문자 그대로 적용한다.
+                if word not in DEFAULT_WORDS or _service_exception(text, match):
+                    return None
             if (word in DEFAULT_WORDS and _NON_CONTRACT.search(text)
                     or word == '감리' and _IT_AUDIT.search(text)):
                 return next((w for w in self.words if w not in DEFAULT_WORDS and compact(w) in text), None)

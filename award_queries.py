@@ -436,6 +436,7 @@ def agency(c, code, name, page, per_page, *, company_page=None, year=None, min_a
         SELECT count(*) FILTER (WHERE kind='contract') contract_count,
                count(*) FILTER (WHERE kind='award') award_count,
                sum(amount) FILTER (WHERE kind='contract') total_amount,
+               sum(amount) FILTER (WHERE kind='award') award_amount,
                min(nullif(date,'')) FILTER (WHERE kind='contract') contract_start,
                max(nullif(date,'')) FILTER (WHERE kind='contract') contract_end,
                min(nullif(date,'')) FILTER (WHERE kind='award') award_start,

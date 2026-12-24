@@ -928,6 +928,8 @@ def api_tenders():
             if not interest_keywords:
                 name = _search_business_type(t, scorer.rules)
                 d['business_type'] = '기타' if name == UNCLASSIFIED else name
+            if include_goods:
+                d['goods_word'] = scorer.rules.match(t)
             d['memo_count'] = memo_counts.get(t.id, 0)
             d['inactive_reason'] = inactive.get(t.tender_number)
             other = partners.get(t.id)

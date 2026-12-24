@@ -837,12 +837,13 @@ function switchTab(key) {
  *  **계약 기간** / 계약기간 형태 모두 처리 */
 function extractKeyFromSummary(md) {
     if (!md) return { contract: '', budget: '' };
+    md = md.replace(/\*{3,}/g, '**');
     const result = {};
     // "**계약 기간**\n값" 또는 "계약 기간: 값" 형태
     const cMatch = md.match(/\*\*계약\s*기간\*\*\s*\n?\s*[-·]?\s*([^\n*#\[]{5,120})/);
     if (cMatch) result.contract = cMatch[1].trim();
     // "**예산 규모**\n값" 형태
-    const bMatch = md.match(/\*\*예산\s*규모\*\*\s*\n?\s*[-·]?\s*([^\n*#\[]{3,120})/);
+    const bMatch = md.replace(/\*{2,}/g, '').match(/예산\s*규모\s*[:：]?\s*[-·]?\s*([^\n#\[]{3,120})/);
     if (bMatch) result.budget = bMatch[1].trim();
     return result;
 }
@@ -866,46 +867,43 @@ function normalizeContract(text) {
     return text.replace(/\s{2,}/g, ' ').trim();
 }
 
-/** 예산 정규화: 한글(억·만원) 우선 표시 + 숫자 원 단위 병기 */
-function normalizeBudget(text) {
-    if (!text) return text;
-    // 천원 단위: "1,610,055천원"
-    const chonM = text.match(/([\d,]+)\s*천원/);
-    if (chonM) {
-        const n   = parseInt(chonM[1].replace(/,/g, ''));
-        const won = n * 1000;
-        const kor = toKoreanAmount(won);
-        return kor
-            ? `${kor} (${won.toLocaleString('ko-KR')}원)`
-            : `${n.toLocaleString('ko-KR')}천원`;
+// 카드와 동일한 대표 금액을 먼저 놓고 문서에서 확인한 항목을 별도로 표시한다.
+function analysisAmounts(facts, rules, summaryBudget) {
+    const rows = [];
+    const headline = facts.headline_price;
+    const label = facts.headline_label || '금액';
+    const unknown = 'VAT 포함 여부 미확인';
+    const page = {...(headline ? {[label]:headline} : {}), ...facts.price_rows};
+    for (const [name, value] of Object.entries(page)) {
+        const vat = name === '부가세' ? '' : ' · ' + unknown;
+        rows.push(name + ' ' + Number(value).toLocaleString('ko-KR') + '원 (공고 화면' + vat + ')');
     }
-    // 원 단위: "금300,000,000원" / "300,000,000원"
-    const wonM = text.match(/금?\s*([\d,]+)\s*원/);
-    if (wonM) {
-        const n   = parseInt(wonM[1].replace(/,/g, ''));
-        const kor = toKoreanAmount(n);
-        return kor
-            ? `${kor} (${n.toLocaleString('ko-KR')}원)`
-            : `${n.toLocaleString('ko-KR')}원`;
+    const amounts = rules['문서금액'] || [];
+    let differs = false;
+    function compare(value) {
+        const match = value.replace(/[,\s]/g, '').match(/(\d+(?:\.\d+)?)(억|백만|만|천)?(?:(\d+)만)?(?:원|$)/);
+        if (!match || !headline) return;
+        const multiplier = {억:1e8, 백만:1e6, 만:1e4, 천:1e3}[match[2]] || 1;
+        const won = Math.round(Number(match[1]) * multiplier) + Number(match[3] || 0) * 10000;
+        if (won !== headline) differs = true;
     }
-    // 억원 단위: 이미 한글 — 그대로 유지하되 '원' 단위 확인
-    const ukM = text.match(/(\d[\d,]*)\s*억\s*(?:([\d,]+)\s*만)?\s*원?/);
-    if (ukM) {
-        const uk  = parseInt(ukM[1].replace(/,/g,''));
-        const man = ukM[2] ? parseInt(ukM[2].replace(/,/g,'')) : 0;
-        const won = uk * 100000000 + man * 10000;
-        return `${ukM[0].replace(/\s+/g,'').replace(/원?$/, '')}원 (${won.toLocaleString('ko-KR')}원)`;
+    for (const [name, value, vat] of amounts) {
+        rows.push(name + ' ' + value + ' (문서 · ' + vat + ')');
+        compare(value);
     }
-    // 단위 없는 순수 숫자 (AI가 단위 생략한 경우) → 원 단위로 간주
-    const bareM = text.trim().match(/^[\d,]+$/);
-    if (bareM) {
-        const n = parseInt(text.replace(/,/g, ''));
-        if (n >= 10000) {
-            const kor = toKoreanAmount(n);
-            return kor ? `${kor} (${n.toLocaleString('ko-KR')}원)` : `${n.toLocaleString('ko-KR')}원`;
+    if (!amounts.length) {
+        // 이전 저장본에서는 추출 과정에 금액명이 유실됐다. 숫자로 항목이나 세율을 추측하지 않는다.
+        for (const [source, value] of [['문서', rules['예산']], ['AI 요약', summaryBudget]]) {
+            if (!value || !/\d/.test(value)) continue;
+            const text = String(value).replace(/\*{2,}/g, '').trim();
+            const name = /배정\s*예산|추정\s*가격|기초\s*금액|사업비|사업예산|용역비|계약금액/.test(text) ? '' : '금액 구분 미확인 ';
+            const vat = /부가(?:가치)?세|VAT/i.test(text) ? '' : ' · ' + unknown;
+            rows.push(source + ' · ' + name + text + vat);
+            compare(text);
         }
     }
-    return text;
+    if (differs) rows.push('문서와 공고 화면의 대표 금액이 다릅니다. 항목과 VAT 포함 여부를 확인하세요.');
+    return rows.join('\n');
 }
 
 // ── 마크다운 → HTML (개선 버전) ───────────────────────────────────────────────
@@ -991,7 +989,7 @@ function mdToHtml(md, tabType) {
     }
 
     const isKpi = tabType === 'kpi';
-    const lines = md.split('\n');
+    const lines = md.replace(/\*{3,}/g, '**').split('\n');
     let html = '';
     let tableRows = [];
     let listItems = [];
@@ -1207,8 +1205,8 @@ function mdToHtml(md, tabType) {
             }
         }
 
-        // summary 탭: 계약 기간·예산 규모는 상단 하이라이트 바에 표시됨 → 생략
-        if (tabType === 'summary' && (currentH3 === '계약 기간' || currentH3 === '예산 규모')) return;
+        // summary 탭: 계약 기간은 상단 하이라이트 바에 표시됨 → 생략
+        if (tabType === 'summary' && (currentH3 === '계약 기간')) return;
 
         // ── [1] 사업 목적 callout 카드 (summary 탭) ──────────────────
         if (tabType === 'summary' && currentH3 === '사업 목적') {
@@ -1358,7 +1356,7 @@ function mdToHtml(md, tabType) {
         // 표 행
         if (/^\s*\|/.test(line)) {
             flushList();
-            const cells = line.split('|').slice(1,-1).map(c => c.trim());
+            const cells = line.split('|').slice(1,-1).map(c => c.replace(/\*{2,}/g, '').trim());
             if (!cells.every(c => /^[-:\s]+$/.test(c))) tableRows.push(cells);
             continue;
         }
@@ -1373,8 +1371,8 @@ function mdToHtml(md, tabType) {
         if (h3m) {
             flushList();
             currentH3 = h3m[1].trim();
-            // summary 탭: 계약 기간·예산 규모는 상단 하이라이트 바에 이미 표시됨 → 헤더 생략
-            const skipHeader = tabType === 'summary' && (currentH3 === '계약 기간' || currentH3 === '예산 규모');
+            // summary 탭: 계약 기간은 상단 하이라이트 바에 이미 표시됨 → 헤더 생략
+            const skipHeader = tabType === 'summary' && (currentH3 === '계약 기간');
             if (!skipHeader) {
                 html += `<div class="ai-h3">${escHtml(currentH3.replace(/_/g,' '))}</div>`;
             }
@@ -1383,16 +1381,16 @@ function mdToHtml(md, tabType) {
 
         // - 리스트 항목
         if (/^-\s+/.test(line)) {
-            const content = line.slice(2).trim();
+            const content = line.slice(2).trim().replace(/^\*\*([^*]+?)[:：]\*\*/, '**$1**:');
             const kv = content.match(/^\*\*([^*]+)\*\*[:：]\s*(.+)/);
             if (kv) {
-                const val = kv[2].trim();
+                const val = kv[2].replace(/\*{2,}/g, '').trim();
                 listItems.push({ type:'info', key:kv[1], val, isKpi: isKpi && KPI_VAL_RE.test(val) });
             } else {
                 // "키: 값" 형식 (볼드 없이) → info로 파싱
                 const kvPlain = content.match(/^([^:：]+)[:：]\s*(.+)/);
                 if (kvPlain && kvPlain[1].length < 20) {
-                    listItems.push({ type:'info', key:kvPlain[1].trim(), val:kvPlain[2].trim(), isKpi:false });
+                    listItems.push({ type:'info', key:kvPlain[1].trim(), val:kvPlain[2].replace(/\*{2,}/g, '').trim(), isKpi:false });
                 } else {
                     listItems.push({ type:'bullet', text: content });
                 }
@@ -1463,6 +1461,7 @@ function _startRpmCountdown(tenderId) {
 function _showError(errMsg, tenderId) {
     // 반드시 타이머 중단 후 두 박스 모두 숨긴 뒤 필요한 것 하나만 표시
     _clearRpmTimer();
+    document.getElementById('analysis-notice').hidden = true;
     document.getElementById('analysis-loading').classList.add('hidden');
     document.getElementById('analysis-result').classList.add('hidden');
     document.getElementById('rpm-error-box').classList.add('hidden');
@@ -1487,6 +1486,7 @@ function _showError(errMsg, tenderId) {
 
 function _showLoading(msg) {
     _clearRpmTimer();
+    document.getElementById('analysis-notice').hidden = true;
     document.querySelector('#analysis-loading p.font-medium').textContent = msg || '첨부파일을 다운로드하고 분석 중입니다…';
     document.getElementById('analysis-loading').classList.remove('hidden');
     document.getElementById('analysis-result').classList.add('hidden');
@@ -1592,6 +1592,9 @@ function _renderResult(data, tenderId, collapsed = false) {
 
     const title = document.getElementById('analysis-title');
     title.textContent = data.analysis_title || '첨부파일 AI 분석';
+    const notice = document.getElementById('analysis-notice');
+    notice.textContent = data.analysis_notice || '';
+    notice.hidden = !notice.textContent;
     const label = data.cached ? '저장된 분석 결과' : '분석 결과';
     document.getElementById('analysis-result-summary').textContent =
         data.analysis_date ? label + ' · ' + data.analysis_date : label;
@@ -1656,10 +1659,9 @@ function _renderResult(data, tenderId, collapsed = false) {
                 showBar = true;
             }
 
-            const reBudget = re['예산'];
-            const budgetRaw = (reBudget && /\d/.test(reBudget)) ? reBudget : fromSummary.budget;
-            if (budgetRaw) {
-                document.getElementById('key-budget-val').textContent = normalizeBudget(budgetRaw);
+            const amounts = analysisAmounts(DETAIL, re, fromSummary.budget);
+            if (amounts) {
+                document.getElementById('key-budget-val').textContent = amounts;
                 document.getElementById('key-budget').classList.remove('hidden');
                 showBar = true;
             }
@@ -1667,7 +1669,7 @@ function _renderResult(data, tenderId, collapsed = false) {
             if (showBar) document.getElementById('key-info-bar').classList.remove('hidden');
 
             const labels = { '사업목적': '사업 목적', '과업범위': '과업 범위', '참가자격': '참가 자격' };
-            const rest = Object.entries(re).filter(([k]) => k !== '계약기간' && k !== '예산');
+            const rest = Object.entries(re).filter(([k]) => !['계약기간', '예산', '문서금액'].includes(k));
             if (rest.length > 0) {
                 document.getElementById('rule-extract').innerHTML = rest
                     .map(([k, v]) =>

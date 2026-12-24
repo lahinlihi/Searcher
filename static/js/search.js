@@ -21,6 +21,7 @@ function isMobile() {
 let currentPage = 1;
 let filterTimer;
 let searchSerial = 0;
+let searchLoading = false;
 let currentFilters = {};
 let savedPresetId = null;
 let currentKeywords = []; // 현재 검색한 키워드들
@@ -87,8 +88,8 @@ function filterWithinResults(query) {
     const countEl = document.getElementById('result-count');
     if (countEl) {
         countEl.textContent = groups.length
-            ? `현재 페이지 ${currentResults.length}건 중 ${filtered.length}`
-            : `전체 ${searchTotal}`;
+            ? `현재 페이지 ${currentResults.length}건 중 ${filtered.length}건`
+            : `전체 ${searchTotal.toLocaleString('ko-KR')}건`;
     }
 }
 
@@ -305,8 +306,11 @@ function restoreSearch(params) {
     const checks = {include_expired: 'include-expired', unknown_deadline: 'unknown-deadline',
         show_result: 'show-result-notices', include_goods: 'include-goods'};
     const interest = params.get('use_interest') === '1';
-    if (!interest && ![...fields, ...Object.keys(checks), 'regions', 'business_types', 'include_unknown', 'page']
-        .some(key => params.has(key))) return;
+    if (params.size && !interest && ![...fields, ...Object.keys(checks), 'regions', 'business_types', 'include_unknown', 'page']
+        .some(key => params.has(key))) {
+        showSearchPrompt();
+        return;
+    }
 
     for (const key of fields) {
         const input = document.getElementById(key === 'status' ? 'status-filter' : key.replaceAll('_', '-'));
@@ -323,7 +327,12 @@ function restoreSearch(params) {
     const n = Number(params.get('page'));
     const page = Number.isSafeInteger(n) && n > 0 ? n : 1;
     const search = interest ? applyInterestAndSearch : searchTenders;
-    search(page, params.has('page'), {fromUrl: true});
+    search(page, params.has('page'), {fromUrl: true, initialList: !params.size});
+}
+
+function showSearchPrompt() {
+    document.getElementById('results-container').innerHTML = '<p class="hs-empty">검색 버튼을 눌러주세요.</p>';
+    searchLoading = false;
 }
 
 function saveSearchUrl(params) {
@@ -425,10 +434,20 @@ async function loadBookmarkedIds() {
 }
 
 // 검색 실행
-async function searchTenders(page = 1, paging = false, {fromUrl = false, automatic = false} = {}) {
+async function searchTenders(page = 1, paging = false, {fromUrl = false, automatic = false, initialList = false} = {}) {
     clearTimeout(filterTimer);
     const serial = ++searchSerial;
     _hideSearchHero();
+    searchLoading = true;
+    currentResults = [];
+    document.getElementById('mobile-results-tools').classList.add('hidden');
+    document.getElementById('keyword-info').classList.add('hidden');
+    const results = document.getElementById('results-container');
+    results.innerHTML = '<p role="status" class="hs-empty">공고를 불러오는 중입니다.</p>';
+    document.getElementById('result-count').textContent = '';
+    document.getElementById('hidden-goods').hidden = true;
+    document.getElementById('goods-list-link').hidden = true;
+    document.getElementById('pagination').classList.add('hidden');
 
     const includeKeywords = interestMode
         ? (interestMode.keywords || []).join(', ')
@@ -491,19 +510,16 @@ async function searchTenders(page = 1, paging = false, {fromUrl = false, automat
         if (demandAgencyInclude) params.append('demand_agency_include', demandAgencyInclude);
         if (demandAgencyExclude) params.append('demand_agency_exclude', demandAgencyExclude);
 
-        const appliedQuery = saveSearchUrl(params);
+        const appliedQuery = initialList ? params : saveSearchUrl(params);
 
         // 검색 실행만 센다. 결과의 첫 쪽으로 돌아오는 것도 쪽 이동이다.
         const response = await fetch(`/api/tenders?${params}`, {
-            headers: paging ? {} : {'X-Usage-Search': '1'}
+            headers: paging || initialList ? {} : {'X-Usage-Search': '1'}
         });
         const data = await response.json();
 
         if (serial !== searchSerial) return;
-        if (data.error) {
-            console.error('Error:', data.error);
-            return;
-        }
+        if (response.ok === false || data.error) throw new Error(data.error || response.status);
 
         currentPage = page;
         // 결과 저장 후 정렬 적용하여 렌더링
@@ -516,9 +532,10 @@ async function searchTenders(page = 1, paging = false, {fromUrl = false, automat
         showBusinessCounts(data.business_type_counts);
         const hiddenGoods = document.getElementById('hidden-goods');
         hiddenGoods.hidden = !data.hidden_goods;
+        document.getElementById('goods-list-link').hidden = hiddenGoods.hidden;
         hiddenGoods.textContent = data.hidden_goods
             ? '물품·공사 ' + data.hidden_goods.toLocaleString('ko-KR') + '건 숨김 · 보기' : '';
-        document.getElementById('result-count').textContent = `전체 ${searchTotal}`;
+        document.getElementById('result-count').textContent = `전체 ${searchTotal.toLocaleString('ko-KR')}건`;
 
         // 검색 키워드 정보 표시
         const keywordInfo = document.getElementById('keyword-info');
@@ -579,7 +596,11 @@ async function searchTenders(page = 1, paging = false, {fromUrl = false, automat
         updateFilterCountBadge();
 
     } catch (error) {
+        if (serial !== searchSerial) return;
+        results.innerHTML = '<p role="alert" class="hs-empty">공고를 불러오지 못했습니다. 다시 검색해 주세요.</p>';
         console.error('Failed to search:', error);
+    } finally {
+        if (serial === searchSerial) searchLoading = false;
     }
 }
 
@@ -799,7 +820,7 @@ function displayActiveFilters(filters) {
 
     if (filters.businessTypes.length) {
         html += '<button class="px-3 py-1 bg-blue-50 text-blue-800 text-sm rounded-full" onclick="removeFilter(\'business-types\')">사업 유형 · ' +
-            safeHtml(filters.businessTypes.join(' 또는 ')) + ' ×</button>';
+            safeHtml(filters.businessTypes.map(name => name === '유형 미분류' ? '유형 없음' : name).join(' 또는 ')) + ' ×</button>';
         hasFilters = true;
     }
     if (filters.noticeKind) {
@@ -1022,10 +1043,12 @@ function resetInterestMode() {
 function resetFilters() {
     clearTimeout(filterTimer);
     ++searchSerial;
+    if (searchLoading) showSearchPrompt();
     if (savedPresetId) document.getElementById('saved-preset').hidden = true;
     savedPresetId = null;
     document.getElementById('include-goods').checked = false;
     document.getElementById('hidden-goods').hidden = true;
+    document.getElementById('goods-list-link').hidden = true;
     setBusinessTypes();
     showBusinessCounts();
     showKeywordMeaning('');

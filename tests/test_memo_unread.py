@@ -83,9 +83,18 @@ def test_local_dismissal_is_per_user_survives_navigation_and_expires_on_newer_me
     memoNotification(a, next).dismiss();
     memoNotification(a, first).dismiss(); // 오래된 탭에서 뒤늦게 닫음
     assert.equal(memoNotification(a, next).dismissed(), true);
-    assert.equal(memoNotification(a, {...first,created_at:'2026-12-23T01:02:00.000124Z'}).dismissed(),false);
+    assert.equal(memoNotification(a, {...first,created_at:'2026-12-23T01:02:00.000124Z'}).dismissed(),true);
     assert.equal(memoNotification(a, {...first,created_at:'2026-12-23T01:02:00Z'}).dismissed(),true);
-    assert.deepEqual([...store.keys()],[a]);
+    assert.deepEqual([...store.keys()],[a+':8',a+':9']);
+    assert.equal(memoNotification(a, {...first,memo_id:10}).dismissed(),false);
+    store.set(b,'2026-12-23T01:02:00.000123/00000000000000000008');
+    assert.equal(memoNotification(b,first).dismissed(),true);
+    assert.equal(memoNotification(b,next).dismissed(),false);
+    const session = new Map();
+    global.sessionStorage = {getItem:k=>session.get(k),setItem:(k,v)=>session.set(k,v)};
+    global.localStorage = {getItem:k=>store.get(k),setItem(){throw Error('quota')}};
+    memoNotification(b, next).dismiss();
+    assert.equal(memoNotification(b,next).dismissed(),true);
     global.localStorage = {getItem(){throw Error()},setItem(){throw Error()}};
     assert.doesNotThrow(()=>memoNotification(a, first).dismiss());
     """

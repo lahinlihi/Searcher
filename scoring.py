@@ -566,6 +566,15 @@ _EVENT = re.compile(
 _RESEARCH = re.compile(
     r'연구(?:(?:용역|과제|사업)?(?:입찰|공고|$))|(?:계획|전략|방안|로드맵|비전|모델)수립(?:용역|입찰|공고|$)|'
     r'설문조사|만족도조사|실태(?:조사|분석)|타당성(?:검토|조사|분석|평가|용역)|성과(?:분석|평가)|학술용역')
+# 분야 낱말보다 신청자·수행자 구분을 먼저 본다. 모집 대행과 수요조사 용역은 발주다.
+_PROVIDER = re.compile(r'(?:수행기관|운영기관|위탁기관|수탁기관|용역업체)(?:공개|추가|재)?(?:모집|선정|공모)')
+_APPLICANT = re.compile(
+    r'(?:참가팀|참가자|참여자|참여기업|수요기업|신입생|수강생|교육생|훈련생|수혜기업|지원기업)'
+    r'(?:수시|추가|상시|공개|재|\d+차)*(?:모집|선발)|'
+    r'(?:보조금|지원사업|지원금)(?:지원)?(?:사업)?(?:추가|재)?(?:공모(?!전)|신청)|'
+    r'지원사업$|(?:컨설팅지원사업|교육지원사업|수요조사|안내)(?:(?:재|수정|변경)?공고)?[」』”’]*$')
+_NON_TRAINING = re.compile(r'이동(?:및)?체류지원|설계도서(?:검토|검증)')
+_EXCHANGE_EVENT = re.compile(r'(?:성과)?교류회.{0,16}(?:기획|운영|대행|개최)')
 _OPERATIONS = re.compile(r'운영용역|운영대행|사무국운영|전문기관운영')
 
 
@@ -576,6 +585,14 @@ def _detect_business_type(title, rules=DEFAULT_RULES, agency=None, demand_agency
         return '기타', 0
     title = title_subject(title, agency, demand_agency)
     text = _COMPACT.sub('', title)
+    provider = _PROVIDER.search(text)
+    if not provider:
+        if classify_notice(title) == '채용' or _NON_TRAINING.search(text):
+            return '기타', 0
+        if _APPLICANT.search(text) and not re.search(r'용역|입찰|모집대행|모집위탁|사업자선정', text):
+            return '지원사업 신청', _TYPE_POINTS['지원사업 신청']
+    if _EXCHANGE_EVENT.search(text):
+        return '행사운영', _TYPE_POINTS['행사운영']
     name = '기타'
     infrastructure = _INFRASTRUCTURE_WORK.search(text)
     for category, _, patterns in _BUSINESS_TYPE_CATEGORIES:
@@ -611,6 +628,8 @@ def _detect_business_type(title, rules=DEFAULT_RULES, agency=None, demand_agency
             name = '연구용역'
         elif name == '기타' and not physical and (_ENTRUST.search(text) or _OPERATIONS.search(text)):
             name = '사업운영'
+    if provider and not infrastructure and name in ('기타', '지원사업 신청'):
+        name = '사업운영'
     return name, _TYPE_POINTS.get(name, 0)
 
 

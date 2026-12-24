@@ -70,7 +70,7 @@ test('유형별 건수, 복수 선택, 링크·쪽 이동, 해제와 초기화',
     assert.equal(ui.last().get('business_types'), '교육운영,유형 미분류');
     const restored = await openSearch(ui.location.search);
     assert.deepEqual([...restored.last()], [...ui.last()]);
-    assert.match(restored.elements['active-filters'].innerHTML, /교육운영 또는 유형 미분류/);
+    assert.match(restored.elements['active-filters'].innerHTML, /교육운영 또는 유형 없음/);
     restored.removeFilter('business-types');
     assert.equal(restored.last().has('business_types'), false);
     restored.types[1].checked = true;
@@ -230,4 +230,51 @@ test('먼저 보낸 검색이 늦게 도착해도 새 조건의 결과와 칩을
     await pending;
     assert.match(ui.elements['active-filters'].innerHTML, />1억 이상</);
     assert.match(ui.elements['results-container'].innerHTML, /새 결과/);
+});
+
+
+test('빈 검색을 시작하면 응답 전에는 로딩만, 이후에는 전체 수와 숨김 낱말을 표시한다', async () => {
+    let done;
+    const ui = await openSearch('', () => new Promise(resolve => { done = resolve; }));
+    const count = ui.elements['result-count'], results = ui.elements['results-container'];
+    assert.equal(ui.requests.length, 1);
+    assert.match(results.innerHTML, /불러오는 중/);
+    assert.doesNotMatch(count.textContent, /0건/);
+    done({total:9674, hidden_goods:2636});
+    await new Promise(setImmediate);
+    assert.match(count.textContent, /9,674건/);
+    assert.match(ui.elements['hidden-goods'].textContent, /2,636건/);
+    const shown = await openSearch('?include_goods=1', () => ({total:1,
+        tenders:[{id:1, title:'물품', goods_word:'<구매>', days_left:2}]}));
+    assert.match(shown.elements['results-container'].innerHTML, /걸린 낱말: &lt;구매&gt;/);
+    assert.doesNotMatch(shown.elements['results-container'].innerHTML, /<구매>/);
+});
+
+test('실패한 조회를 빈 결과로 표시하지 않는다', async () => {
+    const ui = await openSearch('?page=1', () => ({error:'offline'}));
+    assert.match(ui.elements['results-container'].innerHTML, /다시 검색/);
+});
+
+test('다음 검색을 기다릴 때 정렬해도 직전 결과가 다시 나타나지 않는다', async () => {
+    let release;
+    const ui = await openSearch('', () => new Promise(resolve => { release = resolve; }));
+    ui.seed([{id:3,title:'이전 결과',days_left:1}]);
+    const pending = ui.searchTenders();
+    await new Promise(setImmediate);
+    ui.setSearchSort('budget');
+    assert.match(ui.elements['results-container'].innerHTML, /불러오는 중/);
+    assert.equal(ui.elements['result-count'].textContent, '');
+    release({total:0,tenders:[]});
+    await pending;
+    assert.match(ui.elements['result-count'].textContent, /0건/);
+});
+
+test('목록을 받기 전에 초기화하면 로딩이 남지 않고 이전 응답을 무시한다', async () => {
+    let release;
+    const ui = await openSearch('', () => new Promise(resolve => { release = resolve; }));
+    ui.resetFilters();
+    release({total:1, tenders:[{id:1,title:'이전 결과',days_left:1}]});
+    await new Promise(setImmediate);
+    assert.doesNotMatch(ui.elements['results-container'].innerHTML, /불러오는 중|이전 결과/);
+    assert.equal(ui.elements['goods-list-link'].hidden, true);
 });

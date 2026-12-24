@@ -110,7 +110,7 @@ def _post_key(tender, *, linked=False):
     number = get('tender_number')
     deadline = get('deadline_date')
     status = get('status') or '일반'
-    if (not number or not isinstance(deadline, date)
+    if (not number or not isinstance(deadline, date) or status == '사전규격'
             or (not linked and status not in ('일반', '등록공고', '실공고', '입찰공고', '재공고'))):
         return None
     title = get('title') or ''
@@ -212,7 +212,9 @@ def detail_partner(tender):
     else:
         start = datetime.combine(key[2], time.min)
         query = query.filter(Tender.deadline_date >= start, Tender.deadline_date < start + timedelta(days=1))
-    candidates = current_notices([t for t in query if shared or _post_key(t, linked=True) == key])
+    # 기관 표기는 아래 unique_cross_posts에서 원문 번호·차수 확인 여부에 따라 대조한다.
+    candidates = current_notices([t for t in query if shared or (
+        (other := _post_key(t, linked=True)) and other[0] == key[0] and other[2:] == key[2:])])
     aliases = {}
     unique_cross_posts(candidates, aliases=aliases)
     return next((t for t in candidates if aliases.get(t.id) == tender.id or aliases.get(tender.id) == t.id), None)
@@ -250,7 +252,9 @@ def unique_cross_posts(tenders, *, aliases=None, keep_earliest=False, incubators
         key = _post_key(tender, linked=bool(ref))
         if key:
             if ref:
-                key = (ref, key)
+                # 번호·차수로 먼저 일대일인지 확인한 뒤 아래에서 기관을 비교한다.
+                title, _, day, reissued = key
+                key = (ref, title, day, reissued)
             origin = 'g2b' if site in _G2B else site
             if _field(tender, 'tender_number').startswith(_DIRECT_BIDS):
                 origin = 'direct'
@@ -260,6 +264,12 @@ def unique_cross_posts(tenders, *, aliases=None, keep_earliest=False, incubators
         origins = {origin for _, origin in rows}
         if len(rows) == 2 and len(origins) == 2 and ('g2b' in origins or origins in ({'direct', _ALIO}, {'ktpa', 'dgtp'}, {'startup', 'municipal'})):
             first, second = rows[0][0], rows[1][0]
+            if first in refs or second in refs:
+                # 다른 기관과 같은 기관의 두 지사는 합치지 않는다.
+                parent, branch = sorted((_post_key(tenders[i], linked=True)[1] for i in (first, second)), key=len)
+                if parent != branch and not (branch.startswith(parent) and
+                                              branch.endswith(('본부', '지사', '지부', '사업소', '지역단'))):
+                    continue
             prefer_g2b = first in refs and rows[1][1] == 'g2b'
             if rows[0][1] == 'ktpa' or ('ktpa' not in origins and not keep_earliest
                                         and (prefer_g2b or date_only_deadline(tenders[first]))):

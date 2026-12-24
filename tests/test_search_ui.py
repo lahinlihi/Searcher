@@ -160,7 +160,8 @@ def test_usage_marks_executions_but_not_paging_back_to_first_page():
     await page.searchTenders(2, true);
     await page.searchTenders(1, true);
     await page.searchTenders(1);
-    assert.deepEqual(page.searchActions, [true, false, false, true]);
+    // 빈 주소의 첫 목록과 쪽 이동은 이용자가 실행한 검색에 넣지 않는다.
+    assert.deepEqual(page.searchActions, [false, true, false, false, true]);
     """)
 
 
@@ -205,7 +206,7 @@ def test_new_dashboard_preset_includes_only_yesterday_and_today_even_on_monday()
     const page = await openSearch('?filter=new');
     assert.equal(page.last().get('announced_date_from'), '2026-12-20');
     assert.equal(page.last().get('announced_date_to'), '2026-12-21');
-    assert.equal(page.fields['result-count'].textContent, '전체 0');
+    assert.equal(page.fields['result-count'].textContent, '전체 0건');
     """)
 
 

@@ -214,7 +214,7 @@
                     <legend class="form-label">사업 유형</legend>
                     <div class="grid grid-cols-2 gap-2 text-sm">
                         {% for name in business_types %}
-                        <label><input type="checkbox" name="preset-type" value="{{ name }}"> {{ name }}</label>
+                        <label><input type="checkbox" name="preset-type" value="{{ name }}"> {{ '유형 없음' if name == '유형 미분류' else name }}</label>
                         {% endfor %}
                     </div>
                 </fieldset>
@@ -248,6 +248,7 @@ const BUSINESS_TYPES = [
     { name: '행사운영',      desc: '행사·박람회·포럼·세미나 운영' },
     { name: '컨설팅',        desc: '자문·컨설팅·조사·멘토링 용역' },
     { name: '연구용역',      desc: '연구·분석·평가 용역 / R&D 공모' },
+    { name: '유지관리',      desc: '시스템·장비·시설 유지관리와 유지보수' },
     { name: '지원사업 신청', desc: '우리가 수혜 대상인 지원·바우처·융자 사업' },
 ];
 // value = 해당 사업유형에 부여할 점수 (직접 점수)

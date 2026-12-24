@@ -201,3 +201,14 @@ test('별표만 바꿔도 다른 탭에서 방금 추가한 제외어가 유지�
     await ctx.saveKeywordFilters();
     assert.equal('exclude_keywords' in posts[1], false);
 });
+
+
+test('유지관리 기본 25점은 화면에만 보이고 사용자가 바꿀 때만 저장한다', async () => {
+    const {get, ctx, posts} = await screen();
+    assert.match(get('type-weights-grid').innerHTML, /유지관리<\/span>\s*<span[^>]*>25점/);
+    await ctx.saveKeywordFilters();
+    assert.equal(posts.at(-1).type_weights['유지관리'], undefined);
+    ctx.setTypeWeight('유지관리', 15);
+    await ctx.saveKeywordFilters();
+    assert.equal(posts.at(-1).type_weights['유지관리'], 15);
+});

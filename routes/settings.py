@@ -43,7 +43,7 @@ def _goods_change(rules):
 
 
 @bp.get('/api/settings/goods')
-@moderator_required
+@login_required
 def goods_settings():
     from goods_rules import load_rules
     return jsonify(load_rules(g.user.id).as_dict())

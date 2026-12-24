@@ -3,7 +3,6 @@ from database import db, Tender, TenderAnalysis
 from decorators import login_required
 from settings_manager import settings_manager
 from datetime import datetime, timedelta
-import re
 import json
 import threading
 
@@ -16,7 +15,7 @@ _analysis_lock = threading.Lock()
 
 def _analysis_payload(row, *, cached):
     """같은 DB 행도 새 작업의 완료 응답과 이전 결과 조회를 구별한다."""
-    from document_analyzer import clean_analysis_sections
+    from document_analyzer import attachment_priority, clean_analysis_sections
 
     data = row.to_dict()
     data['gemini_sections'] = clean_analysis_sections(data['gemini_sections'])
@@ -28,13 +27,20 @@ def _analysis_payload(row, *, cached):
     names = data['files_found'] or []
     read = [name[2:] for name in names if isinstance(name, str) and name.startswith('★ ')]
     data['files_read'] = read
-    compact = [''.join(name.split()).lower() for name in read]
-    if any(re.search(r'제안요청|rfp|과업(?:지시|내용|설명|명세)서', name) for name in compact):
+    priorities = [attachment_priority(name) for name in read]
+    found = any(isinstance(name, str) and attachment_priority(name) <= 1 for name in names)
+    reason = '읽지 못해' if found else '찾지 못해'
+    data['analysis_notice'] = ''
+    if any(priority <= 1 for priority in priorities):
         data['analysis_title'] = '제안요청서(RFP) AI 분석'
-    elif any('공고' in name for name in compact):
-        data['analysis_title'] = '공고서 AI 분석 (제안요청서 없음)'
+    elif 2 in priorities:
+        data['analysis_title'] = '공고서 AI 분석' if found else '공고서 AI 분석 (제안요청서 없음)'
+        source = '공고문만' if all(p == 2 for p in priorities) else '공고문과 기타 첨부만'
+        data['analysis_notice'] = f'제안요청서를 {reason} {source} 읽었습니다'
     else:
         data['analysis_title'] = '첨부파일 AI 분석'
+        data['analysis_notice'] = (f'제안요청서를 {reason} 기타 첨부만 읽었습니다' if read
+                                   else '읽은 파일 기록이 없어 제안요청서 포함 여부를 확인할 수 없습니다')
     return data
 
 

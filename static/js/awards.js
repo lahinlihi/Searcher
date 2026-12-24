@@ -58,8 +58,8 @@
                 <div class="min-w-0"><strong class="text-base">${companyLink(row.name, row.bizno)}</strong>
                     <p class="text-gray-600">${safeHtml(row.bizno || '사업자번호 미상 · 개별 기록')}</p></div>
                 <div class="mt-2 sm:mt-0 sm:text-right tabular-nums">
-                    ${row.contract_count ? `계약 ${num(row.contract_count)}건 · ${totals(row, row.total_amount)}` : '계약 0건'}
-                    <p class="mt-1 text-gray-600">낙찰 ${num(row.award_count)}건${row.last_contract_date ? ' · 최근 계약 ' + label(row.last_contract_date) : ''}</p>
+                    ${row.contract_count ? `계약 ${num(row.contract_count)}건 · ${totals(row, row.total_amount)}` : state.agency ? '' : '계약 0건'}
+                    <p class="mt-1 text-gray-600">낙찰 ${num(row.award_count)}건${row.contract_count && row.last_contract_date ? ' · 최근 계약 ' + label(row.last_contract_date) : ''}</p>
                 </div></li>`).join('')}</ul>`;
     }
 
@@ -191,11 +191,13 @@
         const projects = projectList(data, path, params);
         if (state.agency) {
             const coverage = coverageText(data.coverage);
-            const counts = `계약 ${num(s.contract_count)}건 · 낙찰 ${num(s.award_count)}건`;
+            const counts = [s.contract_count && `계약 ${num(s.contract_count)}건`,
+                `낙찰 ${num(s.award_count)}건`].filter(Boolean).join(' · ');
             const period = s.start_date ? `${label(s.start_date)} ~ ${label(s.end_date)}` : '날짜 미상';
             return `${back}<h2 class="mt-3 text-xl font-bold">${label(state.agency)}</h2>
                 <p class="mt-2 tabular-nums">${counts}</p>${coverage}
-                <p class="mt-1 text-lg tabular-nums"><strong>계약 전체 금액 ${s.contract_count ? money(s.total_amount) : '0원'}</strong></p>
+                ${s.award_count ? `<p class="mt-1 text-lg tabular-nums"><strong>낙찰 금액 합계 ${money(s.award_amount)}</strong></p>` : ''}
+                ${s.contract_count ? `<p class="mt-1 text-lg tabular-nums"><strong>계약 전체 금액 ${money(s.total_amount)}</strong></p>` : ''}
                 <p class="text-sm text-gray-600">${s.contract_start || s.award_start
                     ? [s.contract_start && '계약일 ' + label(s.contract_start) + ' ~ ' + label(s.contract_end),
                        s.award_start && '낙찰일 ' + label(s.award_start) + ' ~ ' + label(s.award_end)].filter(Boolean).join(' · ')

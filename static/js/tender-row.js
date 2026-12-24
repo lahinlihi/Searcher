@@ -256,6 +256,7 @@ function renderTenderRow(t, opts) {
                 ${!expired && hsIsNew(t) ? '<span class="hs-chip hs-chip-new">신규</span>' : ''}
                 ${kind.key !== 'other' || !t.notice_kind ? `<span class="hs-chip ${kind.cls}">${kind.label}</span>` : ''}
                 ${t.notice_kind && !(kind.key === 'g2b' && t.notice_kind === '입찰·용역') ? `<span class="hs-chip hs-chip-other" title="공고명과 상태로 추정한 유형">${safeHtml(t.notice_kind)}</span>` : ''}
+                ${t.goods_word ? `<span class="hs-chip">걸린 낱말: ${safeHtml(t.goods_word)}</span>` : ''}
                 <span class="hs-row-agency">${safeHtml(hsAgency(t))}</span>
                 <b class="hs-row-price${price ? '' : ' none'}">${hsPrice(price)}</b>
                 ${type && !explain ? `<span>${safeHtml(type)}</span>` : ''}

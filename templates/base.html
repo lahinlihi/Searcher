@@ -6,7 +6,7 @@
     <title>{% block title %}HIGH-SEARCH{% endblock %}</title>
 
     <!-- 출력 안전 함수(safeHtml 등) — 다른 모든 스크립트보다 먼저 -->
-    <script src="{{ url_for('static', filename='js/common.js', v='20261224-r2') }}"></script>
+    <script src="{{ url_for('static', filename='js/common.js', v='20261224-r3') }}"></script>
 
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -18,7 +18,7 @@
 
     <!-- Custom CSS — hs-theme.css 가 뒤에 와서 공통 클래스를 새 디자인으로 덮는다 -->
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='20261215-1') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/hs-theme.css', v='20261224-r2') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/hs-theme.css', v='20261224-r3') }}">
 
     {% block extra_css %}{% endblock %}
 </head>
@@ -167,6 +167,26 @@
         })();
         </script>
         {% endif %}
+        {% if g.user %}
+    <aside id="memo-toast" hidden aria-label="새 메모 알림" class="bg-white rounded-xl border border-gray-200 overflow-hidden">
+        <!-- 헤더 -->
+        <div class="flex items-center justify-between px-4 py-2.5 bg-gray-50 border-b border-gray-100">
+            <div class="flex items-center gap-2">
+                <span class="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse"></span>
+                <span class="text-xs font-bold text-gray-700">새 메모 알림</span>
+                <span id="toast-count" class="text-xs font-bold bg-red-500 text-white px-1.5 py-0.5 rounded-full"></span>
+            </div>
+            <button type="button" aria-label="새 메모 알림 닫기" onclick="dismissMemoToast()" class="text-gray-400 hover:text-gray-600 text-lg leading-none w-11 h-11">×</button>
+        </div>
+        <!-- 메모 목록 -->
+        <div id="toast-memo-list" class="divide-y divide-gray-50 max-h-64 overflow-y-auto"></div>
+        <!-- 하단 링크 -->
+        <a href="/review-tenders" onclick="dismissMemoToast()"
+           class="block text-center text-xs text-blue-600 font-medium py-2.5 hover:bg-blue-50 transition-colors border-t border-gray-100">
+            검토공고에서 전체 확인 →
+        </a>
+    </aside>
+        {% endif %}
         {% block content %}{% endblock %}
     </main>
 
@@ -208,44 +228,13 @@
     {% block extra_js %}{% endblock %}
 
     {% if g.user %}
-    <!-- 새 메모 토스트 알림 (화면 오른쪽 하단 고정) -->
-    <div id="memo-toast" class="hidden fixed bottom-5 right-5 z-50 w-80 bg-white rounded-2xl shadow-2xl border border-gray-100 overflow-hidden"
-         style="animation: slideUp 0.3s ease-out;">
-        <style>
-        @keyframes slideUp {
-            from { opacity: 0; transform: translateY(20px); }
-            to   { opacity: 1; transform: translateY(0); }
-        }
-        </style>
-        <!-- 헤더 -->
-        <div class="flex items-center justify-between px-4 py-2.5 bg-gray-50 border-b border-gray-100">
-            <div class="flex items-center gap-2">
-                <span class="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse"></span>
-                <span class="text-xs font-bold text-gray-700">새 메모 알림</span>
-                <span id="toast-count" class="text-xs font-bold bg-red-500 text-white px-1.5 py-0.5 rounded-full"></span>
-            </div>
-            <button type="button" aria-label="새 메모 알림 닫기" onclick="dismissMemoToast()" class="text-gray-400 hover:text-gray-600 text-lg leading-none">×</button>
-        </div>
-        <!-- 메모 목록 -->
-        <div id="toast-memo-list" class="divide-y divide-gray-50 max-h-64 overflow-y-auto"></div>
-        <!-- 하단 링크 -->
-        <a href="/review-tenders" onclick="dismissMemoToast()"
-           class="block text-center text-xs text-blue-600 font-medium py-2.5 hover:bg-blue-50 transition-colors border-t border-gray-100">
-            검토공고에서 전체 확인 →
-        </a>
-    </div>
-
     <script>
     const memoToastKey = 'memoToastDismissed{% if sharing and not sharing.legacy %}_u{{ g.user.id }}{% endif %}';
     const accountKey = memoToastKey === 'memoToastDismissed' ? memoToastKey + '_u{{ g.user.id }}' : memoToastKey;
-    let memoPopup;
+    let memoPopup = [];
     function dismissMemoToast() {
-        const toast = document.getElementById('memo-toast');
-        if (toast) {
-            toast.style.animation = 'none';
-            toast.classList.add('hidden');
-        }
-        memoPopup?.dismiss();
+        document.getElementById('memo-toast').hidden = true;
+        memoPopup.forEach(item => item.dismiss());
     }
 
     (async function loadMemoNotification() {
@@ -258,17 +247,16 @@
             updateMemoBadge(count);
 
             if (!count || !data.tenders?.length) return;
-            memoPopup = memoNotification(accountKey, data.tenders[0]);
-            if (memoPopup.dismissed()) return;
+            const tenders = data.tenders.filter(t => !memoNotification(accountKey, t).dismissed());
+            if (!tenders.length) return;
+            memoPopup = tenders.map(t => memoNotification(accountKey, t));
 
             // 토스트 내용 채우기
             const listEl = document.getElementById('toast-memo-list');
             const countEl = document.getElementById('toast-count');
             if (!listEl || !countEl) return;
 
-            countEl.textContent = count;
-
-            const tenders = data.tenders || [];
+            countEl.textContent = tenders.length;
             listEl.innerHTML = tenders.map(t => {
                 const diff = Math.floor((Date.now() - new Date(t.created_at)) / 1000);
                 const ago = diff < 60 ? '방금 전'
@@ -289,11 +277,7 @@
                 </a>`;
             }).join('');
 
-            // 0.5초 뒤에 등장 (페이지 로딩 완료 후)
-            setTimeout(() => {
-                const toast = document.getElementById('memo-toast');
-                if (toast && !memoPopup.dismissed()) toast.classList.remove('hidden');
-            }, 500);
+            document.getElementById('memo-toast').hidden = false;
 
         } catch (_) {}
     })();

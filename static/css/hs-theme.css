@@ -573,16 +573,10 @@ button, input, select, textarea { font-family: inherit; }
 }
 .hs-match-word:hover, .hs-match-word:focus-visible { text-decoration: underline; }
 
-/* 하단 검색·관심공고 버튼과 겹치지 않게 모바일 알림은 화면 위쪽에 제한한다. */
-@media (max-width: 860px), (max-height: 500px) {
-    #memo-toast {
-        inset: max(8px, env(safe-area-inset-top)) 12px auto auto;
-        width: min(20rem, calc(100vw - 24px));
-        max-height: 45vh;
-        max-height: 45dvh;
-        overflow-y: auto;
-    }
-}
+/* 헤더와 검색 폼 사이에서 본문 공간을 차지한다. 긴 목록만 내부 스크롤한다. */
+#memo-toast { margin-bottom: 16px; max-width: 100%; }
+#memo-toast[hidden] { display: none; }
+#toast-memo-list { max-height: min(14rem, 25vh); overflow-y: auto; }
 
 .hs-kpi-label.hs-new-label { white-space: normal; word-break: keep-all; }
 .hs-new-label span { display: inline-block; }

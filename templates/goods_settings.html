@@ -9,17 +9,26 @@
             검색에서 ‘물품·공사 포함’을 켜면 숨긴 공고도 볼 수 있습니다. 개인 제외 키워드는 그대로 유지됩니다.
         </p>
     </div>
+    {% if editable %}
     <p id="goods-status" role="status" class="text-sm text-blue-800">목록을 불러오는 중입니다.</p>
+    {% else %}
+    <p class="text-sm text-gray-600">팀장과 총괄 관리자가 이 목록을 변경할 수 있습니다.</p>
+    {% endif %}
     {% for key, title, hint, example in [
         ('words', '제외 낱말', '기본 낱말은 공사명이나 계약 표현을 함께 봅니다. 직접 추가한 낱말은 기관명을 뺀 제목에 들어 있으면 숨깁니다.', '예시  승강기 점검'),
-        ('exceptions', '예외 낱말', '제목에 예외 낱말이 하나라도 있으면 제외 낱말과 겹쳐도 숨기지 않습니다.', '예시  직무연수')] %}
+        ('exceptions', '예외 낱말', '교육·컨설팅 등 실제 수행할 과업을 보호합니다. 물품 구매나 공사 자체를 발주하면 예외 낱말이 있어도 숨깁니다.', '예시  직무연수')] %}
     <section class="card" data-goods-list="{{ key }}" aria-labelledby="heading-{{ key }}">
         <div class="card-body space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <h2 class="card-title" id="heading-{{ key }}">{{ title }} <span data-size class="text-blue-700"></span></h2>
-                <button type="button" data-reset class="text-sm text-gray-600 underline">기본값 복원</button>
+                {% if editable %}<button type="button" data-reset class="text-sm text-gray-600 underline">기본값 복원</button>{% endif %}
             </div>
-            <p class="text-sm text-gray-600">{{ hint }} 낱말을 선택하면 삭제할 때 달라지는 공고를 확인할 수 있습니다.</p>
+            <p class="text-sm text-gray-600">{{ hint }}{% if editable %} 낱말을 선택하면 삭제할 때 달라지는 공고를 확인할 수 있습니다.{% endif %}</p>
+            {% if not editable %}
+            <ul class="flex flex-wrap gap-2">
+                {% for word in lists[key] %}<li class="hs-chip">{{ word }}</li>{% else %}<li>등록된 낱말이 없습니다.</li>{% endfor %}
+            </ul>
+            {% else %}
             <div data-words class="flex flex-wrap gap-2"></div>
             <form class="flex items-center gap-2">
                 <label for="add-{{ key }}" class="sr-only">{{ title }} 추가</label>
@@ -36,11 +45,12 @@
                     <button type="button" data-cancel class="btn-secondary">취소</button>
                 </div>
             </div>
+            {% endif %}
         </div>
     </section>
     {% endfor %}
 </section>
 {% endblock %}
 {% block extra_js %}
-<script src="{{ url_for('static', filename='js/goods_settings.js') }}"></script>
+{% if editable %}<script src="{{ url_for('static', filename='js/goods_settings.js') }}"></script>{% endif %}
 {% endblock %}

@@ -44,6 +44,12 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual((other['total'], other['summary']['award_count']), (1, 0))
         self.assertEqual(queries.agency(self.c, '', AGENCY, 1, 20, title='없는말')['company_total'], 0)
 
+    def test_awards_only_agency_total_uses_filtered_rows_before_pagination(self):
+        for i in range(4):
+            db.save(self.c, 'award', award(f'Z{i}', bidNtceNm='별도사업', sucsfbidAmt=str(1000+i)))
+        summary = queries.agency(self.c, '', AGENCY, 1, 1, title='별도사업')['summary']
+        self.assertEqual((summary['contract_count'], summary['award_count'], summary['award_amount']), (0, 4, 4006))
+
     def test_separate_sums_across_pages_including_paired_award(self):
         page = queries.company(self.c, BIZ, 1, 1)
         summary = page['summary']

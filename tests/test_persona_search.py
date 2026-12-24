@@ -183,7 +183,13 @@ def test_zero_and_counts_capped_no_work_for_or_interest_or_nonempty(search, make
         event.remove(db.engine, 'before_cursor_execute', record)
 
 
-def test_zero_count_uses_same_cross_post_representative_as_link(search, make_tender, make_user, login, make_prefs):
+@pytest.mark.parametrize('subject,include_goods,expected', [
+    ('청소 용역', 0, 0),  # 기관명의 ‘교육’이 청소용역을 보호하지 않는다.
+    ('청소 용역', 1, 1),
+    ('청소 및 프로그램 운영 용역', 0, 1),  # 표기 차이로 판정이 갈리면 실제 대표와 대조한다.
+])
+def test_zero_count_uses_same_cross_post_representative_as_link(
+        search, make_tender, make_user, login, make_prefs, subject, include_goods, expected):
     from datetime import datetime, timedelta
 
     get, _ = search
@@ -192,11 +198,11 @@ def test_zero_count_uses_same_cross_post_representative_as_link(search, make_ten
     login(user)
     today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     deadline = today + timedelta(days=3, hours=15)
-    for title, site, days_ago in [('한국교육원 청소 용역', '나라장터 API (용역)', 2),
-                                  ('한국교육원청소용역', '알리오 공공기관 입찰공고', 1)]:
+    for title, site, days_ago in [('한국교육원 ' + subject, '나라장터 API (용역)', 2),
+                                  ('한국교육원' + subject.replace(' ', ''), '알리오 공공기관 입찰공고', 1)]:
         make_tender(title=title, source_site=site, agency='서울시', demand_agency='서울시',
                     announced_date=today - timedelta(days=days_ago), deadline_date=deadline)
-    single = get(include_keywords='청소')
-    assert single['total'] == 1
-    empty = get(include_keywords='청소 없는말')
+    single = get(include_keywords='청소', include_goods=include_goods)
+    assert single['total'] == expected
+    empty = get(include_keywords='청소 없는말', include_goods=include_goods)
     assert empty['term_counts'][0] == {'term': '청소', 'count': single['total']}

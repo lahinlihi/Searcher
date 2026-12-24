@@ -364,11 +364,6 @@ _G2B_BID_RE = re.compile(r'g2b\.go\.kr/link/[^?#]+\?bidPbancNo=([A-Z0-9]+)', re.
 _G2B_FILE_BASE = 'https://www.g2b.go.kr/pn/pnz/pnza/UntyAtchFile/downloadFile.do'
 # 나라장터 오픈 API 기본 URL
 _G2B_API_BASE = 'http://apis.data.go.kr/1230000/ad/BidPublicInfoService'
-# 일반입찰 파일 다운로드 fileType 후보 (brute-force)
-_G2B_BID_FILE_TYPES = [
-    'BIDPBANCATFLNM', 'BIDPBLNCATFLNM', 'NTCEFLNM',
-    'BIDDTL', 'BIDNTCE', 'SPEC',
-]
 
 
 def _load_g2b_service_key():
@@ -387,119 +382,78 @@ def _load_g2b_service_key():
     return ''
 
 
-def _g2b_bid_links(bid_pbancno, bid_pbancord='000'):
-    """
-    나라장터 일반입찰 첨부파일 링크 수집.
-    공공데이터 오픈 API의 ntceSpecDocUrlN / ntceSpecFileNmN 필드를 사용.
-    API 조회 실패 시 직접 다운로드 URL 브루트포스로 폴백.
-    """
-    from datetime import datetime, timedelta
+def _header_filename(headers):
+    """일반 파일명과 RFC 5987의 UTF-8 파일명을 동일하게 처리한다."""
+    cd = headers.get('content-disposition', '')
+    encoded = re.search(r"filename\*=UTF-8'[^']*'([^;]+)", cd, re.I)
+    if encoded:
+        return unquote(encoded[1].strip().strip('"'))
+    plain = re.search(r'filename=["\']?([^"\';\r\n]+)', cd, re.I)
+    if not plain:
+        return ''
+    return _decode_filename(unquote(plain[1].strip()))
+
+
+def _decode_filename(value):
+    try:
+        return value.encode('latin-1').decode('utf-8')
+    except UnicodeError:
+        return value
+
+
+def _g2b_bid_links(bid_pbancno, bid_pbancord='000', source_site=''):
+    """공고번호로 한 번 조회하고 해당 차수만 사용한다. 없으면 동일 차수의 직접 링크를 확인한다."""
     service_key = _load_g2b_service_key()
     links = []
     seen = set()
+    order = str(bid_pbancord).zfill(3)
 
-    def _decode_fname(raw):
-        """latin-1로 인코딩된 한글 파일명 복원"""
-        try:
-            return raw.encode('latin-1').decode('utf-8')
-        except Exception:
-            return raw
-
-    def _add_from_url(url, fname=''):
-        """URL이 실제 다운로드 가능한 파일인지 HEAD 없이 GET으로 검증 후 추가"""
+    def add(url, name=''):
         if not url or url in seen:
             return
-        try:
-            r = requests.get(url, headers=_HEADERS, timeout=10,
-                             stream=True, allow_redirects=True)
-            if r.status_code != 200:
-                r.close()
-                return
-            ct = r.headers.get('content-type', '')
-            r.close()
-            if 'html' in ct.lower() or 'json' in ct.lower():
-                return
-            if not fname:
-                cd = r.headers.get('content-disposition', '')
-                m = re.search(r'filename=([^;]+)', cd)
-                fname = _decode_fname(
-                    unquote(m.group(1).strip().strip('"').strip("'"))
-                ) if m else ('첨부파일.pdf' if 'pdf' in ct else '첨부파일.hwp')
-            seen.add(url)
-            links.append({'url': url, 'name': fname})
-        except Exception as e:
-            logger.debug(f"G2B 파일 확인 실패: {e}")
-
-    # ── 1단계: 오픈 API ntceSpecDocUrlN 필드 ──────────────────────────────────
-    if service_key:
-        eps = [
-            '/getBidPblancListInfoServc',
-            '/getBidPblancListInfoCnstwk',
-            '/getBidPblancListInfoThng',
-            '/getBidPblancListInfoFrgcpt',
-        ]
-        # 최근 60일 범위로 검색 (공고일 모를 경우 폭넓게)
-        now = datetime.now()
-        for ep in eps:
+        seen.add(url)
+        if not name or not _FILE_EXT_RE.search(name):
             try:
-                params = {
-                    'ServiceKey': service_key,
-                    'numOfRows': 1, 'pageNo': 1, 'type': 'json',
-                    'inqryDiv': '1',
-                    'inqryBgnDt': (now - timedelta(days=60)).strftime('%Y%m%d0000'),
-                    'inqryEndDt': now.strftime('%Y%m%d2359'),
-                    'bidNtceNo': bid_pbancno,
-                }
-                r = requests.get(_G2B_API_BASE + ep, params=params, timeout=15)
-                if r.status_code != 200:
-                    continue
-                body = r.json().get('response', {}).get('body', {})
-                items = body.get('items', [])
-                if isinstance(items, dict) and 'item' in items:
-                    items = items['item']
+                with requests.get(url, headers=_HEADERS, timeout=10, stream=True) as r:
+                    ct = r.headers.get('content-type', '').lower()
+                    if r.status_code != 200 or 'html' in ct or 'json' in ct:
+                        return
+                    ext = 'pdf' if 'pdf' in ct else 'hwp'
+                    name = _header_filename(r.headers) or name or f'첨부파일{len(links)+1}.{ext}'
+            except requests.RequestException:
+                return
+        links.append({'url': url, 'name': name})
+
+    if service_key:
+        kinds = {'(공사)': 'Cnstwk', '(물품)': 'Thng', '(외자)': 'Frgcpt'}
+        kind = next((k for label, k in kinds.items() if label in source_site), 'Servc')
+        params = {'ServiceKey': service_key, 'numOfRows': 100, 'pageNo': 1, 'type': 'json',
+                  'inqryDiv': '2', 'bidNtceNo': bid_pbancno}
+        try:
+            response = requests.get(_G2B_API_BASE + '/getBidPblancListInfo' + kind, params=params, timeout=15)
+            if response.status_code == 429:
+                return []
+            if response.status_code == 200:
+                items = response.json().get('response', {}).get('body', {}).get('items') or []
+                if isinstance(items, dict):
+                    items = items.get('item', items)
                 if isinstance(items, dict):
                     items = [items]
-                if not items:
-                    continue
-                # 공고번호가 일치하는 항목만 사용
-                item = next(
-                    (i for i in items if i.get('bidNtceNo', '') == bid_pbancno),
-                    items[0]
-                )
-                logger.info(f"G2B 오픈 API 히트: {ep}, 공고번호={item.get('bidNtceNo')}")
-                # ntceSpecDocUrl1..10 + ntceSpecFileNm1..10
-                for idx in range(1, 11):
-                    url = item.get(f'ntceSpecDocUrl{idx}', '')
-                    fname_raw = item.get(f'ntceSpecFileNm{idx}', '')
-                    fname = _decode_fname(fname_raw) if fname_raw else ''
-                    if not url:
+                for item in items:
+                    if (item.get('bidNtceNo') != bid_pbancno
+                            or str(item.get('bidNtceOrd') or '0').zfill(3) != order):
                         continue
-                    # 파일명이 API에서 제공된 경우: 인증 벽으로 검증이 실패해도 목록에 포함
-                    # → 실제 다운로드는 download_file()에서 처리
-                    if fname and _FILE_EXT_RE.search(fname):
-                        if url not in seen:
-                            seen.add(url)
-                            links.append({'url': url, 'name': fname})
-                            logger.info(f"G2B 파일 추가 (API 직접): {fname}")
-                    else:
-                        _add_from_url(url, fname)
-                # 표준서식 문서 (stdNtceDocUrl)
-                std_url = item.get('stdNtceDocUrl', '')
-                if std_url and std_url not in seen:
-                    _add_from_url(std_url, '표준서식.hwp')
-                if links:
-                    return links
-            except Exception as e:
-                logger.debug(f"G2B 오픈 API 실패 ({ep}): {e}")
+                    for idx in range(1, 11):
+                        add(item.get(f'ntceSpecDocUrl{idx}'),
+                            _decode_filename(item.get(f'ntceSpecFileNm{idx}') or ''))
+        except (requests.RequestException, ValueError, TypeError, AttributeError):
+            logger.info('나라장터 첨부 목록을 확인하지 못했습니다.')
+        if links:
+            return links
 
-    # ── 2단계: 폴백 — 직접 다운로드 URL 브루트포스 ───────────────────────────
-    logger.info(f"G2B 오픈 API 파일 미발견, 직접 URL 시도: {bid_pbancno}")
-    g2b_bid_file_base = ('https://www.g2b.go.kr/pn/pnp/pnpe/UntyAtchFile/downloadFile.do')
+    base = 'https://www.g2b.go.kr/pn/pnp/pnpe/UntyAtchFile/downloadFile.do'
     for seq in range(1, 6):
-        url = (f'{g2b_bid_file_base}?bidPbancNo={bid_pbancno}'
-               f'&bidPbancOrd={bid_pbancord.zfill(3)}&fileType=&fileSeq={seq}&prcmBsneSeCd=03')
-        _add_from_url(url)
-
+        add(f'{base}?bidPbancNo={bid_pbancno}&bidPbancOrd={order}&fileType=&fileSeq={seq}&prcmBsneSeCd=03')
     return links
 
 
@@ -525,18 +479,8 @@ def _g2b_prespec_links(bf_spec_reg_no):
                 r.close()
                 continue
             r.close()
-            # Content-Disposition에서 파일명 추출
-            cd = r.headers.get('content-disposition', '')
-            m = re.search(r'filename=([^;]+)', cd)
-            if m:
-                fname = unquote(m.group(1).strip().strip('"').strip("'"))
-                try:
-                    fname = fname.encode('latin-1').decode('utf-8')
-                except Exception:
-                    pass
-            else:
-                ext = 'pdf' if 'pdf' in ct else 'hwp'
-                fname = f'첨부파일{seq}.{ext}'
+            ext = 'pdf' if 'pdf' in ct else 'hwp'
+            fname = _header_filename(r.headers) or f'첨부파일{seq}.{ext}'
             links.append({'url': url, 'name': fname})
         except Exception as e:
             logger.debug(f"g2b prespec 확인 실패 seq={seq}: {e}")
@@ -591,7 +535,7 @@ def _sbiz24_fetch_content(pbanc_sn):
         return '', []
 
 
-def fetch_attachment_links(page_url):
+def fetch_attachment_links(page_url, source_site=''):
     """
     공고 페이지에서 HWP/HWPX/PDF 첨부파일 링크 수집.
 
@@ -606,7 +550,12 @@ def fetch_attachment_links(page_url):
         if not url or url in seen_urls:
             return
         seen_urls.add(url)
-        links.append({'url': url, 'name': name or Path(urlparse(url).path).name or url})
+        filename = unquote(Path(urlparse(url).path).name)
+        # ‘다운로드’처럼 반복되는 링크 문구 대신 실제 파일명으로 우선순위를 정한다.
+        if _FILE_EXT_RE.search(filename) and (not name or attachment_priority(filename) < attachment_priority(name)
+                                              or not _FILE_EXT_RE.search(name) and attachment_priority(name) == 4):
+            name = filename
+        links.append({'url': url, 'name': name or filename or '첨부파일'})
 
     # ── 나라장터 사전규격 전용 처리 ──────────────────────────────────────────
     m = _G2B_PRESPEC_RE.search(page_url)
@@ -627,7 +576,7 @@ def fetch_attachment_links(page_url):
         ord_m = re.search(r'[&?]bidPbancOrd=(\d+)', page_url)
         bid_pbancord = ord_m.group(1) if ord_m else '000'
         logger.info(f"나라장터 일반입찰 감지: {bid_pbancno} ord={bid_pbancord}")
-        return _g2b_bid_links(bid_pbancno, bid_pbancord)
+        return _g2b_bid_links(bid_pbancno, bid_pbancord, source_site)
 
     # ── 일반 HTML 스크래핑 ────────────────────────────────────────────────────
     try:
@@ -709,19 +658,7 @@ def download_file(url, dest_dir):
         resp.raise_for_status()
 
         # 1순위: Content-Disposition 헤더에서 파일명 추출
-        cd = resp.headers.get('content-disposition', '')
-        fname = None
-        m = re.search(r"filename\*=UTF-8''([^;]+)", cd, re.I)
-        if m:
-            fname = unquote(m.group(1).strip())
-        if not fname:
-            m = re.search(r'filename=["\']?([^"\';\r\n]+)', cd, re.I)
-            if m:
-                raw = m.group(1).strip().strip('"').strip("'")
-                try:
-                    fname = unquote(raw).encode('latin-1').decode('utf-8')
-                except Exception:
-                    fname = unquote(raw)
+        fname = _header_filename(resp.headers)
 
         # 2순위: URL 경로에서 파일명 추출 (쿼리스트링 제외)
         if not fname or not _FILE_EXT_RE.search(fname):
@@ -766,10 +703,6 @@ _RULE_PATTERNS = {
         r'(?:계약\s*기간|용역\s*기간|사업\s*기간|수행\s*기간)[^:\n]{0,10}[:\n]\s*([^\n]{10,100})',
         r'(\d{4}[.\-/년]\s*\d{1,2}[.\-/월]\s*\d{1,2}일?\s*[~∼–-]\s*\d{4}[.\-/년]\s*\d{1,2}[.\-/월]\s*\d{1,2}일?)',
     ],
-    '예산': [
-        r'(?:예\s*산|추정\s*가격|사업비|계약금액|용역비)[^:\n]{0,10}[:\n]\s*([^\n]{5,100})',
-        r'([0-9,]{4,})\s*원',
-    ],
     '참가자격': [
         r'(?:참가\s*자격|입찰\s*자격|수행\s*기관\s*자격|자격\s*요건)[^:\n]{0,15}[:\n]\s*([\s\S]{30,400}?)(?=\n\s*\n|\n[가-힣]{2,8}\s*[.。:])',
         r'(?:자격)[^:\n]{0,5}[:\n]\s*([\s\S]{20,200}?)(?=\n\s*\n)',
@@ -777,12 +710,38 @@ _RULE_PATTERNS = {
 }
 
 
+_AMOUNT_LABEL = (
+    r'배정\s*예산|추정\s*가격|기초\s*금액|추정\s*금액|사업\s*예산|소요\s*예산|'
+    r'예\s*산(?:\s*규모)?|사업비|계약금액|용역비')
+_AMOUNT = re.compile(
+    rf'(?P<label>{_AMOUNT_LABEL})'
+    r'(?P<before>[^\d\n]{0,24}?)\s*(?P<value>\d[\d,]*(?:\.\d+)?\s*'
+    r'(?:억\s*(?:[\d,]+\s*만)?|천|백만|만)?\s*원)')
+_VAT = re.compile(r'(?:부가(?:가치)?세|V\.?A\.?T\.?)\s*[:：]?\s*(미포함|불포함|별도|제외|포함|면세)', re.I)
+
+
+def _document_amounts(text):
+    """금액 구분과 부가세는 문서 명시값만 표시한다. 보증금 등 임의의 첫 금액은 쓰지 않는다."""
+    amounts = []
+    for match in _AMOUNT.finditer(text):
+        # 한 줄에 다음 금액이 이어지면 그 부가세 표기를 가져오지 않는다.
+        after = re.split(r'[\n|]|' + _AMOUNT_LABEL, text[match.end():match.end()+32], maxsplit=1)[0]
+        vat = _VAT.search(match['before']) or _VAT.search(after)
+        label = ''.join(match['label'].split())
+        row = [label, match['value'], 'VAT ' + vat[1] if vat else 'VAT 포함 여부 미확인']
+        if row not in amounts:
+            amounts.append(row)
+        if len(amounts) == 12:
+            break
+    return amounts
+
+
 def rule_based_extract(text):
     """규칙 기반으로 RFP 핵심 정보 추출 → dict"""
     result = {}
-    # 예산 필드 유효성 검사: 천단위 쉼표 숫자 또는 단위(천원/억원) 포함해야 유효
-    # → "협상기간 15일 이내" 같은 잘못된 매칭 방지
-    _MONEY_PAT = re.compile(r'\d{1,3}(?:,\d{3})+|\d+\s*(?:천원|만원|억원)')
+    amounts = _document_amounts(text)
+    if amounts:
+        result['문서금액'] = amounts
 
     # HWP 인코딩 오류로 생성되는 CJK 한자(깨진 문자) 제거 패턴
     # → "湯湷", "乶乺" 같이 한국어 정부문서에서 한자가 나타나면 거의 깨진 문자임
@@ -810,9 +769,6 @@ def rule_based_extract(text):
                 # 깨진 CJK 문자 제거
                 value = _CJK_PAT.sub('', value).strip()
                 if len(value) >= 5:
-                    # 예산 필드는 실제 금액 숫자가 있어야 유효, 없으면 다음 패턴 시도
-                    if field == '예산' and not _MONEY_PAT.search(value):
-                        continue
                     # 계약기간 필드는 날짜·연도·기간 표현이 포함되어야 유효
                     # -> "수행 기간 내 보고서: 과업 중간 추진 현황..." false positive 방지
                     if field == '계약기간' and not _DATE_PAT.search(value):
@@ -821,7 +777,7 @@ def rule_based_extract(text):
                     # 후처리: 다음 섹션 내용이 딸려오는 경우 제거
                     # "계약체결일~2026.10.30.까지 5. 계약방법 ..." → "계약체결일~2026.10.30.까지"
                     # "510,000,000원 6. 입찰 방식 : ..."          → "510,000,000원"
-                    if field in ('계약기간', '예산'):
+                    if field == '계약기간':
                         # (?<![.。]): 직전 문자가 마침표면 날짜 도트이므로 제외
                         #   STOP → "4. 사업 대상", "6. 입찰 방식"  (직전이 한글/괄호)
                         #   SKIP → "2026. 12. 18.까지"            (직전이 마침표)
@@ -849,6 +805,10 @@ _GEMINI_PROMPT = """\
 네 값은 마크다운 문자열입니다. 원문에서 확인한 사실과 소제목만 쓰고 분석 지시, 예시, 빈 양식은 출력하지 마세요.
 날짜, 금액, 숫자와 단위를 보존하세요. 정보가 없는 항목은 "해당 없음"으로 표시하세요.
 각 소제목은 **굵게** 한 줄로 쓰고, 목록은 "- 항목: 값", 표는 마크다운 표로 작성하세요.
+
+제안요청서와 과업지시서·과업내용서에서 교육과정과 요구사항을 먼저 찾으세요.
+금액마다 원문의 구분(배정예산, 추정가격, 기초금액, 사업비 등)과 VAT 포함·별도 여부를 표시하세요.
+불명확하면 미확인으로 적고 금액을 환산·반올림하거나 부가세를 추정하지 마세요.
 
 분석 기준
 - summary (전체 요약)
@@ -883,34 +843,37 @@ _GEMINI_PROMPT = """\
 
 
 def _select_text_for_gemini(text, max_chars=10000):
-    """
-    RFP 전체 텍스트에서 Gemini 분석에 가장 유용한 부분 선택.
-    - 앞부분 5,000자: 요약·예산·KPI·문의처
-    - 배점표/자격요건 섹션: 나머지 5,000자
-    """
-    head = text[:5000]
+    """기관·모델별 입력 한도 안에 각 파일의 앞부분과 과정·배점 근거를 함께 넣는다."""
+    if len(text) <= max_chars:
+        return text
+    parts = re.split(r'\n\n(?=\[파일: )', text, maxsplit=4)
+    available = max_chars - 2 * (len(parts) - 1)
+    # 뒷파일을 위한 공간을 남기되 짧은 파일의 남는 분량은 우선순위 순으로 돌려준다.
+    reserve = [min(len(part), available // (2 * len(parts))) for part in parts]
+    extra = available - sum(reserve)
+    selected = []
+    for part, minimum in zip(parts, reserve):
+        limit = min(len(part), minimum + extra)
+        extra -= limit - minimum
+        selected.append(_document_excerpt(part, limit))
+    return '\n\n'.join(selected)[:max_chars]
 
-    # 교육과정 상세 / 배점표·자격요건 섹션 마커 (앞 5,000자 이후에서 탐색)
-    _SCORE_MARKERS = [
-        # 교육 과정 상세 (KPI용)
-        '기본과정', '보수과정', '심화과정', '교육 과정', '교육과정', '교육 내용',
-        '교육목표', '교육운영', '교육방식',
-        # 배점표·자격요건
-        '기술평가 항목 및 배점표', '배점표', '낙찰자 선정방식',
-        '참가 자격', '참가자격', '입찰참가자격',
-    ]
-    tail_start = -1
-    for marker in _SCORE_MARKERS:
-        pos = text.find(marker, 5000)
-        if pos > 0:
-            tail_start = max(5000, pos - 300)
-            break
 
-    if tail_start > 0:
-        remaining = max_chars - len(head) - 20  # 구분자 공간
-        tail = text[tail_start:tail_start + remaining]
-        return head + '\n\n[...중략...]\n\n' + tail
-    return text[:max_chars]
+def _document_excerpt(text, limit):
+    if len(text) <= limit:
+        return text
+    head = min(5000, limit * 2 // 3)
+    split = '\n\n[...중략...]\n\n'
+    remaining = limit - head - len(split)
+    if remaining < 100:
+        return text[:limit]
+    for marker in ('기본과정', '보수과정', '심화과정', '교육 과정', '교육과정', '교육 내용', '교육목표',
+                   '교육운영', '교육방식', '배점표', '낙찰자 선정방식', '참가 자격', '참가자격'):
+        pos = text.find(marker, head)
+        if pos >= 0:
+            start = max(head, pos - min(300, remaining // 3))
+            return text[:head] + split + text[start:start + remaining]
+    return text[:limit]
 
 
 def _route_analyze(text, gemini_key, groq_key, tender_title, model_priority='quality', on_rpm_wait=None):
@@ -1417,7 +1380,30 @@ def groq_analyze(text, api_key, tender_title='', on_rpm_wait=None):
 
 # ── 통합 분석 함수 ────────────────────────────────────────────────────────────
 
-def analyze_tender(tender_url, tender_title='', api_key=None, groq_api_key=None, source_site='', model_priority='quality', on_rpm_wait=None):  # noqa: ARG001 (source_site reserved for future site-specific logic)
+def attachment_priority(name):
+    """발견·다운로드·저장본 표시에서 같은 파일명 규칙을 사용한다."""
+    text = re.sub(r'[\s._·-]+', '', unquote(name).casefold())
+    if '제안요청' in text or 'rfp' in text:
+        return 0
+    if re.search(r'과업(?:지시|내용|설명|명세)서', text):
+        return 1
+    if '공고' in text:
+        return 2
+    if re.search(r'양식|서약|신청서|보증서|서식|확인서|동의서|위임장|하도급', text):
+        return 5
+    return 3 if re.search(r'제안서|사업설명서', text) else 4
+
+
+def _alternate_format(name, formats):
+    """서로 다른 링크의 같은 표시명은 중복 근거가 아니다. 판독한 다른 형식만 찾는다."""
+    path = Path(name)
+    if path.suffix.lower() not in ('.pdf', '.hwpx', '.hwp'):
+        return False
+    key = re.sub(r'\s+', '', path.stem.casefold())
+    return key in formats and formats[key] != path.suffix.lower()
+
+
+def analyze_tender(tender_url, tender_title='', api_key=None, groq_api_key=None, source_site='', model_priority='quality', on_rpm_wait=None):
     """
     공고 URL에서 첨부파일(RFP)을 찾아 분석.
 
@@ -1465,7 +1451,7 @@ def analyze_tender(tender_url, tender_title='', api_key=None, groq_api_key=None,
             return result
 
     # 1. 첨부파일 링크 수집
-    links = fetch_attachment_links(tender_url)
+    links = fetch_attachment_links(tender_url, source_site)
     if not links:
         if _G2B_BID_RE.search(tender_url or ''):
             result['error'] = (
@@ -1479,96 +1465,46 @@ def analyze_tender(tender_url, tender_title='', api_key=None, groq_api_key=None,
             )
         return result
 
-    # files_found는 정렬 후 설정 (아래에서 처리)
-
-    # ─────────────────────────────────────────────────────────────────────────
-    # 2. 파일 우선순위 정렬 (방안 A) + 빈 양식 파일 건너뜀 (방안 B)
-    # ─────────────────────────────────────────────────────────────────────────
-
-    # ── 최우선 파일: 파일명에 이게 있으면 양식 키워드와 무관하게 항상 가장 먼저 처리
-    # (예: "제안요청서(양식).hwp"는 양식 단어가 있어도 반드시 최우선)
-    # 제안요청서·과업지시서가 제일 중요한 내용이므로 공고문보다 먼저 처리
-    _TOP_PRIORITY = ['제안요청서', '과업지시서', '공고문']
-
-    # [방안 A] 기타 중요 파일 순서
-    _PRIORITY = [
-        '제안서', '과업내용서', '과업지시서', '사업설명서',
-        '공고안내서', '입찰공고', 'rfp',
-    ]
-
-    # [방안 B] 이 키워드가 파일명에 있으면 '빈 양식'으로 간주해 맨 뒤로 미룸
-    # → 단, _TOP_PRIORITY 키워드가 함께 있으면 최우선으로 처리됨 (아래 _file_priority 참조)
-    _SKIP_KEYWORDS = [
-        '입찰참가사용양식', '양식', '서약서', '서약', '신청서', '보증서',
-        '서식', '확인서', '동의서', '위임장', '하도급',
-    ]
-
-    def _file_priority(link):
-        """파일 하나의 우선순위 숫자를 반환 (숫자가 작을수록 먼저 처리)"""
-        name_lower = link.get('name', '').lower()
-        # ① 공고문·제안요청서·과업지시서: 양식 여부와 무관하게 항상 최우선
-        for i, kw in enumerate(_TOP_PRIORITY):
-            if kw in name_lower:
-                return i  # 0, 1, 2
-        # ② 양식/서식 파일: 최하위 (①에 해당 안 됐을 때만)
-        if any(k in name_lower for k in _SKIP_KEYWORDS):
-            return 999
-        # ③ 기타 중요 파일 키워드
-        for i, kw in enumerate(_PRIORITY):
-            if kw in name_lower:
-                return len(_TOP_PRIORITY) + i
-        # ④ 나머지
-        return len(_TOP_PRIORITY) + len(_PRIORITY)
-
-    # 우선순위 기준으로 정렬
-    sorted_links = sorted(links, key=_file_priority)
-
-    # 중요 파일(999 미만)과 양식 파일(999)을 분리
-    main_links  = [l for l in sorted_links if _file_priority(l) < 999]
-    form_links  = [l for l in sorted_links if _file_priority(l) == 999]
-
-    # 중요 파일 먼저, 양식 파일은 뒤에 (중요 파일이 없을 경우 보완용)
-    ordered_links = main_links + form_links
-
-    logger.info(f"파일 처리 순서: {[l['name'] for l in ordered_links]}")
-
-    # 발견된 파일 이름 목록: 정렬된 처리 순서로 표시 (실제 읽힌 파일 추적 포함)
-    result['files_found'] = [l['name'] for l in ordered_links[:8]]
-
-    texts = []
-    files_read = []  # 실제로 텍스트가 성공적으로 추출된 파일 목록
-    download_failed = []   # 다운로드 자체가 실패한 파일
-    extract_failed  = []   # 다운로드는 됐지만 텍스트 추출 실패한 파일
+    ordered_links = sorted(links, key=lambda link: attachment_priority(link['name']))
+    result['files_found'] = [link['name'] for link in ordered_links[:8]]
+    documents = []
+    formats = {}
+    download_failed = []
+    extract_failed = []
+    attempts = 0
     with tempfile.TemporaryDirectory() as tmpdir:
-        # 최대 5개 파일을 처리 (같은 내용의 HWP·PDF 중복 등 고려)
-        for link in ordered_links[:5]:
+        for link in ordered_links:
+            name = link['name']
+            if attempts >= 5 or (documents and attachment_priority(name) == 5):
+                break
+            # 한 형식을 읽은 뒤에만 같은 파일의 다른 형식을 건너뛴다.
+            if _alternate_format(name, formats):
+                continue
+            attempts += 1
             filepath = download_file(link['url'], tmpdir)
             if not filepath:
-                logger.info(f"다운로드 실패: {link.get('name', '')}")
-                download_failed.append(link.get('name', ''))
-                continue  # 다운로드 실패 시 건너뜀
-            text = extract_text(filepath)
-            if not text or len(text) < 50:
-                logger.info(f"텍스트 추출 실패/너무 짧음: {link.get('name', '')} ({len(text) if text else 0}자)")
-                extract_failed.append(link.get('name', ''))
-                continue  # 텍스트 추출 실패 시 건너뜀
-            fname = link.get('name', '')
-            # 양식 파일(999)은 앞에서 중요 파일을 이미 읽었으면 스킵
-            if _file_priority(link) == 999 and texts:
-                logger.info(f"양식 파일 스킵: {fname}")
+                download_failed.append(name)
                 continue
-            # 어떤 파일에서 온 텍스트인지 표시해서 합산
-            texts.append(f'[파일: {fname}]\n{text}')
-            files_read.append(fname)
-            logger.info(f"파일 읽기 성공: {fname} ({len(text)}자)")
+            text = extract_text(filepath)
+            if not text or len(text.strip()) < 50:
+                extract_failed.append(name)
+                continue
+            actual = Path(filepath).name
+            if (attachment_priority(actual) <= attachment_priority(name)
+                    and actual not in ('attachment.hwp', 'attachment.pdf')):
+                name = actual
+            if _alternate_format(name, formats) or any(text == content for _, content in documents):
+                continue
+            path = Path(name)
+            formats[re.sub(r'\s+', '', path.stem.casefold())] = path.suffix.lower()
+            documents.append((name, text))
 
-    # 실제로 읽힌 파일을 files_found 앞에 표시 (★ 마킹)
+    documents.sort(key=lambda pair: attachment_priority(pair[0]))
+    files_read = [name for name, _ in documents]
     if files_read:
-        result['files_found'] = [f'★ {f}' for f in files_read] + \
-            [l['name'] for l in ordered_links[:8] if l['name'] not in files_read][:3]
-
-    # 여러 파일의 텍스트를 하나로 합침
-    combined_text = '\n\n'.join(texts)
+        result['files_found'] = [f'★ {name}' for name in files_read] + [
+            link['name'] for link in ordered_links if link['name'] not in files_read][:3]
+    combined_text = '\n\n'.join(f'[파일: {name}]\n{text}' for name, text in documents)
 
     if not combined_text or len(combined_text) < 50:
         if download_failed and not extract_failed and not files_read:
@@ -1593,7 +1529,7 @@ def analyze_tender(tender_url, tender_title='', api_key=None, groq_api_key=None,
     # 3. A: 규칙 기반 핵심 정보 추출 (빠른 보조 데이터)
     result['rule_extract'] = rule_based_extract(combined_text)
 
-    # 4. C: AI 4개 섹션 분석 (speed=Groq, balanced/quality=Gemini)
+    # 4. AI 4개 섹션 분석 (speed=Groq, balanced/quality=Gemini)
     result['gemini_sections'] = _route_analyze(
         combined_text, api_key, groq_api_key, tender_title,
         model_priority=model_priority, on_rpm_wait=on_rpm_wait

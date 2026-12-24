@@ -265,6 +265,7 @@ class LogicalContractTests(unittest.TestCase):
         filters = dict(year=2026, min_amount=5)
         result = queries.agency(self.c, '1482034', '', 1, 1, **filters)
         self.assertEqual(result['summary'], dict(contract_count=1, award_count=1, total_amount=500000000,
+                                                award_amount=800000000,
                                                 start_date='2026-12-16', end_date='2026-12-23',
                                                 contract_start='2026-12-16', contract_end='2026-12-16',
                                                 award_start='2026-12-23', award_end='2026-12-23'))

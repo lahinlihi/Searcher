@@ -540,3 +540,14 @@ test('사업명 목록에서 상세를 열고 검색 결과로 돌아오면 원�
             ['교육 운영','2','2026','1']);
     }
 });
+
+
+test('사업명으로 거른 기관에 낙찰만 있으면 낙찰 합계를 표시하고 계약 0건은 생략한다', async () => {
+    const ui = setup(async () => response({...page,total:4,items:[{kind:'award',name:'교육',amount:1000}],
+        summary:{contract_count:0,award_count:4,total_amount:null,award_amount:4006},
+        companies:[{...company,contract_count:0,award_count:4}],company_total:1,company_page:1}));
+    await ui.restore('?mode=agency&agency=서울&title=교육');
+    assert.match(ui.html(), /낙찰 금액 합계 .*4,006원/);
+    assert.match(ui.html(), /낙찰 4건/);
+    assert.doesNotMatch(ui.html(), /계약 전체 금액|계약 0건/);
+});

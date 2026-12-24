@@ -108,6 +108,7 @@ def test_toggle_counts_export_note_and_roles(web, client, make_user, login, make
     assert data['business_type_counts']['유형 미분류'] == 1
     assert client.get('/api/tenders?business_types=행사운영').json['hidden_goods'] == 0
     item = client.get('/api/tenders?include_goods=1&business_types=유형 미분류').json['tenders'][0]
+    assert item['goods_word'] == '구매'
     assert item['id'] == hidden.id and item['business_type'] == '기타'
     summary = client.get('/api/dashboard').json['summary']
     assert summary == dict(total=1, new_today=1, keyword_match=1, deadline_soon=0, pre_announcement=0)
@@ -124,13 +125,15 @@ def test_toggle_counts_export_note_and_roles(web, client, make_user, login, make
     assert client.get('/api/tenders' + query + '&include_goods=0').json['total'] == 0
     detail = f'/tender/{hidden.id}'
     html = client.get(detail).get_data(as_text=True)
-    assert '물품·공사로 분류되어 추천에서 빠진 공고입니다 (걸린 낱말: 구매)' in html
+    assert "추천과 검색에서 숨긴 공고입니다 · 검색의 '물품·공사 포함'을 켜면 보입니다" in html
     assert 'href="/settings/goods"' in html
     login(make_user())
     html = client.get(detail).get_data(as_text=True)
-    assert '걸린 낱말: 구매' in html and '/settings/goods' not in html
-    assert client.get('/settings/goods').status_code == 403
-    assert client.get(API).status_code == 403
+    assert '걸린 낱말: 구매' in html and 'href="/settings/goods"' in html
+    view = client.get('/settings/goods').get_data(as_text=True)
+    assert '건강검진' in view and '교육' in view and 'data-save' not in view and 'data-reset' not in view
+    assert 'href="/settings/goods"' in page and '유형 없음' in page
+    assert client.get(API).json['words'] == list(DEFAULT_RULES.words)
     for path in [API, API + '/preview']:
         assert client.post(path, json={'action': 'reset'}).status_code == 403
 
@@ -139,7 +142,7 @@ def test_default_removal_and_exceptions_do_not_override_personal_exclusions(web,
     make_tender(title='지역 개인제외 교육 운영 용역')
     make_tender(title='지역 직원 교육 장비 구매')
     make_tender(title='지역 장비 구매')
-    assert client.get('/api/dashboard').json['summary']['keyword_match'] == 1
+    assert client.get('/api/dashboard').json['summary']['keyword_match'] == 0
     change(client, '구매', 'remove')
     assert client.get('/api/dashboard').json['summary']['keyword_match'] == 2
     assert client.get('/api/tenders?use_interest=1').json['total'] == 2

@@ -129,21 +129,25 @@ function updateMemoBadge(count) {
     }
 }
 
-// 서버가 최신순으로 보낸 첫 메모를 기준으로 삼는다. 읽음 상태나 배지는 건드리지 않는다.
-function memoNotification(accountKey, latest) {
-    // UTC ISO 문자열의 소수점 이하를 맞춰 같은 초에 온 메모도 순서대로 비교한다.
-    const date = latest.created_at.replace(/Z$/, '');
-    const [second, fraction = ''] = date.split('.');
-    const stamp = second + '.' + fraction.padEnd(6, '0') + '/' + String(latest.memo_id).padStart(20, '0');
+// 기존 버전의 계정별 닫은 시각도 존중한다. 새 기록은 다른 탭과 덮어쓰지 않도록 메모별로 둔다.
+function memoNotification(accountKey, memo) {
+    const key = accountKey + ':' + memo.memo_id;
+    const [second, fraction = ''] = memo.created_at.replace(/Z$/, '').split('.');
+    const stamp = second + '.' + fraction.padEnd(6, '0') + '/' + String(memo.memo_id).padStart(20, '0');
     function dismissed() {
-        try { return (localStorage.getItem(accountKey) || '') >= stamp; }
-        catch (_) { return false; }
+        try {
+            if (localStorage.getItem(key) === '1' || (localStorage.getItem(accountKey) || '') >= stamp) return true;
+        } catch (_) { /* 저장소 접근이 차단된 경우에도 탭의 기록을 확인한다. */ }
+        // 용량이 가득 차면 읽기는 성공해도 쓰기는 실패할 수 있다.
+        try { return sessionStorage.getItem(key) === '1'; } catch (_) { return false; }
     }
     return {
         dismissed,
         dismiss() {
-            if (dismissed()) return;  // 다른 탭이 이미 더 최신 알림까지 닫았다.
-            try { localStorage.setItem(accountKey, stamp); } catch (_) { /* 현재 화면에서는 닫기 유지 */ }
+            try { localStorage.setItem(key, '1'); }
+            catch (_) {
+                try { sessionStorage.setItem(key, '1'); } catch (_) { /* 현재 화면에서만 닫기 */ }
+            }
         },
     };
 }

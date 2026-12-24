@@ -85,10 +85,15 @@ test('추천 낱말·별표·모바일 알림은 좁은 화면에서 조작 영�
     const page = await browser.newPage({offline:true});
     const kpis = fs.readFileSync(path.join(__dirname, '../templates/dashboard.html'), 'utf8')
         .split('<aside')[1].split('<details')[0];
-    await page.setContent('<style>*{box-sizing:border-box}body{margin:0}#memo-toast{position:fixed;bottom:20px;right:20px;width:320px;height:370px}</style>' +
-        '<main class="hs-main"><div class="hs-dash"><aside' + kpis + '</aside>' +
+    const alert = fs.readFileSync(path.join(__dirname,'../templates/base.html'),'utf8')
+        .match(/<aside id="memo-toast"[\s\S]*?<\/aside>/)[0].replace(' hidden ', ' ');
+    await page.setContent('<style>*{box-sizing:border-box}body{margin:0}.fixed{position:fixed}</style>' +
+        '<header class="hs-topbar"><button id="menu" style="height:50px">메뉴</button></header>' +
+        '<main class="hs-main">' + alert + '<input id="date" type="date">' +
+        '<div class="hs-dash"><aside' + kpis + '</aside>' +
         '<section class="hs-dash-main"><ul class="hs-list"></ul></section></div></main>' +
-        '<div id="memo-toast"></div><button id="bottom" style="position:fixed;bottom:12px;right:12px;height:48px">검색</button>');
+        '<button id="bottom" style="position:fixed;bottom:12px;right:12px;height:48px">검색</button>');
+    await page.locator('#toast-memo-list').evaluate(el => { el.innerHTML = '<p>새 메모</p>'.repeat(10); });
     await page.addStyleTag({path:path.join(__dirname,'../static/css/hs-theme.css')});
     for (const name of ['common','tender-row']) {
         await page.addScriptTag({path:path.join(__dirname,'../static/js/' + name + '.js')});
@@ -99,10 +104,12 @@ test('추천 낱말·별표·모바일 알림은 좁은 화면에서 조작 영�
             score_breakdown:{type:25}, relevance_score:60.2};
         document.querySelector('.hs-list').innerHTML = renderTenderRow(t, {explain:true, dismiss:true});
     });
-    for (const [width, height] of [[320,540], [375,812], [740,320]]) {
+    for (const [width, height] of [[320,540], [375,812], [390,720], [740,320], [1280,800]]) {
         await page.setViewportSize({width,height});
         const rect = id => page.locator(id).boundingBox();
         const toast = await rect('#memo-toast'), bottom = await rect('#bottom');
+        const menu = await rect('#menu'), date = await rect('#date');
+        assert.ok(menu.y + menu.height <= toast.y && toast.y + toast.height <= date.y);
         assert.ok(toast.y + toast.height <= bottom.y && toast.x >= 0, JSON.stringify(toast));
         const newLabel = await page.locator('.hs-new-label').evaluate(el =>
             el.innerText.includes('어제부터') && el.scrollWidth <= el.clientWidth);
@@ -163,4 +170,39 @@ test('390px에서도 내 검토는 한 줄이고 긴 결과와 메뉴 숫자는 
     assert.equal(await page.locator('#mobile-menu-btn').getAttribute('aria-label'), '메뉴, 미열람 검토공고 1,204건');
     await page.evaluate(() => updateMemoBadge(0));
     assert.equal(await page.locator('#mobile-menu-btn .hs-count').isVisible(), false);
+});
+
+
+test('새 메모가 와도 닫은 항목은 다시 그리지 않고 미열람 배지는 유지한다', async () => {
+    const layout = fs.readFileSync(path.join(__dirname, '../templates/base.html'), 'utf8');
+    const code = layout.split('const memoToastKey = ')[1].split('</script>')[0];
+    const store = new Map();
+    const first = {memo_id:8,tender_id:1,created_at:'2026-12-23T01:02:00Z',content_preview:'이전메모'};
+    const next = {...first,memo_id:9,tender_id:2,content_preview:'신규메모'};
+    async function visit(id, tenders) {
+        const elements = {};
+        function get(key) {
+            return elements[key] ??= {hidden:true, style:{}, setAttribute(){}, classList:{
+                add(){get(key).hidden=true}, remove(){get(key).hidden=false}, toggle(){}}};
+        }
+        const ctx = vm.createContext({document:{getElementById:get},
+            localStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)},
+            fetch:async()=>({ok:true,json:async()=>({count:tenders.length,tenders})}),setTimeout:fn=>fn()});
+        vm.runInContext(fs.readFileSync(path.join(__dirname,'../static/js/common.js'),'utf8'),ctx);
+        vm.runInContext("const memoToastKey = 'memoToastDismissed_u" + id + "';" +
+            code.slice(code.indexOf(';') + 1).replaceAll('{{ g.user.id }}', String(id)), ctx);
+        await new Promise(setImmediate);
+        return {get,close:ctx.dismissMemoToast};
+    }
+    const a = await visit(1,[first]);
+    assert.equal(a.get('memo-toast').hidden, false);
+    a.close();
+    assert.equal((await visit(1,[first])).get('memo-toast').hidden,true);
+    assert.equal((await visit(2,[first])).get('memo-toast').hidden,false);
+    const b = await visit(1,[next, first]);
+    assert.match(b.get('toast-memo-list').innerHTML,/신규메모/);
+    assert.doesNotMatch(b.get('toast-memo-list').innerHTML,/이전메모/);
+    assert.equal(b.get('memo-badge').textContent,'2');
+    b.close();
+    assert.equal((await visit(1,[first])).get('memo-toast').hidden,true);
 });

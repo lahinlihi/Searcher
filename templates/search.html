@@ -105,7 +105,7 @@
                         {% for name in business_types %}
                         <label class="inline-flex items-center gap-1.5 cursor-pointer text-sm text-gray-700">
                             <input type="checkbox" name="business_types" value="{{ name }}" class="w-4 h-4 accent-blue-600">
-                            {{ name }} <span data-business-count="{{ name }}" class="text-xs text-gray-500"></span>
+                            {{ '유형 없음' if name == '유형 미분류' else name }} <span data-business-count="{{ name }}" class="text-xs text-gray-500"></span>
                         </label>
                         {% endfor %}
                     </div>
@@ -228,13 +228,14 @@
         <div class="card-header">
             <div class="flex justify-between items-center gap-2">
                 <div class="min-w-0">
-                    <h3 class="card-title">검색 결과 (<span id="result-count">0</span>건)</h3>
+                    <h3 class="card-title">검색 결과 <span id="result-count" aria-live="polite"></span></h3>
                 </div>
                 <button onclick="exportExcel()" class="hidden sm:inline-flex btn-success shrink-0 text-sm px-3 py-1.5">
                     Excel 다운로드
                 </button>
             </div>
             <button type="button" id="hidden-goods" hidden class="mt-1 text-sm text-blue-700 underline"></button>
+            <a id="goods-list-link" href="/settings/goods" hidden class="ml-2 text-sm text-blue-700 underline">제외·예외 낱말 보기</a>
             <p id="keyword-info" class="text-xs text-gray-500 mt-1"></p>
         </div>
 
@@ -277,7 +278,7 @@
         </div>
 
         <div id="results-container" class="p-4 sm:p-6">
-            <p class="text-gray-500 text-sm">검색 버튼을 눌러주세요.</p>
+            <p role="status" class="hs-empty">공고를 불러오는 중입니다.</p>
         </div>
         <nav id="pagination" aria-label="검색 결과 페이지" class="hidden border-t py-4 flex justify-center gap-1 sm:gap-2"></nav>
     </div>
@@ -308,8 +309,8 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
-<script src="{{ url_for('static', filename='js/search.js', v='20261224-persona2') }}"></script>
+<script src="{{ url_for('static', filename='js/tender-row.js', v='20261224-r3') }}"></script>
+<script src="{{ url_for('static', filename='js/search.js', v='20261224-r3') }}"></script>
 <script>
 // 상세 검색 옵션 토글 (PC 전용)
 let _advancedOpen = false;

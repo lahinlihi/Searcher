@@ -60,6 +60,16 @@ def test_one_explicitly_linked_bid_does_not_hide_a_different_number(bid):
     assert detail_partner(second) == copy and detail_partner(first) is None
 
 
+def test_verified_branch_pair_has_one_recommendation_and_two_detail_links(bid):
+    main = bid('R26BK01902907', agency='한국농어촌공사 충남지역본부')
+    copy = bid('R26BK01902907', alio=1, agency='한국농어촌공사')
+    prefs = dict(exclude_keywords=[], interest_keywords=[], budget_range={})
+    sections, aliases = dashboard_candidates(datetime.now(), prefs, set())
+    assert aliases == {copy.id: main.id}
+    assert sections['urgent_tenders'] + sections['recent_tenders'] == [main]
+    assert detail_partner(main) == copy and detail_partner(copy) == main
+
+
 def test_a_later_correction_hides_only_its_predecessor(bid):
     old = bid('R26BK01902907')
     new = bid('R26BK01902907', 1, status='변경공고')

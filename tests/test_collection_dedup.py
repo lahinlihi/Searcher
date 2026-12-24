@@ -128,6 +128,26 @@ def notice(number, **kw):
     return values
 
 
+def test_verified_cross_post_can_use_the_head_office_instead_of_the_branch():
+    from deduplication import unique_cross_posts
+
+    main = notice('R26BK01902907', id=1, agency='조달청', demand_agency='한국농어촌공사 충남지역본부',
+                  estimated_price=10000000)
+    mirror = notice('ALIO-23', id=2, source_site=ALIO, status='일반', agency='한국농어촌공사',
+                    estimated_price=None, url='https://www.alio.go.kr/occasional/bidDtl.do?seq=23')
+    assert unique_cross_posts([main, dict(mirror, agency=main['demand_agency'])]) == [main]
+    assert unique_cross_posts([main, mirror]) == [main, mirror]
+    mirror['extra_data'] = '{"notice_verification":{"g2b_ref":["R26BK01902907","000"]}}'
+    aliases = {}
+    assert unique_cross_posts([mirror, main], aliases=aliases) == [main]
+    assert aliases == {2: 1}
+    for change in (dict(title='다른 사업'), dict(tender_number='R26BK01902907-001'),
+                   dict(demand_agency='한국철도공사'), dict(status='사전규격'),
+                   dict(deadline_date=DEADLINE.replace(day=25)), dict(status='재공고')):
+        assert len(unique_cross_posts([mirror, dict(main, **change)])) == 2
+    assert len(unique_cross_posts([mirror, main, dict(main, id=3)])) == 3
+
+
 def test_same_title_is_not_an_id_in_db_or_batch(app, make_tender):
     make_tender(**notice('R26BK00000001'))
     batch = [notice('R26BK00000002'), notice('R26BK00000003', agency='한국전력공사'),
