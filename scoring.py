@@ -553,6 +553,9 @@ _CONTENT_WORK = re.compile(
     r'(?<!제조)(?<!처리)과정개발(?!지원사업)')
 _EVALUATION = re.compile(r'(?:평가용역|(?:성과분석|실태조사)(?:용역)?)(?:긴급|입찰|재?공고)*$')
 _DELIVERY = re.compile(r'운영|위탁|용역|대행|수행')
+_COURSE_PROJECT = re.compile(r'전문\s*교육\s*(?:\([^()（）]+과정\s*\)|（[^()（）]+과정\s*）)\s*사업$')
+_TRAINING_END = re.compile(r'(?:교육(?:\s*과정)?|연수|아카데미)$')
+_TRAINING_NOTICE = re.compile(r'모집|신청|안내|일정공고')
 _PHYSICAL = re.compile(
     r'청소(?!년)|폐기물|시설관리|시설물|감리|실시설계|설계용역|공사|구매|구입|납품|임차|임대|렌탈|'
     r'(?<!메타)버스|차량|급식|식재료|세탁|보험|방역|소독|통학|통근|인쇄|관제|유지보수|유지관리|'
@@ -610,6 +613,10 @@ def _detect_business_type(title, rules=DEFAULT_RULES, agency=None, demand_agency
         return '행사운영', _TYPE_POINTS['행사운영']
     if _SECURITY_OPERATIONS.search(text):
         return '사업운영', _TYPE_POINTS['사업운영']
+    # ‘전문교육 (… 과정) 사업’의 과정명은 교육 주제다. 괄호 밖의 실제 과업은 그대로 검사한다.
+    if course := _COURSE_PROJECT.search(title):
+        title = title[:course.start()] + '전문교육'
+        text = _COMPACT.sub('', title)
     name = '기타'
     infrastructure = _INFRASTRUCTURE_WORK.search(text)
     for category, _, patterns in _BUSINESS_TYPE_CATEGORIES:
@@ -640,7 +647,7 @@ def _detect_business_type(title, rules=DEFAULT_RULES, agency=None, demand_agency
         if _ENTRUST.search(text) and _FACILITY.search(text):
             name = '시설운영'
         elif (education and not physical and not infrastructure and not _TRAINING_IT.search(text)
-              and _DELIVERY.search(text)):
+              and (_DELIVERY.search(text) or (_TRAINING_END.search(title) and not _TRAINING_NOTICE.search(text)))):
             name = '교육운영'
         elif not physical and _EVENT.search(text):
             name = '행사운영'

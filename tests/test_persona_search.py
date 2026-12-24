@@ -78,20 +78,20 @@ def test_interest_button_keeps_literal_keyword_matching(search, make_tender):
 
 def test_facet_counts_after_other_filters_before_type_and_pagination(search, make_tender):
     get, _ = search
-    for title in ['AI 교육 운영', 'AI 컨설팅', 'AI 기초 교육', 'AI 직무교육기관 운영']:
+    for title in ['AI 교육 운영', 'AI 컨설팅', 'AI 기초 교육', 'AI 직무교육기관 운영', 'AI 교육 일정 공고']:
         make_tender(title=title, estimated_price=100_000_000)
     make_tender(title='AI 영상 제작', estimated_price=99_999_999)
     make_tender(title='의료 행사 운영', estimated_price=100_000_001)
     params = dict(include_keywords='AI', min_price=100_000_000)
     all_rows = get(**params)
     counts = all_rows['business_type_counts']
-    assert sum(counts.values()) == all_rows['total'] == 4
-    assert counts['교육운영'] == 2 and counts['컨설팅'] == 1 and counts['유형 미분류'] == 1
+    assert sum(counts.values()) == all_rows['total'] == 5
+    assert counts['교육운영'] == 3 and counts['컨설팅'] == 1 and counts['유형 미분류'] == 1
     assert counts['행사운영'] == counts['콘텐츠개발'] == 0
     selected = dict(params, business_types='교육운영,유형 미분류')
     choices = get(**selected)
     assert choices['tenders'] == [t for t in all_rows['tenders'] if t['business_type'] != '컨설팅']
-    assert choices['total'] == 3
+    assert choices['total'] == 4
     second = get(**selected, per_page=2, page=2)
     assert second['pages'] == 2 and second['tenders'] == choices['tenders'][2:]
     assert second['business_type_counts'] == counts
