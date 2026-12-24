@@ -225,7 +225,9 @@ DASHBOARD_TOP_N = 15   # 추천 탭의 기본 표시 건수
 
 
 def _recommendation_page(ordered, response, section):
-    # 기존 호출은 응답 형식까지 그대로 둔다. 이미 정렬한 결과에서만 자른다.
+    # 신규 먼저는 적합도 순위와 무관하게 구역 전체를 정렬한 뒤 쪽을 나눈다.
+    if request.args.get('sort') == 'new':
+        ordered = sorted(ordered, key=lambda t: (t.created_at or datetime.min, t.id), reverse=True)
     offset = max(0, request.args.get('offset', 0, type=int))
     limit = min(150, max(1, request.args.get('limit', DASHBOARD_TOP_N, type=int)))
     if 'offset' in request.args or 'limit' in request.args:

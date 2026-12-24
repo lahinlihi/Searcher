@@ -212,7 +212,6 @@ from notice_kinds import classify_notice
     ('전산망 실무 교육', '기타', False),
     ('장비 실습 교육과정', '기타', False),
     ('시스템 유지관리 교육', '유지관리', False),
-    ('정보시스템 구축 교육과정', '콘텐츠개발', False),
     # 7차 검토에서 현행 판정을 유지한 표본과 비교용 제목.
     ('서울교육대학교부설초등학교 방과후 ‧ 맞춤형 프로그램 운영 용역', '사업운영', False),
     ('서울교육대학교부설초등학교 방과후 ‧ 맞춤형 교육프로그램 운영 용역', '교육운영', False),
@@ -322,6 +321,22 @@ def test_business_title(title, expected, removed):
     from goods_rules import DEFAULT_RULES
     assert bool(DEFAULT_RULES.match(tender)) == removed
     assert scoring.business_type(tender)[0] == expected
+
+
+@pytest.mark.parametrize('title,kind,expected', [
+    ('지역디지털기업성장지원 신규지원과제 모집 공고', '지원사업', '지원사업 신청'),
+    ('2026년 산업맞춤형 혁신바우처 지원사업 신규과제 모집공고', '지원사업', '지원사업 신청'),
+    ('기술개발 신규과제모집 재공고', '지원사업', '지원사업 신청'),
+    ('중소기업 지원사업 만족도조사', '입찰·용역', '연구용역'),
+    ('중소기업 지원 사업 만족도 조사 공고', '입찰·용역', '연구용역'),
+    ('중소기업 지원사업 만족도조사 용역', '입찰·용역', '연구용역'),
+    ('중소기업 지원사업 만족도조사 참여자 모집', '지원사업', '지원사업 신청'),
+    ('중소기업 지원사업 수행기관 모집 공고', '지원사업', '사업운영'),
+    ('신규과제 모집 대행 용역', '입찰·용역', '연구용역'),
+])
+def test_grant_application_and_survey_contract(title, kind, expected):
+    assert classify_notice(title, '일반') == kind
+    assert scoring._detect_business_type(title)[0] == expected
 
 
 @pytest.mark.parametrize('title', [

@@ -124,5 +124,5 @@ window.HS_SAVED_BUDGET = {{ saved_budget | default({}) | tojson }};
 window.HS_PERSONAL_DASHBOARD = {{ 'false' if sharing and sharing.legacy_owner else 'true' }};
 </script>
 <script src="{{ url_for('static', filename='js/tender-row.js') }}"></script>
-<script src="{{ url_for('static', filename='js/dashboard.js', v='20261224-r2') }}"></script>
+<script src="{{ url_for('static', filename='js/dashboard.js', v='20261224-r3') }}"></script>
 {% endblock %}

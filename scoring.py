@@ -1,6 +1,6 @@
 from database import UserPreference
 from goods_rules import DEFAULT_RULES, title_subject
-from notice_kinds import classify_notice, is_staff_hiring_service
+from notice_kinds import PROJECT_CALL, classify_notice, is_staff_hiring_service
 from datetime import datetime, timedelta
 from functools import lru_cache
 import json
@@ -605,7 +605,8 @@ def _detect_business_type(title, rules=DEFAULT_RULES, agency=None, demand_agency
     if not provider:
         if classify_notice(title) == '채용' or _NON_TRAINING.search(text):
             return '기타', 0
-        if _APPLICANT.search(text) and not re.search(r'용역|입찰|모집대행|모집위탁|사업자선정', text):
+        if ((_APPLICANT.search(text) or PROJECT_CALL.search(text))
+                and not re.search(r'용역|입찰|모집대행|모집위탁|사업자선정', text)):
             return '지원사업 신청', _TYPE_POINTS['지원사업 신청']
     if _EXCHANGE_EVENT.search(text):
         return '행사운영', _TYPE_POINTS['행사운영']

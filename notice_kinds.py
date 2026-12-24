@@ -19,14 +19,19 @@ _STAFF_HIRING = re.compile(
     r'(?:기간제(?:노동자)?|공무직|계약직|임기제(?:공무원)?|인턴|강사|근로자|직원)'
     r'(?:\([^()]{1,24}\)|\[[^\]]{1,24}\]|공개|경쟁|추가|수시|상시|재|\d+차)*'
     r'(?P<action>채용|모집|합격자|면접(?!관)|서류(?:전형|심사))')
+# 직종 어미는 채용 절차가 명시된 경우에만 쓴다. '전문위원 모집' 등은 남긴다.
+_ROLE_HIRING = re.compile(
+    r'(?:공무직노동자|청원경찰|[가-힣][직원사장])(?P<action>채용)(?=계획|시험|재?공고)')
 _RECRUIT = re.compile(
     r'채용|공개경쟁임용|임용시험|경력경쟁임용|기간제근로자|임기제공무원|공무직근로자|'
     r'(?:직원|강사|근로자|교사|교원|공무원|청년인턴|연구원|조사원|상담원|행정인턴|인력)'
     r'(?:공개|추가|수시|상시|재|\d+차|[()])*(?:모집|선발)')
 _CONTRACT = re.compile(
     r'입찰|용역|구매|물품납품|공사계약|견적서?제출|제안서(?:접수|제출)|사업수행능력평가서제출|'
-    r'제안요청|사전규격|사업자선정|운영대행|채용(?:솔루션|시스템|플랫폼)(?:제공|운영|구축)')
+    r'제안요청|사전규격|사업자선정|운영대행|채용(?:솔루션|시스템|플랫폼)(?:제공|운영|구축)|'
+    r'지원사업만족도조사(?:재?공고)?$')
 _TRUST = re.compile(r'위탁|수탁(?:기관|자|단체|법인|업체|사업자)')
+PROJECT_CALL = re.compile(r'과제모집(?:재?공고)?[」』”’]*$')
 _SUPPORT = re.compile(r'지원사업|지원금|보조금|바우처|융자지원|지원대상|지원계획|창업지원|사업화지원|장려금|참여기업모집|수혜기업모집')
 _GENERAL = re.compile(r'모집|공모|공모전|신청접수|참가신청|참여신청|대상자신청|기관선정|신청안내')
 _PANEL = re.compile(r'(?:평가|선정|심사|심의)위원.{0,12}(?:공모|모집|후보자등록)')
@@ -34,6 +39,7 @@ _AGENCY = re.compile(
     r'채용(?:촉진|지원|연계).*?(?:수행기관|참여기업|기관)(?:공개)?모집|'
     r'채용(?:지원사업|지원금|장려금|박람회)|기업(?:및|과|&|·)근로자모집')
 _HIRING_SERVICE = re.compile(
+    r'채용.{0,30}(?:박람회|지원사업|장려금)|'
     r'(?:채용|모집|면접|서류전형|서류심사|합격자).{0,30}(?:대행|위탁|용역|입찰|솔루션|시스템|플랫폼|컨설팅)')
 
 
@@ -43,7 +49,7 @@ def _compact(title):
 
 def _staff_subject(text):
     # '채용시스템 담당 직원 채용'은 직접 채용이고 '직원 채용시스템 구축'은 발주다.
-    match = _STAFF_HIRING.search(text)
+    match = _STAFF_HIRING.search(text) or _ROLE_HIRING.search(text)
     return text[match.start('action'):] if match else ''
 
 
@@ -82,7 +88,7 @@ def classify_notice(title, status=''):
         return '위탁'
     if _CONTRACT.search(text):
         return '입찰·용역'
-    if status in ('기술지원', '창업지원') or _SUPPORT.search(text):
+    if status in ('기술지원', '창업지원') or _SUPPORT.search(text) or PROJECT_CALL.search(text):
         return '지원사업'
     if _GENERAL.search(text):
         return '모집·공모'

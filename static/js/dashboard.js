@@ -47,6 +47,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const sel = document.getElementById('dash-sort');
         if (saved && [...sel.options].some(o => o.value === saved)) sel.value = saved;
     } catch (_) { /* 무시 */ }
+    pageSort = recommendationSortQuery();
     // 공고를 열면 목록에서 빠져 '읽은 공고'로 간다 (상세 화면이 열람을 기록한다)
     document.getElementById('hs-list').addEventListener('click', e => {
         const a = e.target.closest('a.hs-row-title');
@@ -136,7 +137,7 @@ async function loadDashboardData() {
     const request = ++dashboardRequest;
     // 저장해 둔 지난 응답을 먼저 보여 주고(끊김 방지), 새 응답이 오면 바꾼다
     try {
-        const cached = !dashData && localStorage.getItem(_RECOMMENDATION_CACHE_KEY);
+        const cached = !pageSort && !dashData && localStorage.getItem(_RECOMMENDATION_CACHE_KEY);
         const data = cached && JSON.parse(cached);
         const saved = window.HS_SAVED_BUDGET || {};
         if (!ignoreBudget && data?.totals && data.budget_range &&
@@ -144,14 +145,14 @@ async function loadDashboardData() {
     } catch (_) { /* 저장소를 못 쓰면 바로 새 응답 */ }
 
     try {
-        const res = await fetch(`/api/dashboard?fresh=1&limit=${listLimit}${budgetQuery()}`, {cache: 'no-store'});
+        const res = await fetch(`/api/dashboard?fresh=1&limit=${listLimit}${budgetQuery()}${pageSort}`, {cache: 'no-store'});
         const data = await res.json();
         if (request !== dashboardRequest) return;
         if (!res.ok || data.error) throw new Error(data.error || res.status);
         _lastFetchTime = Date.now();
         // 개인별 제외 사유와 근거 사례는 브라우저에 저장하지 않는다.
         const {feedback_hidden, ...cacheable} = data;
-        if (!ignoreBudget) {
+        if (!ignoreBudget && !pageSort) {
             try { localStorage.setItem(_RECOMMENDATION_CACHE_KEY, JSON.stringify(cacheable)); } catch (_) { /* 무시 */ }
         }
         applyDashboardData(data);
@@ -239,7 +240,7 @@ function renderHiddenRecommendations() {
 async function loadKeyAgencies() {
     const request = ++keyRequest;
     try {
-        const res = await fetch(`/api/dashboard/key-agencies?limit=${listLimit}`, {cache: 'no-store'});
+        const res = await fetch(`/api/dashboard/key-agencies?limit=${listLimit}${pageSort}`, {cache: 'no-store'});
         const data = await res.json();
         if (request !== keyRequest) return;
         if (!res.ok) throw new Error(data.error || res.status);
@@ -274,10 +275,25 @@ async function loadSimilar() {
 const MAX_ITEMS = 15;
 let listLimit = MAX_ITEMS;
 let shownRecommendations = [];
+let pageSort = '';
+
+function recommendationSortQuery() {
+    return document.getElementById('dash-sort').value === 'new' ? '&sort=new' : '';
+}
 
 function resetPageAndRender() {
     listLimit = MAX_ITEMS;
     shownRecommendations = [];
+    const order = recommendationSortQuery();
+    if (pageSort !== order) {
+        // 쪽 경계가 달라져 이전 순서의 행과 offset을 재사용할 수 없다.
+        pageSort = order;
+        dashData = keyData = null;
+        document.getElementById('recommendations-more').hidden = true;
+        document.getElementById('hs-list').innerHTML = '';
+        document.getElementById('list-caption').textContent = '불러오는 중…';
+        return Promise.all([loadDashboardData(), loadKeyAgencies()]);
+    }
     renderList();
 }
 
@@ -299,7 +315,7 @@ async function showMoreRecommendations() {
         // 전체 탭은 세 구역에서 각각 다음 순위까지 받아 기존 방식으로 합친다.
         if (hasMoreRecommendations(data) && (offset < listLimit + MAX_ITEMS || _tabItems(tab).length <= listLimit)) {
             const path = key ? '/api/dashboard/key-agencies?' : '/api/dashboard?fresh=1&';
-            const res = await fetch(`${path}offset=${offset}&limit=${MAX_ITEMS}${key ? '' : budgetQuery()}`, {cache: 'no-store'});
+            const res = await fetch(`${path}offset=${offset}&limit=${MAX_ITEMS}${key ? '' : budgetQuery()}${pageSort}`, {cache: 'no-store'});
             const page = await res.json();
             if (tab !== currentTab || data !== (key ? keyData : dashData)) return;
             if (!res.ok || page.error) throw new Error(res.status);
@@ -321,6 +337,7 @@ async function showMoreRecommendations() {
 function recommendationItems(data) {
     const items = _tabItems(currentTab);
     document.getElementById('recommendations-more').hidden = items.length <= listLimit && !hasMoreRecommendations(data);
+    if (pageSort) return _sorted(items).slice(0, listLimit);
     // 더 보기에서는 이미 읽던 순서를 남기고 다음 순위 묶음 안에서만 정렬한다.
     const remaining = new Set(items);
     const kept = shownRecommendations.filter(t => remaining.delete(t));
@@ -436,12 +453,12 @@ function _tabItems(tab) {
     return hsRankSort([..._sectionItems('pre'), ..._sectionItems('urgent'), ..._sectionItems('recent')]);
 }
 
-// 수집한 날(현지 날짜) — '신규 먼저'는 날짜 단위로 묶고 그 안에서는 받은 순서(적합도)를 지킨다
-function _dayOf(t) {
+// 서버의 UTC 수집 시각은 마이크로초까지 있다. Date.parse가 버린 세 자리를 복원한다.
+function _collectedUs(t) {
     const ms = hsCollectedMs(t);
-    if (ms === null) return 0;
-    const d = new Date(ms);
-    return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+    if (ms === null) return -Infinity;
+    const fraction = String(t.created_at).match(/\.(\d{4,6})/);
+    return ms * 1000 + (fraction ? Number(fraction[1].padEnd(6, '0').slice(3)) : 0);
 }
 
 function _sorted(items) {
@@ -451,7 +468,7 @@ function _sorted(items) {
     const cmp = {
         days: (a, b) => (a.days_left ?? 99999) - (b.days_left ?? 99999),
         price: (a, b) => (hsHeadlinePrice(b) ?? -1) - (hsHeadlinePrice(a) ?? -1),
-        new: (a, b) => _dayOf(b) - _dayOf(a),
+        new: (a, b) => _collectedUs(b) - _collectedUs(a) || b.id - a.id,
     }[by];
     if (!cmp) return items;                       // 추천순 = 받은 순서
     return withIdx.sort((x, y) => cmp(x[0], y[0]) || (x[1] - y[1])).map(x => x[0]);
@@ -550,7 +567,7 @@ function renderList() {
         // 본 목록과 달리 여기서는 발주처 이름이 중요하므로 줄마다 등록한 이름을 칩으로 보여 준다
         const items = recommendationItems(keyData);
         const names = keyData.agencies.slice(0, 4).join(', ') + (keyData.agencies.length > 4 ? ` 외 ${keyData.agencies.length - 4}곳` : '');
-        cap.textContent = `${recommendationCount(items)} · 중점 발주처(${names})의 아직 안 본 공고 · 관심 키워드와 상관없이 모아 적합도 높은 순으로`;
+        cap.textContent = `${recommendationCount(items)} · 중점 발주처(${names})의 아직 안 본 공고 · 관심 키워드와 상관없이 모아 ${pageSort ? '신규 먼저' : '적합도 높은 순으로'}`;
         list.innerHTML = items.length
             ? items.map(t => renderTenderRow(t, { explain: true, keywords: includeKeywords, bookmarked: bookmarkedIds, dismiss: true, noAgencyChip: true,
                 metaHtml: t.matched_agency ? `<span class="hs-chip hs-chip-key" title="중점으로 등록한 발주처">${safeHtml(t.matched_agency)}</span>` : '' })).join('')

@@ -1,7 +1,7 @@
 """기관의 직접 채용과 외부 업체가 수행할 채용 관련 사업을 구분한다."""
 import pytest
 
-from notice_kinds import classify_notice
+from notice_kinds import classify_notice, is_staff_hiring
 
 
 HIRING = [
@@ -33,6 +33,30 @@ HIRING = [
     '공무직 근로자 채용 면접일 공고',
     '제2회 계약직 직원 서류전형 및 면접 계획',
     '구청 행정인턴 모집 면접 대상자 안내',
+    '2027년 창원시 수산업경영인 사무장 채용 재공고',
+    '2026년 창원시 공무직노동자 채용계획 재공고',
+    '공무직 근로자 채용시험 공고',
+    '환경미화원 채용계획 공고',
+    '통학차량 운전원 채용 공고',
+    '급식실 조리원 채용 재공고',
+    '요양보호사 채용시험 시행계획',
+    '복지관 사회복지사 채용공고',
+    '보건소 간호사 채용 계획',
+    '청소년 상담원 채용 시험',
+    '정책연구원 채용 재공고',
+    '연구직 채용계획',
+    '일반 행정직 채용 공고',
+    '시의회 전문위원 채용 시험 공고',
+    '촉탁직 채용재공고',
+    '청원경찰 채용계획 공고',
+    '도서관 사서직 채용 공고',
+    '수목원 관리원 채용시험',
+    '회계사 채용 계획 재공고',
+    '체육회 사무국장 채용공고',
+    '위탁운영센터 센터장 채용 재공고',
+    '채용시스템 담당 전산직 채용계획',
+    '공무직 노동자 채용 시험 재공고',
+    '청원 경찰 채용 재공고',
 ]
 HIRING_RESULTS = [
     '기간제 노동자 서류 심사 합격자 및 면접일',
@@ -76,12 +100,37 @@ OPPORTUNITIES = [
     '경북 기업 & 근로자 모집 공고',
     '청년 인턴십 참여기업 모집',
     '직원 채용 대행 용역 제안서 평가위원 모집',
+    '직원 채용 대행',
+    '채용박람회',
+    '청년 채용 지원사업',
+    '채용연계형 교육과정 운영 용역',
+    '공무직노동자 채용시험 대행',
+    '청원경찰 채용시험 위탁',
+    '환경미화원 채용시험 출제 용역',
+    '운전원 채용 공고 게시 솔루션 제공',
+    '조리원 채용시험 관리 시스템 구축',
+    '요양보호사 채용공고 플랫폼 운영',
+    '사회복지사 채용계획 수립 컨설팅',
+    '간호사 채용박람회',
+    '상담원 채용 지원사업',
+    '연구원 채용 장려금',
+    '행정직 채용 공고 게시 대행',
+    '전문위원 채용시험 서류심사 위탁 용역',
+    '촉탁직 채용시험 전산시스템',
+    '사무장 채용 재공고 게시 용역',
+    '전산직 채용계획 컨설팅',
+    '신입직원 채용박람회 운영',
+    '직원 채용공고 등록 지원사업',
+    '전문직 채용시험 지원사업',
+    '연구직 채용계획 연계 장려금',
+    '상담원 채용공고 연계 박람회',
 ]
 
 
 @pytest.mark.parametrize('title', HIRING)
 def test_hiring_kind(title):
     assert classify_notice(title, '일반') == '채용'
+    assert is_staff_hiring(title, '일반')
 
 
 @pytest.mark.parametrize('title', HIRING_RESULTS)
@@ -92,6 +141,15 @@ def test_hiring_results_keep_result_kind(title):
 @pytest.mark.parametrize('title', OPPORTUNITIES)
 def test_recruitment_services_and_programs_are_not_hiring(title):
     assert classify_notice(title, '일반') not in ('채용', '결과')
+    assert not is_staff_hiring(title, '일반')
+
+
+@pytest.mark.parametrize('title', [
+    '전문위원 모집 공고', '간호사 채용 동향', '사무장 채용', '상담원 채용연계형 교육과정',
+    '연구직 전환 지원', '청원경찰 면접 안내', '청년 채용공고', '전문위원 후보자 모집',
+])
+def test_role_suffix_alone_does_not_hide_notices(title):
+    assert not is_staff_hiring(title)
 
 
 def test_recommendations_filter_before_paging_but_search_keeps_hiring(
@@ -108,8 +166,8 @@ def test_recommendations_filter_before_paging_but_search_keeps_hiring(
         assert response.status_code == 200, response.json
         return response.json
 
-    first = get('/api/dashboard', fresh=1, limit=20)
-    second = get('/api/dashboard', fresh=1, limit=20, offset=20)
+    first = get('/api/dashboard', fresh=1, limit=30)
+    second = get('/api/dashboard', fresh=1, limit=30, offset=30)
     rows = first['recent_tenders'] + second['recent_tenders']
     assert {t['title'] for t in rows} == set(OPPORTUNITIES)
     assert first['totals']['recent_tenders'] == len(OPPORTUNITIES)

@@ -187,6 +187,30 @@ def test_recommendation_pages_keep_default_and_order(tenders_app, client, login,
         assert combined == ids(client.get(path + 'offset=-1&limit=1000').get_json())
 
 
+def test_newest_before_paging_even_when_latest_is_ranked_31st(
+        tenders_app, client, login, make_user, make_prefs, make_tender, add_mark, fake_model):
+    user = make_user()
+    make_prefs(user, interest=['교육'])
+    add_mark(user, '테스트기관', 'key')
+    login(user)
+    recent = datetime(2026, 12, 22, 14)
+    high = [make_tender(title=f'교육 운영 용역 {i}', created_at=recent - timedelta(hours=4*i + 1))
+            for i in range(30)]
+    low = [make_tender(title=f'교육 자료 현황 {i}', created_at=recent) for i in range(2)]
+    expected = [low[1].id, low[0].id] + [t.id for t in high]
+    for path, section in [('/api/dashboard', 'urgent_tenders'), ('/api/dashboard/key-agencies', 'items')]:
+        def rows(**args):
+            return client.get(path, query_string=dict(fresh=1, **args)).get_json()[section]
+
+        ranked = rows(limit=32)
+        assert {t['id'] for t in ranked[30:]} == {t.id for t in low}
+        pages = [rows(sort='new', limit=15, offset=i) for i in (0, 15, 30)]
+        combined = [t for page in pages for t in page]
+        assert [t['id'] for t in combined] == expected
+        assert {t['id']: t['relevance_score'] for t in combined} == {
+            t['id']: t['relevance_score'] for t in ranked}
+
+
 def test_dashboard_counts_and_pages_only_positive_scores(tenders_app, client, login, make_user,
                                                         make_prefs, make_tender, add_mark, fake_model):
     user = make_user()

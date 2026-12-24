@@ -66,29 +66,42 @@ def test_more_recommendations_keeps_rank_and_stops():
         assert.deepEqual(ids(), rows.map(t=>t.id));
         assert.equal(more.hidden, true);
         assert.deepEqual(counts(), [32,20,0,12]);
-        el['dash-sort'].value = 'new';
-        resetPageAndRender();
-        assert.deepEqual(counts(), [32,20,0,12]);
-
-        // 새 묶음에 어제보다 최근에 수집된 공고가 섞여도 앞의 15건은 움직이지 않는다.
-        const batches = rows.map((t,i) => ({...t, created_at:i>=15 && i%2 ? '2026-12-22' : '2026-12-21'}));
+        // 적합도 31위가 가장 최근이다. 첫 쪽부터 세 구역을 수집 시각순으로 합친다.
+        const ranked = rows.map(t => ({...t, created_at:'2026-12-17T01:00:00'}));
+        Object.assign(ranked[30], {created_at:'2026-12-22T02:00:00.000002', relevance_score:19.5});
+        Object.assign(ranked[31], {created_at:'2026-12-21T01:00:00', relevance_score:18.5});
+        const newest = [ranked[30], ranked[31], ...ranked.slice(0,30)];
+        const pre = [{id:101, created_at:'2026-12-22T02:00:00.000001', relevance_score:10}];
+        const recent = [{id:102, created_at:'2026-12-21T01:00:00', relevance_score:5}];
+        const all = [70,101,102,69,...ranked.slice(0,30).map(t => t.id)];
         global.fetch = async path => {
-            const n = Number(new URL(path, 'http://test').searchParams.get('offset'));
-            return {ok:true, json:async () => ({include_keywords:['교육'], urgent_tenders:batches.slice(n,n+15),
-                totals:{urgent_tenders:32}, has_more:{urgent_tenders:n+15<32}})};
+            const url = new URL(path, 'http://test'), n = Number(url.searchParams.get('offset'));
+            const ordered = url.searchParams.get('sort') === 'new' ? newest : ranked;
+            const section = url.pathname.endsWith('key-agencies') ? 'items' : 'urgent_tenders';
+            return {ok:true, json:async () => ({include_keywords:['교육'], agencies:['기관'],
+                [section]:ordered.slice(n,n+15), pre_tenders:n ? [] : pre, recent_tenders:n ? [] : recent,
+                totals:{[section]:32,pre_tenders:1,recent_tenders:1}, has_more:{[section]:n+15<32}})};
         };
+        resetPageAndRender();
         await loadDashboardData();
         const first = ids();
+        assert.deepEqual(first, ranked.slice(0,15).map(t => t.id));
+        el['dash-sort'].value = 'new';
+        await resetPageAndRender();
+        assert.deepEqual(ids(), all.slice(0,15));
         await showMoreRecommendations();
-        assert.deepEqual(ids(), [...first,85,83,81,79,77,75,73,71,84,82,80,78,76,74,72]);
-        const next = ids();
+        assert.deepEqual(ids(), all.slice(0,30));
         await showMoreRecommendations();
-        assert.deepEqual(ids(), [...next,69,70]);
+        assert.deepEqual(ids(), all);
         assert.equal(more.hidden, true);
+        setTab('key');
+        await showMoreRecommendations();
+        assert.deepEqual(ids(), newest.slice(0,30).map(t => t.id));
+        setTab('all');
         el['dash-sort'].value = 'rec';
-        resetPageAndRender();
+        await resetPageAndRender();
         assert.deepEqual(ids(), first);
-        assert.deepEqual(counts(), [32,0,32,0]);
+        assert.deepEqual(counts(), [34,1,32,1]);
 
         // 이전 형식의 캐시에도 빈 설정이면 잘못된 요약과 더 보기를 표시하지 않는다.
         keyData = {agencies:[], items:[]};
