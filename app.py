@@ -133,6 +133,10 @@ def _block_cross_site_writes():
 
 @app.before_request
 def _load_user():
+    # 로그인 제출은 이전 계정의 활동이 아니다. 만료 리다이렉트로 새 인증도 막지 않는다.
+    if request.endpoint == 'auth.login_page' and request.method == 'POST':
+        g.user = None
+        return
     g.user = _current_user()
     if g.user:
         now = datetime.utcnow()

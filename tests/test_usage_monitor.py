@@ -91,6 +91,56 @@ def test_real_member_actions_vs_auto_requests(installed, client, login, make_use
         assert secret not in str(data) + rows
 
 
+@pytest.mark.parametrize('same_user', [False, True])
+def test_login_post_uses_submitted_account(installed, client, make_user, make_tender, same_user):
+    from database import Bookmark
+
+    old = make_user('admin')
+    target = old if same_user else make_user()
+    target.password_hash = generate_password_hash('correct')
+    db.session.commit()
+    with client.session_transaction() as s:
+        s.update(user_id=old.id, role=old.role, digest_email='old@example.org',
+                 digest_next='/digest/read/abcdefghijklmnopqrst',
+                 pending_social={'provider': 'google', 'id': 'old-link'})
+
+    response = client.post('/login', data={'username': target.username, 'password': 'correct', 'next': '/me'})
+    assert response.status_code == 302 and response.location == '/me'
+    with client.session_transaction() as s:
+        assert s.permanent and (s['user_id'], s['role']) == (target.id, target.role)
+        assert not {'digest_email', 'digest_next', 'pending_social'} & s.keys()
+    assert target.google_id is None
+    assert target.username in client.get('/me').get_data(as_text=True)
+    tid = make_tender().id
+    assert client.post('/api/bookmarks/toggle', json={'tender_id': tid}).json['bookmarked']
+    assert Bookmark.query.one().user_id == target.id
+    memo = client.post(f'/api/tenders/{tid}/memos', json={'content': 'test'})
+    assert memo.status_code == 201 and memo.json['user_id'] == target.id
+    with store.connect() as c:
+        logins = c.execute("SELECT user_id, hits FROM usage_daily WHERE metric='logins'")
+        assert list(map(tuple, logins)) == [(target.id, 1)]
+
+
+def test_failed_login_ends_previous_session(installed, client, login, make_user):
+    login(make_user('admin'))
+    other = make_user()
+    other.password_hash = generate_password_hash('correct')
+    db.session.commit()
+    response = client.post('/login', data={'username': other.username, 'password': 'wrong'})
+    assert response.status_code == 200
+    assert '아이디 또는 비밀번호가 올바르지 않습니다.' in response.get_data(as_text=True)
+    assert client.get('/api/bookmarks/ids').status_code == 401
+    assert client.get('/me').location.startswith('/login')
+
+
+def test_login_get_keeps_current_account(installed, client, login, make_user):
+    user = make_user()
+    login(user)
+    response = client.get('/login')
+    assert response.status_code == 302 and response.location == '/'
+    assert user.username in client.get('/me').get_data(as_text=True)
+
+
 def test_kst_dates_activity_members_and_mail(installed, client, login, make_user):
     a,b,admin = make_user(),make_user(),make_user('admin')
     login(a)

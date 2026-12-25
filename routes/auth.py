@@ -63,7 +63,7 @@ def register_page():
 
 @bp.route('/login', methods=['GET', 'POST'])
 def login_page():
-    if g.user:
+    if request.method != 'POST' and g.user:
         return redirect('/')
     error = None
     # 소셜 로그인은 로그인 폼의 next를 전달하지 않으므로 본 사이트의 메일 경로만 보존한다.
@@ -74,6 +74,10 @@ def login_page():
         else:
             session.pop('digest_next', None)
     if request.method == 'POST':
+        # 이전 계정의 연동·인증 정보는 버리되 비로그인 상태에서 시작한 소셜 연동은 유지한다.
+        if 'user_id' in session:
+            session.clear()
+            g.user = None
         username = request.form.get('username', '').strip()
         password = request.form.get('password', '')
         user = User.query.filter_by(username=username).first()
